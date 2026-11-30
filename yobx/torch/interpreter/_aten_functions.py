@@ -16982,18 +16982,12 @@ def aten_unflatten_int(
     "unflatten --> Reshape"
     assert isinstance(dim, int), f"dim={dim} is not an int{g.get_debug_msg()}"
     assert g.has_rank(x), f"rank(x) is missing{g.get_debug_msg()}"
-    if g.main_opset >= 14 and all(isinstance(d, int) for d in sizes) and 0 in sizes:
-        # With allowzero, use actual input dimensions instead of copy placeholders.
-        rank = g.get_rank(x)
-        axis = dim + rank if dim < 0 else dim
-        parts = [g.op.Shape(x, end=axis, name=name)] if axis > 0 else []
-        parts.append(np.array(sizes, dtype=np.int64))
-        if axis + 1 < rank:
-            parts.append(g.op.Shape(x, start=axis + 1, name=name))
-        new_shape = g.op.Concat(*parts, axis=0, name=name) if len(parts) > 1 else parts[0]
-        return g.op.Reshape(x, new_shape, allowzero=1, name=name, outputs=outputs)
-
     if all(isinstance(d, int) for d in sizes):
+        if 0 in sizes:
+            # Empty indices replace the axis with `sizes` without Reshape's copy-on-zero rule.
+            return g.op.Gather(
+                x, np.empty(sizes, dtype=np.int64), axis=dim, name=name, outputs=outputs
+            )
         if dim == -1 or dim == g.get_rank(x) - 1:
             res = g.op.Reshape(
                 x,

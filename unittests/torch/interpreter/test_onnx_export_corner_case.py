@@ -137,12 +137,14 @@ def export_utils(
 
 
 class TestOnnxExportCornerCase(ExtTestCase):
-    def check_export_shape_edge_case(self, model, x, **kwargs):
+    def check_export_shape_edge_case(self, model, x, optimize=False, **kwargs):
         import torch
         from onnxruntime import InferenceSession, SessionOptions
 
         expected, _ = torch.utils._pytree.tree_flatten(model(x))
-        proto = to_onnx(model, (x,), input_names=["x"], target_opset=18, optimize=False, **kwargs)
+        proto = to_onnx(
+            model, (x,), input_names=["x"], target_opset=18, optimize=optimize, **kwargs
+        )
         self.assertEqual(len(proto.graph.output), len(expected))
         for output, reference in zip(proto.graph.output, expected):
             tensor_type = output.type.tensor_type
@@ -180,9 +182,9 @@ class TestOnnxExportCornerCase(ExtTestCase):
             def forward(self, x):
                 return x.unflatten(1, [1, 0])
 
-        for shape in ((2, 0), (2, 0, 3)):
-            with self.subTest(shape=shape):
-                self.check_export_shape_edge_case(Model(), torch.empty(shape))
+        for shape, optimize in itertools.product(((2, 0), (2, 0, 3)), (False, True)):
+            with self.subTest(shape=shape, optimize=optimize):
+                self.check_export_shape_edge_case(Model(), torch.empty(shape), optimize=optimize)
 
     @requires_onnxruntime()
     def test_unflatten_symbolic_first_axis_tracing(self):
