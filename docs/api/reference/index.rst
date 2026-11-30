@@ -8,6 +8,7 @@ yobx.reference
     evaluator
     onnxruntime_evaluator
     report_results_comparison
+    reference_inference_session
     runtime_info
     torch_evaluator
     ops/index

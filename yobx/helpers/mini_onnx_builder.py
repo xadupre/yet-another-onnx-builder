@@ -283,6 +283,7 @@ class MiniOnnxBuilder:
 
                 # How to avoid a copy?
                 if from_np:
+                    assert isinstance(v, np.ndarray)
                     tensor = onnx.TensorProto()
                     tensor.name = k
                     tensor.dims.extend(v.shape)
