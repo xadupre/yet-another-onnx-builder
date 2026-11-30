@@ -35,7 +35,7 @@ The table below summarizes the mapping:
    * - PyTorch / Transformers
      - ``yobx/torch/``
      - ``unittests/torch/``
-     - ``torch_tests.yml``, ``ci_transformers_dev.yml``, ``ci_transformers_releases.yml``
+     - ``torch_tests.yml``, ``ci_transformers_releases.yml``
    * - TensorFlow
      - ``yobx/tensorflow/``
      - ``unittests/tensorflow/``

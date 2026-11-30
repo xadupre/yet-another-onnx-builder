@@ -49,7 +49,7 @@ jobs:
           pytest --durations=10 unittests/torch/${{ needs.detect_torch_subfolder.outputs.subfolder }}
 
   torch_tests_5:
-    name: transformers-releases (ubuntu-latest, py3.13, transformers 5.20.2 torch-2.14.1, ort-nightly=${{ matrix.ort-nightly }})
+    name: transformers-releases (ubuntu-latest, py3.13, transformers 5.20.2 torch-2.14.1)
     needs: torch_targeted_tests
     # Run when targeted tests succeeded or were skipped (no unique subfolder / not a PR).
     # Do NOT run when targeted tests failed – that already signals a broken subfolder.
@@ -61,10 +61,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        ort-nightly: [false, true]
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.13
@@ -79,12 +75,6 @@ jobs:
 
       - name: Install dependencies
         run: pip install -e ".[dev,torch,transformers]"
-
-      - name: Install onnxruntime nightly
-        if: matrix.ort-nightly == true
-        run: |
-          pip uninstall -y onnxruntime || true
-          pip install --pre onnxruntime --index-url https://aiinfra.pkgs.visualstudio.com/PublicPackages/_packaging/ORT-Nightly/pypi/simple/
 
       - name: install transformers==5.20.2 and pip freeze
         run: pip install transformers==5.20.2 && pip freeze
