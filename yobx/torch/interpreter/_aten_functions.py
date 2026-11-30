@@ -1716,7 +1716,7 @@ def _adjust_attributes_of_avg_pool(
 def _make_avg_pool(
     g: GraphBuilder,
     sts: Optional[Dict[str, Any]],
-    outputs: List[str],
+    outputs: Optional[List[str]],
     x: T,
     expand_size: int,
     kernel_shape: Sequence[int],
@@ -1837,7 +1837,7 @@ def aten_avg_pool2d(
     divisor_override: Optional[int] = None,
     name: str = "avg_pool2d",
 ) -> T:
-    "AveragePool"
+    """Converts 2-D average pooling for batched and unbatched inputs."""
     assert divisor_override is None, (
         f"avg_pool2d not implemented for divisor_override="
         f"{divisor_override}{g.get_debug_msg()}"
@@ -1849,10 +1849,14 @@ def aten_avg_pool2d(
         expand_size, kernel_size, stride, padding
     )
 
-    return _make_avg_pool(
+    unbatched = g.has_rank(x) and g.get_rank(x) == 3
+    if unbatched:
+        x = g.op.UnsqueezeAnyOpset(x, g.ZERO, name=name)
+
+    result = _make_avg_pool(
         g,
         sts,
-        outputs,
+        None if unbatched else outputs,
         x,
         expand_size,
         kernel_shape,
@@ -1862,6 +1866,9 @@ def aten_avg_pool2d(
         count_include_pad,
         name,
     )
+    if unbatched:
+        return g.op.SqueezeAnyOpset(result, g.ZERO, outputs=outputs, name=name)
+    return result
 
 
 def aten_avg_pool3d(

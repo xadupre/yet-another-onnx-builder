@@ -4289,6 +4289,19 @@ class TestOnnxExportAten(ExtTestCase):
         onx = to_onnx(model, inputs, target_opset=21)
         self.assert_conversion_with_ort_on_cpu(onx, expected, inputs, atol=1e-5)
 
+    def test_aten_avg_pool2d_unbatched(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return torch.nn.functional.avg_pool2d(x, 2, 2)
+
+        x = torch.arange(192, dtype=torch.float32).reshape(3, 8, 8)
+        model = Model()
+        expected = model(x)
+        onx = to_onnx(model, (x,), target_opset=18, optimize=False)
+        dims = onx.graph.output[0].type.tensor_type.shape.dim
+        self.assertEqual(tuple(expected.shape), tuple(d.dim_value for d in dims))
+        self.assert_conversion_with_ort_on_cpu(onx, expected, (x,))
+
     def test_aten_avg_pool2d_ceil_count_include_pad_opset18(self):
         # Regression test: with target_opset<19 and both ceil_mode and
         # count_include_pad enabled, ONNX AveragePool would include the extra
@@ -4310,9 +4323,10 @@ class TestOnnxExportAten(ExtTestCase):
                     count_include_pad=True,
                 )
 
-        x = torch.arange(1, 17, dtype=torch.float32).reshape(1, 1, 4, 4)
-        for ceil_mode in (False, True):
-            with self.subTest(ceil_mode=ceil_mode):
+        values = torch.arange(1, 17, dtype=torch.float32)
+        for shape, ceil_mode in itertools.product(((1, 1, 4, 4), (1, 4, 4)), (False, True)):
+            with self.subTest(shape=shape, ceil_mode=ceil_mode):
+                x = values.reshape(shape)
                 model = Model(ceil_mode=ceil_mode).eval()
                 expected = model(x)
                 onx = to_onnx(model, (x,), target_opset=18)
