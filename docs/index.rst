@@ -15,10 +15,6 @@ Documented version: |release|. Last generated: |today|.
     :target: https://github.com/xadupre/yet-another-onnx-builder/actions/workflows/ci_tensorflow.yml
     :alt: tensorflow
 
-.. image:: https://github.com/xadupre/yet-another-onnx-builder/actions/workflows/ci_torch.yml/badge.svg
-    :target: https://github.com/xadupre/yet-another-onnx-builder/actions/workflows/ci_torch.yml
-    :alt: pytorch
-
 .. image:: https://github.com/xadupre/yet-another-onnx-builder/actions/workflows/docs.yml/badge.svg
     :target: https://github.com/xadupre/yet-another-onnx-builder/actions/workflows/docs.yml
 
