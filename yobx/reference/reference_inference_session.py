@@ -49,7 +49,9 @@ class ReferenceInferenceSession:
 
         if isinstance(proto, ExportArtifact):
             proto = proto.get_proto(include_weights=True)
-        elif isinstance(proto, (str, bytes, os.PathLike)):
+        elif isinstance(proto, (str, os.PathLike)):
+            proto = load(os.fspath(proto), load_external_data=True)
+        elif isinstance(proto, bytes):
             proto = load(proto)
         if not isinstance(proto, ModelProto):
             raise TypeError(f"Unexpected type {type(proto)} for proto")
