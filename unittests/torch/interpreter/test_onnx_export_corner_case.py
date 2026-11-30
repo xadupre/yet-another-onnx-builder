@@ -137,6 +137,36 @@ def export_utils(
 
 
 class TestOnnxExportCornerCase(ExtTestCase):
+    @requires_onnxruntime()
+    def test_prims_broadcast_in_dim_scalar(self):
+        import torch
+        from onnxruntime import InferenceSession
+
+        class Model(torch.nn.Module):
+            def __init__(self, shape):
+                super().__init__()
+                self.shape = shape
+
+            def forward(self, x):
+                return torch.ops.prims.broadcast_in_dim.default(x, self.shape, [])
+
+        x = torch.tensor(3.0)
+        for shape in ([2, 3], []):
+            with self.subTest(shape=shape):
+                model = Model(shape)
+                expected = model(x).numpy()
+                proto = to_onnx(model, (x,), input_names=["x"], target_opset=18, optimize=False)
+                tensor_type = proto.graph.output[0].type.tensor_type
+                self.assertTrue(tensor_type.HasField("shape"))
+                self.assertEqual(
+                    [dim.dim_value for dim in tensor_type.shape.dim], list(expected.shape)
+                )
+                session = InferenceSession(
+                    proto.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                (actual,) = session.run(None, {"x": x.numpy()})
+                self.assertEqualArray(expected, actual)
+
     def test_export_options(self):
         for k in ExportOptions._allowed:
             st = ExportOptions(strategy=k)
