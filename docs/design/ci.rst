@@ -113,13 +113,12 @@ dependencies are installed.
 ONNX Runtime compatibility
 --------------------------
 
-Conversion defaults track the latest opset exposed by ``onnx-light``, which can
-be newer than the opset or IR version supported by ONNX Runtime. Execution tests
-and runnable examples therefore request an explicit runtime-compatible opset
+Converters default to opset 28, which is supported by ONNX Runtime 1.32.
+Execution tests and runnable examples request an explicit runtime-compatible opset
 (opset 26 with IR version 13 for ONNX Runtime 1.31.1, the minimum required
 version). The runtime evaluator and shared parity tests use these versions.
 Tests covering older operators retain their explicit versions.
-Default-selection tests separately check the latest opset without passing
+Default-selection tests separately check the default opset without passing
 those models to ONNX Runtime.
 The same explicit version is needed in shared tracing helpers and in tests
 that execute through ``InputObserver.check_discrepancies`` or

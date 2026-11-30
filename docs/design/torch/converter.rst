@@ -144,8 +144,8 @@ parameters are:
 * ``export_options`` — an :class:`~yobx.torch.export_options.ExportOptions`
   instance (or a short strategy string such as ``"nostrict-dec"``) that
   controls *how* the model is first exported to an FX graph.
-* ``target_opset`` — the ONNX opset version to target (default: the latest
-  supported opset minus one).
+* ``target_opset`` — the ONNX opset version to target (default:
+  :data:`~yobx.DEFAULT_TARGET_OPSET`).
 * ``optimize`` — when ``True`` (default) the generated ONNX graph is
   optimised before being returned.
 * ``dispatcher`` — an optional :class:`~yobx.torch.interpreter.Dispatcher`

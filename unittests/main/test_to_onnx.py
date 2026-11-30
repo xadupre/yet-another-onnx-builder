@@ -14,19 +14,16 @@ from yobx.ext_test_case import ExtTestCase, requires_sklearn, requires_torch
 class TestToOnnxDispatcher(ExtTestCase):
     """Verify that :func:`yobx.to_onnx` dispatches to the correct backend."""
 
-    def test_default_target_opset(self):
-        from yobx import DEFAULT_TARGET_OPSET
-
-        self.assertEqual(DEFAULT_TARGET_OPSET, onnx_opset_version())
-
     def test_sql_target_opset(self):
         from yobx import sql, to_onnx
 
+        latest_opset = onnx_opset_version()
         for convert in (to_onnx, sql.to_onnx):
             for kwargs, expected in (
-                ({}, onnx_opset_version()),
+                ({}, 28),
                 ({"target_opset": 18}, 18),
                 ({"target_opset": {"": 18}}, 18),
+                ({"target_opset": latest_opset}, latest_opset),
             ):
                 with self.subTest(convert=convert.__module__, kwargs=kwargs):
                     artifact = convert(
@@ -57,8 +54,8 @@ class TestToOnnxDispatcher(ExtTestCase):
         model = LinearRegression().fit(X, y)
 
         for kwargs, expected in (
-            ({}, onnx_opset_version()),
-            ({"target_opset": {"ai.onnx.ml": 3}}, onnx_opset_version()),
+            ({}, 28),
+            ({"target_opset": {"ai.onnx.ml": 3}}, 28),
             ({"target_opset": 18}, 18),
         ):
             with self.subTest(kwargs=kwargs):
@@ -151,8 +148,7 @@ class TestToOnnxDispatcher(ExtTestCase):
                 self.assertIsInstance(artifact, ExportArtifact)
                 self.assertIsNotNone(artifact.proto)
                 self.assertEqual(
-                    {o.domain: o.version for o in artifact.proto.opset_import}[""],
-                    onnx_opset_version(),
+                    {o.domain: o.version for o in artifact.proto.opset_import}[""], 28
                 )
 
 

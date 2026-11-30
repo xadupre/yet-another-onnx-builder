@@ -1020,7 +1020,8 @@ def validate_model(
         input and output tensor shapes for every discrepancy row.
     :param dump_folder: When given, all artefacts (ONNX file, export logs …)
         are saved under this directory.
-    :param opset: ONNX opset version to target (defaults to the latest available).
+    :param opset: ONNX opset version to target (defaults to
+        :data:`~yobx.DEFAULT_TARGET_OPSET`).
     :param dtype: Cast the model (and inputs) to this dtype before exporting,
         e.g. ``"float16"``.  ``None`` keeps the default (``float32``).
     :param device: Run on this device, e.g. ``"cpu"`` or ``"cuda"``.
