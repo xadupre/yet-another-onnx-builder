@@ -256,7 +256,12 @@ class MiniOnnxBuilder:
                         initializer.append(t)
                         continue
 
-                    from_np = True
+                    # How to avoid a copy?
+                    tensor = onnx.TensorProto()
+                    tensor.name = k
+                    tensor.dims.extend(v.shape)
+                    tensor.data_type = itype
+                    tensor.raw_data = v.tobytes()
                 elif isinstance(v, np.float32):
                     t = onh.from_array(np.array([v], dtype=np.float32), name=k)
                     initializer.append(t)
@@ -278,18 +283,6 @@ class MiniOnnxBuilder:
                     assert "FakeTensor" not in str(
                         type(v)
                     ), f"tensor {k!r} cannot be a FakeTensor: {type(v)}"
-                    from_np = False
-                    itype = dtype_to_tensor_dtype(v.dtype)
-
-                # How to avoid a copy?
-                if from_np:
-                    assert isinstance(v, np.ndarray)
-                    tensor = onnx.TensorProto()
-                    tensor.name = k
-                    tensor.dims.extend(v.shape)
-                    tensor.data_type = itype
-                    tensor.raw_data = v.tobytes()
-                else:
                     tensor = proto_from_array(v, name=k)
 
                 initializer.append(tensor)
