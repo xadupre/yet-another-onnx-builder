@@ -1010,9 +1010,10 @@ def aten_any_dim(
             g.get_shape(res, tuple())
         return res
 
+    x_bool = g.op.Cast(x, to=TensorProto.BOOL, name=name)
     res = g.op.Cast(
         g.op.ReduceMax(
-            g.op.Cast(x, to=TensorProto.INT32, name=name),
+            g.op.Cast(x_bool, to=TensorProto.INT32, name=name),
             np.array([dim], dtype=np.int64),
             keepdims=1 if keepdim else 0,
             name=name,
