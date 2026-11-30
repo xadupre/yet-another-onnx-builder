@@ -9,9 +9,9 @@ Requirements
 **yet-another-onnx-builder** (``yobx``) requires Python 3.12 or later and the
 following core dependencies (installed automatically):
 
-* `numpy <https://numpy.org/>`_ ≥ 2.2
+* `numpy <https://numpy.org/>`_ ≥ 2.5.4
 * `onnx-light <https://github.com/xadupre/onnx-light>`_ ≥ 0.2.7
-* `onnxruntime <https://onnxruntime.ai/>`_ ≥ 1.24
+* `onnxruntime <https://onnxruntime.ai/>`_ ≥ 1.31.1 (use 1.32 or later for the default opset 28)
 * `ml_dtypes <https://github.com/jax-ml/ml_dtypes>`_
 * `scipy <https://scipy.org/>`_
 
@@ -23,11 +23,22 @@ and platform.
 Basic installation
 ------------------
 
-Install the base package from `PyPI <https://pypi.org/project/yet-another-onnx-builder/>`_:
+``yobx`` and ``onnx-light`` are distributed through GitHub Releases, not PyPI.
+Install an ``onnx-light`` wheel matching your Python version and platform from
+the `onnx-light releases <https://github.com/xadupre/onnx-light/releases>`_,
+then install the corresponding ``yobx`` wheel from the
+`yobx releases <https://github.com/xadupre/yet-another-onnx-builder/releases>`_.
+Check the ``onnx-light`` requirement for the version of ``yobx`` you install.
+
+To try the current checkout with TensorFlow and Keras 3, run the following
+from the repository root on Linux x86-64 with CPython 3.12:
 
 .. code-block:: bash
 
-    pip install yet-another-onnx-builder
+    python3.12 -m venv .venv
+    .venv/bin/python -m pip install \
+      https://github.com/xadupre/onnx-light/releases/download/0.2.7/onnx_light-0.2.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl \
+      ".[tensorflow]" "onnxruntime>=1.32"
 
 Release artifacts
 -----------------
@@ -49,48 +60,50 @@ Optional dependencies
 ---------------------
 
 Framework-specific extras are declared in ``pyproject.toml``.
-Install one or more of them alongside the base package:
+After installing a compatible ``onnx-light`` wheel, run the examples below
+from the repository checkout. For a release, replace ``.`` with the local path
+or URL of the ``yobx`` wheel, keeping the extras in brackets.
 
 **scikit-learn** (and compatible libraries)
 
 .. code-block:: bash
 
     # scikit-learn models
-    pip install "yet-another-onnx-builder[sklearn]"
+    pip install ".[sklearn]"
 
     # category-encoders support
-    pip install "yet-another-onnx-builder[category_encoders]"
+    pip install ".[category_encoders]"
 
     # imbalanced-learn support
-    pip install "yet-another-onnx-builder[imblearn]"
+    pip install ".[imblearn]"
 
     # LightGBM support
-    pip install "yet-another-onnx-builder[lightgbm]"
+    pip install ".[lightgbm]"
 
     # Perpetual support
-    pip install "yet-another-onnx-builder[perpetual]"
+    pip install ".[perpetual]"
 
     # XGBoost support
-    pip install "yet-another-onnx-builder[xgboost]"
+    pip install ".[xgboost]"
 
     # scikit-survival support
-    pip install "yet-another-onnx-builder[sksurv]"
+    pip install ".[sksurv]"
 
 **Deep learning**
 
 .. code-block:: bash
 
     # PyTorch export
-    pip install "yet-another-onnx-builder[torch]"
+    pip install ".[torch]"
 
     # TensorFlow / JAX export
-    pip install "yet-another-onnx-builder[tensorflow]"
+    pip install ".[tensorflow]"
 
     # JAX-only export
-    pip install "yet-another-onnx-builder[jax]"
+    pip install ".[jax]"
 
     # LiteRT / TFLite export
-    pip install "yet-another-onnx-builder[litert]"
+    pip install ".[litert]"
 
 **ONNX graph building**
 
@@ -102,13 +115,13 @@ bridges are no longer supported because they require reference ONNX.
 
 .. code-block:: bash
 
-    pip install "yet-another-onnx-builder[sklearn,torch]"
+    pip install ".[sklearn,torch]"
 
 Development installation
 ------------------------
 
-To contribute or run the test suite, clone the repository and install the
-``dev`` extras:
+To contribute or run the test suite, install a compatible ``onnx-light`` wheel
+as shown above, then clone the repository and install the ``dev`` extras:
 
 .. code-block:: bash
 

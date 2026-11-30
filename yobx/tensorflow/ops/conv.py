@@ -26,6 +26,7 @@ is dynamic.
 import math
 from typing import Any, Dict, List, Optional
 
+import numpy as np
 import tensorflow as tf
 
 from ..register import register_tf_op_converter
@@ -109,3 +110,63 @@ def convert_conv2d(
     y_nchw = g.op.Conv(x_nchw, w_oihw, name=f"{op.name}_conv", **conv_kwargs)
     # Output: NCHW → NHWC
     return g.op.Transpose(y_nchw, perm=[0, 2, 3, 1], outputs=outputs[:1], name=op.name)
+
+
+@register_tf_op_converter("DepthwiseConv2dNative")
+def convert_depthwise_conv2d(
+    g: GraphBuilderExtendedProtocol, sts: Dict[str, Any], outputs: List[str], op: tf.Operation
+) -> str:
+    """Converts TensorFlow depthwise convolution to ONNX grouped convolution."""
+    x, w = op.inputs
+    data_format = op.get_attr("data_format").decode()
+    if data_format not in {"NHWC", "NCHW"}:
+        raise NotImplementedError(f"{op.type} with data_format={data_format!r} is not supported.")
+    nhwc = data_format == "NHWC"
+    spatial_axes = [1, 2] if nhwc else [2, 3]
+    kernel_h, kernel_w, channels, multiplier = w.shape.with_rank(4).as_list()
+    if channels is None:
+        channels = x.shape.with_rank(4).as_list()[3 if nhwc else 1]
+    if channels is None:
+        raise NotImplementedError(f"{op.type} requires a static input channel count.")
+    tf_strides = op.get_attr("strides")
+    tf_dilations = op.get_attr("dilations")
+    strides = [tf_strides[i] for i in spatial_axes]
+    dilations = [tf_dilations[i] for i in spatial_axes]
+    padding = op.get_attr("padding").decode()
+    kwargs: Dict[str, Any] = {}
+    if padding == "EXPLICIT":
+        explicit = op.get_attr("explicit_paddings")
+        kwargs["pads"] = [explicit[2 * i + side] for side in range(2) for i in spatial_axes]
+    elif padding == "SAME":
+        input_shape = x.shape.with_rank(4).as_list()
+        spatial_shape = [input_shape[i] for i in spatial_axes]
+        # With stride 1 the padding depends only on the effective kernel size.
+        if strides == [1, 1]:
+            spatial_shape = [1, 1]
+        if kernel_h is not None and kernel_w is not None and None not in spatial_shape:
+            kwargs["pads"] = _explicit_pads(
+                padding, [kernel_h, kernel_w], strides, dilations, spatial_shape
+            )
+        else:
+            kwargs["auto_pad"] = "SAME_UPPER"
+    elif padding != "VALID":
+        raise NotImplementedError(f"{op.type} with padding={padding!r} is not supported.")
+
+    x_nchw = g.op.Transpose(x.name, perm=[0, 3, 1, 2], name=f"{op.name}_in_t") if nhwc else x.name
+    # [H, W, C, M] -> [C, M, H, W] -> [C*M, 1, H, W].
+    w_cmhw = g.op.Transpose(w.name, perm=[2, 3, 0, 1], name=f"{op.name}_w_t")
+    out_channels = -1 if multiplier is None else channels * multiplier
+    w_oihw = g.op.Reshape(
+        w_cmhw, np.array([out_channels, 1, 0, 0], dtype=np.int64), name=f"{op.name}_w_reshape"
+    )
+    y = g.op.Conv(
+        x_nchw,
+        w_oihw,
+        group=channels,
+        strides=strides,
+        dilations=dilations,
+        outputs=1 if nhwc else outputs[:1],
+        name=f"{op.name}_conv" if nhwc else op.name,
+        **kwargs,
+    )
+    return g.op.Transpose(y, perm=[0, 2, 3, 1], outputs=outputs[:1], name=op.name) if nhwc else y

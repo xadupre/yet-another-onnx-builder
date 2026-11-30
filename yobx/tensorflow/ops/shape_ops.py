@@ -52,6 +52,18 @@ _TF_DTYPE_TO_ONNX = {
 }
 
 
+@register_tf_op_converter("Fill")
+def convert_fill(
+    g: GraphBuilderExtendedProtocol, sts: Dict[str, Any], outputs: List[str], op: tf.Operation
+) -> str:
+    """Broadcasts the scalar fill value to a potentially dynamic output shape."""
+    dims, value = op.inputs
+    shape = dims.name
+    if dims.dtype != tf.int64:
+        shape = g.op.Cast(shape, to=TensorProto.INT64, name=f"{op.name}_shape_cast")
+    return g.op.Expand(value.name, shape, outputs=outputs[:1], name=op.name)
+
+
 @register_tf_op_converter("Reshape")
 def convert_reshape(
     g: GraphBuilderExtendedProtocol, sts: Dict[str, Any], outputs: List[str], op: tf.Operation
