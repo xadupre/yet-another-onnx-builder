@@ -4390,6 +4390,19 @@ class TestOnnxExportAten(ExtTestCase):
         onx = to_onnx(model, inputs, target_opset=21)
         self.assert_conversion_with_ort_on_cpu(onx, expected, inputs)
 
+    def test_aten_any_dim_numeric(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return torch.any(x, dim=0)
+
+        model = Model()
+        for values in ([0.5], [-1.0, 0.0], [0.0, 0.0]):
+            with self.subTest(values=values):
+                inputs = (torch.tensor(values),)
+                expected = model(*inputs)
+                onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+                self.assert_conversion_with_ort_on_cpu(onx, expected, inputs)
+
     def test_aten_argmax(self):
         import torch
 
