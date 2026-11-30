@@ -1,5 +1,4 @@
 import unittest
-from onnx_light.onnx.defs import onnx_opset_version
 from contextlib import redirect_stdout
 from io import StringIO
 from yobx.ext_test_case import ExtTestCase
@@ -21,7 +20,7 @@ from yobx._command_lines_parser import (
 class TestCommandLines(ExtTestCase):
     def test_parser_validate_opset(self):
         parser = get_parser_validate()
-        self.assertEqual(parser.parse_args(["-m", "model"]).opset, onnx_opset_version())
+        self.assertEqual(parser.parse_args(["-m", "model"]).opset, 28)
         self.assertEqual(parser.parse_args(["-m", "model", "--opset", "18"]).opset, 18)
 
     def test_process_outputname(self):
