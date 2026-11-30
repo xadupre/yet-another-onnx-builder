@@ -1986,9 +1986,10 @@ class FxGraphInterpreter:
                     "aten.tensor_split.Tensor_sections",
                     "aten.tensor_split.indices",
                     "aten.tensor_split.Tensor_indices_or_sections",
+                    "aten.unbind.int",
                 }
             ):
-                # Scan and while_loop allow that
+                # Tuple-valued operators may have a single component.
                 name = output_names[0]
                 assert all(s.startswith(name) for s in res), (
                     f"Unexpected output_names={output_names}, "
