@@ -65,19 +65,35 @@ The steps in detail:
 Quick example (Keras)
 =====================
 
+Standalone Keras 3 models work with the TensorFlow backend. Set
+``KERAS_BACKEND=tensorflow`` before importing ``keras``. See :ref:`l-install`
+for installation instructions.
+
 .. code-block:: python
 
+    import keras
     import numpy as np
-    import tensorflow as tf
     from yobx.tensorflow import to_onnx
 
-    model = tf.keras.Sequential([
-        tf.keras.layers.Dense(8, activation="relu", input_shape=(4,)),
-        tf.keras.layers.Dense(2),
+    model = keras.Sequential([
+        keras.Input((4,)),
+        keras.layers.Dense(8, activation="relu"),
+        keras.layers.Dense(2),
     ])
 
     X = np.random.rand(5, 4).astype(np.float32)
     onx = to_onnx(model, (X,))
+
+The default ONNX opset is 28, supported by ONNX Runtime 1.32. For an older
+runtime, pass an explicit ``target_opset`` it supports.
+
+Coverage depends on the traced TensorFlow operations. For example,
+layer normalization, attention, depthwise convolution, and separable
+convolution are supported, but default LSTM and GRU traces require additional
+slicing, TensorList, and loop support. This exporter does not trace Keras
+models configured with the JAX or PyTorch backend. The separate
+:func:`yobx.jax.to_onnx` and :func:`yobx.torch.to_onnx` entry points accept
+their respective native inputs, not Keras models directly.
 
 
 JAX support

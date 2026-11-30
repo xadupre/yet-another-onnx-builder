@@ -49,6 +49,22 @@ from ..register import register_tf_op_converter
 from ...typing import GraphBuilderExtendedProtocol
 
 
+@register_tf_op_converter("Einsum")
+def convert_einsum(
+    g: GraphBuilderExtendedProtocol, sts: Dict[str, Any], outputs: List[str], op: tf.Operation
+) -> str:
+    """Converts TensorFlow Einsum to ONNX Einsum."""
+    if g.main_opset < 12:
+        raise NotImplementedError("Einsum requires ONNX opset 12 or later.")
+    equation = op.get_attr("equation").decode()
+    return g.op.Einsum(
+        *(tensor.name for tensor in op.inputs),
+        equation=equation,
+        outputs=outputs[:1],
+        name=op.name,
+    )
+
+
 def _transpose_last_two(
     g: GraphBuilderExtendedProtocol, name: str, inp: tf.Tensor, tag: str
 ) -> str:
