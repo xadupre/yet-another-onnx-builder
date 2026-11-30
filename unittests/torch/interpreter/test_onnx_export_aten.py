@@ -3429,6 +3429,44 @@ class TestOnnxExportAten(ExtTestCase):
         self.assertIn("Split", [n.op_type for n in onx.graph.node])
         self.assert_conversion_with_ort_on_cpu(onx, expected, (x,))
 
+    def test_aten_tensor_split_descending_indices(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return torch.tensor_split(x, [4, 1])
+
+        model = Model()
+        x = torch.arange(6, dtype=torch.float32)
+        expected = model(x)
+        for optimize in (False, True):
+            with self.subTest(optimize=optimize):
+                onx = to_onnx(model, (x,), target_opset=18, optimize=optimize)
+                self.assertEqual(len(onx.graph.output), len(expected))
+                for output, reference in zip(onx.graph.output, expected):
+                    dims = output.type.tensor_type.shape.dim
+                    self.assertEqual(len(dims), reference.ndim)
+                    for dim, size in zip(dims, reference.shape):
+                        if dim.HasField("dim_value"):
+                            self.assertEqual(dim.dim_value, size)
+                self.assert_conversion_with_ort_on_cpu(onx, expected, (x,))
+
+    def test_aten_tensor_split_runtime_descending_indices(self):
+        class Model(torch.nn.Module):
+            def forward(self, x, indices):
+                return torch.tensor_split(x, indices, dim=-2)
+
+        model = Model()
+        x = torch.arange(36, dtype=torch.float32).reshape(2, 6, 3)
+        onx = to_onnx(model, (x, torch.tensor([4, 1])), target_opset=18, optimize=False)
+        session = self.make_inference_session(onx)
+        for boundaries in ([4, 1], [1, 4], [2, 2], [-2, -8], [9, 1]):
+            with self.subTest(boundaries=boundaries):
+                indices = torch.tensor(boundaries)
+                expected = model(x, indices)
+                actual = session.run(None, {"x": x.numpy(), "indices": indices.numpy()})
+                self.assertEqual(len(actual), len(expected))
+                for result, reference in zip(actual, expected):
+                    self.assertEqualArray(reference, result)
+
     @skipif_ci_windows("does not work on windows")
     def test_aten_bucketize_right(self):
         import torch
