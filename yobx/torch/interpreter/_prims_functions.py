@@ -113,7 +113,7 @@ def prims_broadcast_in_dim(
 
         return expand(v, shape)
     """
-    assert max(broadcast_dimensions) < len(shape), (
+    assert max(broadcast_dimensions, default=-1) < len(shape), (
         f"Index out of boundary, shape={shape}, "
         f"broadcast_dimensions={broadcast_dimensions}{g.get_debug_msg()}"
     )
