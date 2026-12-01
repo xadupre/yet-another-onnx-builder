@@ -46,6 +46,58 @@ class TestOnnxExportAtenTracing(ExtTestCase):
                 )
                 self.assert_conversion_with_ort_on_cpu(onx, (expected,), inputs)
 
+    def test_aten_setitem_mask_values(self):
+        class Model(torch.nn.Module):
+            def forward(self, x, mask, values):
+                x = x.clone()
+                x[mask] = values
+                return x
+
+        model = Model()
+        x = torch.arange(4, dtype=torch.float32)
+        mask = torch.tensor([True, False, True, False])
+        values = torch.tensor([9.0, 8.0])
+        for tracing in (False, True):
+            with self.subTest(tracing=tracing):
+                inputs = (x, mask, values)
+                onx = to_onnx(
+                    model,
+                    inputs,
+                    target_opset=18,
+                    optimize=False,
+                    export_options=ExportOptions(tracing="tracing") if tracing else None,
+                )
+                output_shape = onx.proto.graph.output[0].type.tensor_type.shape
+                self.assertEqual(len(output_shape.dim), x.ndim)
+                self.assertEqual(output_shape.dim[0].dim_value, x.shape[0])
+                for runtime_mask in (mask, ~mask):
+                    runtime_inputs = (x, runtime_mask, values)
+                    self.assert_conversion_with_ort_on_cpu(
+                        onx, (model(*runtime_inputs),), runtime_inputs
+                    )
+
+        for inputs in (
+            (x.reshape(2, 2), mask.reshape(2, 2), values),
+            (x.reshape(2, 2), torch.tensor([False, True]), values),
+            (
+                torch.arange(6, dtype=x.dtype).reshape(3, 2),
+                torch.tensor([True, False, True]),
+                values.reshape(2, 1),
+            ),
+            (x, mask, values.unsqueeze(0)),
+            (x, torch.zeros_like(mask), values[:0]),
+            (x, mask, values[0]),
+        ):
+            with self.subTest(shapes=[t.shape for t in inputs]):
+                onx = to_onnx(
+                    model,
+                    inputs,
+                    target_opset=18,
+                    optimize=False,
+                    export_options=ExportOptions(tracing="tracing"),
+                )
+                self.assert_conversion_with_ort_on_cpu(onx, (model(*inputs),), inputs)
+
     # ------------------------------------------------------------------
     # Basic arithmetic ops
     # ------------------------------------------------------------------
