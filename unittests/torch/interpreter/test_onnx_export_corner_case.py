@@ -138,6 +138,28 @@ def export_utils(
 
 class TestOnnxExportCornerCase(ExtTestCase):
     @requires_onnxruntime()
+    def test_arange_float16(self):
+        import torch
+        from onnxruntime import InferenceSession
+
+        class Model(torch.nn.Module):
+            def forward(self):
+                return torch.arange(0, 5, 1, dtype=torch.float16)
+
+        model = Model()
+        expected = model().numpy()
+        proto = to_onnx(model, (), target_opset=18, optimize=False)
+        tensor_type = proto.graph.output[0].type.tensor_type
+        self.assertEqual(tensor_type.elem_type, onnx.TensorProto.FLOAT16)
+        self.assertTrue(tensor_type.HasField("shape"))
+        self.assertEqual(len(tensor_type.shape.dim), expected.ndim)
+        if tensor_type.shape.dim[0].HasField("dim_value"):
+            self.assertEqual(tensor_type.shape.dim[0].dim_value, expected.size)
+        session = InferenceSession(proto.SerializeToString(), providers=["CPUExecutionProvider"])
+        (actual,) = session.run(None, {})
+        self.assertEqualArray(expected, actual)
+
+    @requires_onnxruntime()
     def test_prims_broadcast_in_dim_scalar(self):
         import torch
         from onnxruntime import InferenceSession

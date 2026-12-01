@@ -1104,20 +1104,28 @@ def aten_arange(
             return a
         return g.op.Cast(a, to=it, name=name)
 
-    dtype = onnx_dtype_to_torch_dtype(itype)
-    npdtype = tensor_dtype_to_np_dtype(itype)
+    # ONNX Range does not support FLOAT16 inputs.
+    range_type = TensorProto.FLOAT if itype == TensorProto.FLOAT16 else itype
+    npdtype = tensor_dtype_to_np_dtype(range_type)
     if step is None:
         step = 1
     assert start is not None, "start cannot be None"
     assert end is not None, "end cannot be None"
     assert step is not None, "step cannot be None"
     i_start = (
-        _may_cast(start, itype) if isinstance(start, str) else np.array(start, dtype=npdtype)
+        _may_cast(start, range_type) if isinstance(start, str) else np.array(start, dtype=npdtype)
     )
-    i_end = _may_cast(end, itype) if isinstance(end, str) else np.array(end, dtype=npdtype)
-    i_step = _may_cast(step, itype) if isinstance(step, str) else np.array(step, dtype=npdtype)
+    i_end = _may_cast(end, range_type) if isinstance(end, str) else np.array(end, dtype=npdtype)
+    i_step = (
+        _may_cast(step, range_type) if isinstance(step, str) else np.array(step, dtype=npdtype)
+    )
 
-    res = g.op.Range(i_start, i_end, i_step, outputs=outputs, name=name)
+    if range_type == itype:
+        res = g.op.Range(i_start, i_end, i_step, outputs=outputs, name=name)
+    else:
+        res = g.op.Cast(
+            g.op.Range(i_start, i_end, i_step, name=name), to=itype, outputs=outputs, name=name
+        )
     if not sts:
         g.set_type(res, itype)
         if isinstance(end, str) or isinstance(start, str) or isinstance(step, str):
