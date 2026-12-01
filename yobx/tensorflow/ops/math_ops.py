@@ -9,6 +9,10 @@ Top-K
 -----
 ``TopKV2``
 
+Sequence generation
+-------------------
+``Range``
+
 Predicate / classification
 --------------------------
 ``IsNan``, ``IsInf``, ``IsFinite``
@@ -76,6 +80,19 @@ def convert_topk(
         outputs=outputs[:2],
         name=op.name,
     )
+
+
+@register_tf_op_converter("Range")
+def convert_range(
+    g: GraphBuilderExtendedProtocol, sts: Dict[str, Any], outputs: List[str], op: tf.Operation
+) -> str:
+    """Converts TF ``Range`` (tf.range) to ONNX ``Range`` for int32 and int64."""
+    if g.main_opset < 11:
+        raise NotImplementedError("Range requires ONNX opset 11 or later.")
+    start, limit, delta = op.inputs
+    if start.dtype not in (tf.int32, tf.int64):
+        raise NotImplementedError(f"Range only supports int32 and int64, got {start.dtype.name}.")
+    return g.op.Range(start.name, limit.name, delta.name, outputs=outputs[:1], name=op.name)
 
 
 # ---------------------------------------------------------------------------

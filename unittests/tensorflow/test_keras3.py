@@ -1,3 +1,4 @@
+import inspect
 import unittest
 
 import keras
@@ -68,6 +69,39 @@ class TestTensorFlowKeras3(ExtTestCase):
         x = np.random.default_rng(42).random((5, 7, 5), dtype=np.float32)
         proto = self.check_export(model, (x[:2],), (x,), target_opset=21)
         self.assertIn("Einsum", [node.op_type for node in proto.graph.node])
+
+    @unittest.skipUnless(keras.backend.backend() == "tensorflow", "Requires TensorFlow backend.")
+    def test_sliding_window_attention(self):
+        rng = np.random.default_rng(42)
+        query = rng.random((2, 6, 8), dtype=np.float32)
+        value = rng.random((2, 8, 8), dtype=np.float32)
+        for layer_type, config, causal in (
+            (keras.layers.MultiHeadAttention, {"num_heads": 4, "key_dim": 2}, False),
+            (
+                getattr(keras.layers, "GroupQueryAttention", None),
+                {"num_query_heads": 4, "num_key_value_heads": 2, "head_dim": 2},
+                True,
+            ),
+        ):
+            with self.subTest(layer=layer_type):
+                if (
+                    layer_type is None
+                    or "sliding_window" not in inspect.signature(layer_type).parameters
+                ):
+                    self.skipTest("Requires Keras attention with sliding_window.")
+                layer = layer_type(**config, sliding_window=2)
+
+                @tf.function
+                def model(q, v):
+                    return layer(q, v, use_causal_mask=causal)
+
+                self.check_export(
+                    model,
+                    (query[:, :4], value[:, :6]),
+                    (query, value),
+                    target_opset=21,
+                    dynamic_shapes=({1: "query_length"}, {1: "value_length"}),
+                )
 
     @unittest.skipUnless(keras.backend.backend() == "tensorflow", "Requires TensorFlow backend.")
     @requires_onnxruntime("1.32")

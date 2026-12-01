@@ -1,7 +1,7 @@
 """
 Converters for TF shape-manipulation ops:
 ``Reshape``, ``Squeeze``, ``Shape``, ``StridedSlice``, ``Pack``,
-``ExpandDims``, ``Transpose``, ``Cast``.
+``ExpandDims``, ``Transpose``, ``Cast``, ``Tile``.
 
 Reshape / squeeze
 -----------------
@@ -22,6 +22,10 @@ Stack / pack
 Dimension insertion / permutation
 ----------------------------------
 ``ExpandDims``, ``Transpose``
+
+Replication
+-----------
+``Tile``
 """
 
 from typing import Any, Dict, List
@@ -62,6 +66,18 @@ def convert_fill(
     if dims.dtype != tf.int64:
         shape = g.op.Cast(shape, to=TensorProto.INT64, name=f"{op.name}_shape_cast")
     return g.op.Expand(value.name, shape, outputs=outputs[:1], name=op.name)
+
+
+@register_tf_op_converter("Tile")
+def convert_tile(
+    g: GraphBuilderExtendedProtocol, sts: Dict[str, Any], outputs: List[str], op: tf.Operation
+) -> str:
+    """Converts TF ``Tile`` to ONNX ``Tile`` with int64 repeats."""
+    data, multiples = op.inputs
+    repeats = multiples.name
+    if multiples.dtype != tf.int64:
+        repeats = g.op.Cast(repeats, to=TensorProto.INT64, name=f"{op.name}_repeats_cast")
+    return g.op.Tile(data.name, repeats, outputs=outputs[:1], name=op.name)
 
 
 @register_tf_op_converter("Reshape")
@@ -179,8 +195,9 @@ def convert_strided_slice(
 
     Only the common cases are supported:
 
-    * No ``begin_mask``, ``end_mask``, ``ellipsis_mask``, or
-      ``new_axis_mask`` bits set.
+    * No ``ellipsis_mask`` or ``new_axis_mask`` bits set.
+    * ``begin_mask`` and ``end_mask`` are supported for constant bounds and
+      unit strides without shrunk axes (e.g. shape slices emitted by ``tf.repeat``).
     * ``shrink_axis_mask`` is supported by using ``Gather`` with a scalar
       index for the typical single-element-extraction pattern (e.g. as
       emitted by ``tf.keras.layers.Flatten``).
@@ -194,7 +211,7 @@ def convert_strided_slice(
     new_axis_mask = op.get_attr("new_axis_mask")
     shrink_axis_mask = op.get_attr("shrink_axis_mask")
 
-    if begin_mask or end_mask or ellipsis_mask or new_axis_mask:
+    if ellipsis_mask or new_axis_mask:
         raise NotImplementedError(
             f"StridedSlice with non-zero begin_mask={begin_mask}, "
             f"end_mask={end_mask}, ellipsis_mask={ellipsis_mask}, "
@@ -202,6 +219,29 @@ def convert_strided_slice(
         )
 
     x = op.inputs[0].name
+
+    if begin_mask or end_mask:
+        begin, end, strides = (tf.get_static_value(inp) for inp in op.inputs[1:])
+        if (
+            begin is None
+            or end is None
+            or strides is None
+            or not np.all(strides == 1)
+            or shrink_axis_mask
+        ):
+            raise NotImplementedError(
+                "StridedSlice with begin_mask or end_mask requires constant bounds, "
+                "unit strides, and no shrunk axes."
+            )
+
+        starts = np.array(
+            [0 if begin_mask & (1 << i) else v for i, v in enumerate(begin)], dtype=np.int64
+        )
+        ends = np.array(
+            [np.iinfo(np.int64).max if end_mask & (1 << i) else v for i, v in enumerate(end)],
+            dtype=np.int64,
+        )
+        return g.op.Slice(x, starts, ends, outputs=outputs[:1], name=op.name)
 
     if shrink_axis_mask:
         # Common pattern: extract a single element and drop the dimension.
