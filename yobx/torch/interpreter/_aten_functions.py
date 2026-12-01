@@ -11256,8 +11256,8 @@ def aten_native_group_norm(
     sts: Optional[Dict[str, Any]],
     outputs: List[str],
     x: T,
-    weight: T,
-    bias: T,
+    weight: Optional[T],
+    bias: Optional[T],
     N: Optional[int] = None,
     C: Optional[int] = None,
     HxW: Optional[int] = None,
@@ -11288,19 +11288,15 @@ def aten_native_group_norm(
     )
     # Reshape back to input's shape
     norm = g.op.Reshape(norm, g.op.Shape(x, name=name), name=name)
-    # Using the input weight and bias to do affine
-    # But need to unsqueeze to the target shape for broading cast easy
-    input_rank = g.get_rank(x)
-
-    axes_unsqueeze = np.arange(1, input_rank - 1).astype(np.int64)
-    weight_full_shape = g.op.UnsqueezeAnyOpset(weight, axes_unsqueeze)
-    bias_full_shape = g.op.UnsqueezeAnyOpset(bias, axes_unsqueeze)
-
-    # weight_full_shape = op.CastLike(weight_full_shape, norm)
-
-    norm_mul_weight = g.op.Mul(norm, weight_full_shape, name=name)
-    # bias_full_shape = op.CastLike(bias_full_shape, norm_mul_weight)
-    norm_result = g.op.Add(norm_mul_weight, bias_full_shape, name=name)
+    # Broadcast each supplied per-channel affine parameter over the spatial axes.
+    axes_unsqueeze = np.arange(1, g.get_rank(x) - 1, dtype=np.int64)
+    norm_result = norm
+    if weight is not None:
+        weight_full_shape = g.op.UnsqueezeAnyOpset(weight, axes_unsqueeze)
+        norm_result = g.op.Mul(norm_result, weight_full_shape, name=name)
+    if bias is not None:
+        bias_full_shape = g.op.UnsqueezeAnyOpset(bias, axes_unsqueeze)
+        norm_result = g.op.Add(norm_result, bias_full_shape, name=name)
     # Compute mean and rstd, but using Torch algorithm
     # The returned shape for mean and vstd should be [N, group, -1]
     N = g.op.Shape(x, start=0, end=1)
