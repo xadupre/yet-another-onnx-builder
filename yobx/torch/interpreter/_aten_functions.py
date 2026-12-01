@@ -14256,24 +14256,46 @@ def aten_setitem(
         name = f"{name}_mask"
         assert g.has_type(x), f"Missing type for x={x!r}{g.get_debug_msg()}"
         itype = g.get_type(x)
-        if isinstance(values, (int, float, bool)):
-            np_values = np.array(values, dtype=tensor_dtype_to_np_dtype(itype))
+        assert g.has_rank(x) and g.has_rank(
+            indices
+        ), f"Missing rank for x={x!r} or mask={indices!r}{g.get_debug_msg()}"
+        rkx, rki = g.get_rank(x), g.get_rank(indices)
+        assert rki <= rkx, f"Unexpected ranks rk(x)={rkx}, rk(mask)={rki}{g.get_debug_msg()}"
+        scalar = isinstance(values, (int, float, bool))
+        if scalar or rki == 0 or (g.has_rank(values) and g.get_rank(values) == 0):
+            mask = indices
+            if rki < rkx:
+                mask = g.op.UnsqueezeAnyOpset(
+                    mask, np.arange(rki, rkx, dtype=np.int64), name=name
+                )
+            updates = (
+                np.array(values, dtype=tensor_dtype_to_np_dtype(itype)) if scalar else values
+            )
+            res = g.op.Where(mask, updates, x, outputs=outputs, name=name)
         else:
-            np_values = values
-        index = indices
-        if g.has_rank(x) and g.has_rank(index) and g.get_rank(x) != g.get_rank(index):
-            rkx = g.get_rank(x)
-            rki = g.get_rank(index)
-            assert rki < rkx, f"Unexpected ranks rk(x)={rkx}, rk(index)={rki}{g.get_debug_msg()}"
-            shape_i = g.op.Shape(index, name=name)
-            new_shape = g.op.Concat(
-                shape_i,
-                np.array([1 for _ in range(rkx - rki)], dtype=np.int64),
-                axis=0,
+            # Each mask coordinate selects a slice with shape x.shape[rki:].
+            coordinates = g.op.Transpose(g.op.NonZero(indices, name=name), perm=[1, 0], name=name)
+            selection_shape = g.op.Gather(g.op.Shape(coordinates, name=name), g.ZERO, name=name)
+            if rki < rkx:
+                suffix = g.op.Gather(
+                    g.op.Shape(x, name=name), np.arange(rki, rkx, dtype=np.int64), name=name
+                )
+                selection_shape = g.op.Concat(selection_shape, suffix, axis=0, name=name)
+            # PyTorch assignment discards extra leading singleton dimensions.
+            selection_rank = 1 + rkx - rki
+            if g.has_rank(values) and g.get_rank(values) > selection_rank:
+                values = g.op.SqueezeAnyOpset(
+                    values,
+                    np.arange(g.get_rank(values) - selection_rank, dtype=np.int64),
+                    name=name,
+                )
+            res = g.op.ScatterND(
+                x,
+                coordinates,
+                g.op.Expand(values, selection_shape, name=name),
+                outputs=outputs,
                 name=name,
             )
-            index = g.op.Reshape(index, new_shape, name=name)
-        res = g.op.Where(index, np_values, x, outputs=outputs, name=name)
         if not sts:
             g.set_type(res, itype)
             if g.has_shape(x):
