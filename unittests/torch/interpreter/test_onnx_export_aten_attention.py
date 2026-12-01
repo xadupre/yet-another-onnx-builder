@@ -283,6 +283,28 @@ class TestOnnxExportAtenAttention(ExtTestCase):
                 )
 
     @requires_onnxruntime()
+    def test_native_group_norm_mixed_precision(self):
+        import torch
+
+        class Model(torch.nn.Module):
+            def forward(self, x, weight, bias):
+                return torch.ops.aten.native_group_norm.default(x, weight, bias, 2, 4, 3, 2, 1e-5)
+
+        model = Model()
+        x = torch.arange(24, dtype=torch.float16).reshape(2, 4, 3)
+        weight = torch.tensor([0.5, 1.5, -2.0, 3.0], dtype=torch.float32)
+        bias = torch.tensor([1.0, -2.0, 3.0, -4.0], dtype=torch.float32)
+        for w, b in ((weight, bias), (weight, None), (None, bias)):
+            with self.subTest(weight=w is not None, bias=b is not None):
+                inputs = (x, w, b)
+                expected = model(*inputs)
+                onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+                tensor_inputs = tuple(value for value in inputs if value is not None)
+                self.assert_conversion_with_ort_on_cpu(
+                    onx, expected, tensor_inputs, atol=2e-3, rtol=2e-3
+                )
+
+    @requires_onnxruntime()
     def test_native_group_norm_empty_batch(self):
         import torch
 
@@ -291,17 +313,23 @@ class TestOnnxExportAtenAttention(ExtTestCase):
                 return torch.ops.aten.native_group_norm.default(x, weight, bias, 0, 4, 3, 2, 1e-5)
 
         model = Model()
-        inputs = (torch.empty(0, 4, 3), torch.ones(4), torch.zeros(4))
-        expected = model(*inputs)
-        onx = to_onnx(model, inputs, target_opset=18, optimize=False)
-        self.assertEqual(len(onx.graph.output), len(expected))
-        for output, reference in zip(onx.graph.output, expected):
-            dims = output.type.tensor_type.shape.dim
-            self.assertEqual(len(dims), reference.ndim)
-            for dim, size in zip(dims, reference.shape):
-                if dim.HasField("dim_value"):
-                    self.assertEqual(dim.dim_value, size)
-        self.assert_conversion_with_ort_on_cpu(onx, expected, inputs)
+        for dtype in (torch.float32, torch.float16):
+            with self.subTest(dtype=dtype):
+                inputs = (
+                    torch.empty(0, 4, 3, dtype=dtype),
+                    torch.ones(4, dtype=torch.float32),
+                    torch.zeros(4, dtype=torch.float32),
+                )
+                expected = model(*inputs)
+                onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+                self.assertEqual(len(onx.graph.output), len(expected))
+                for output, reference in zip(onx.graph.output, expected):
+                    dims = output.type.tensor_type.shape.dim
+                    self.assertEqual(len(dims), reference.ndim)
+                    for dim, size in zip(dims, reference.shape):
+                        if dim.HasField("dim_value"):
+                            self.assertEqual(dim.dim_value, size)
+                self.assert_conversion_with_ort_on_cpu(onx, expected, inputs)
 
     def test_scaled_dot_product_attention_4D_18_23(self):
         import torch
