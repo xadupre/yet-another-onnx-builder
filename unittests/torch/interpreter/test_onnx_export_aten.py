@@ -3348,6 +3348,24 @@ class TestOnnxExportAten(ExtTestCase):
         self.assert_conversion_with_ort_on_cpu(onx, (expected,), (x,))
 
     @requires_onnxruntime()
+    def test_aten_slice_scatter_static_integer_bounds(self):
+        class Model(torch.nn.Module):
+            def forward(self, x, src):
+                return torch.slice_scatter(x, src, dim=0, start=start, end=end, step=1)
+
+        x = torch.arange(4, dtype=torch.float32)
+        src = torch.full((2,), 99.0)
+        for start, end in [(1, 3), (None, 2), (-2, None)]:
+            with self.subTest(start=start, end=end):
+                model = Model()
+                expected = model(x, src)
+                onx = to_onnx(model, (x, src), target_opset=18, optimize=False)
+                self.assertEqual(len(onx.graph.output), 1)
+                dims = onx.graph.output[0].type.tensor_type.shape.dim
+                self.assertEqual(tuple(d.dim_value for d in dims), tuple(expected.shape))
+                self.assert_conversion_with_ort_on_cpu(onx, (expected,), (x, src))
+
+    @requires_onnxruntime()
     def test_aten_slice_scatter_dynamic_omitted_start(self):
         class Model(torch.nn.Module):
             def forward(self, x, src):

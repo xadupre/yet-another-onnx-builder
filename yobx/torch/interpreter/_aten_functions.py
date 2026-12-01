@@ -14860,11 +14860,11 @@ def _aten_slice_scatter_static(
         x
     ), f"This implementation only works if shape of {x!r} is known{g.get_debug_msg()}"
     # step 1
-    assert start is None or g.is_dynamic_dimension(
-        start
+    assert (
+        start is None or isinstance(start, int) or g.is_dynamic_dimension(start)
     ), f"slice_scatter not implemented for start={start}{g.get_debug_msg()}"
-    assert end is None or g.is_dynamic_dimension(
-        end
+    assert (
+        end is None or isinstance(end, int) or g.is_dynamic_dimension(end)
     ), f"slice_scatter not implemented for end={end}{g.get_debug_msg()}"
     assert step is None or is_static_dimension(
         step
