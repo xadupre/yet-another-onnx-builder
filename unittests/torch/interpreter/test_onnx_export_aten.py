@@ -332,6 +332,17 @@ class TestOnnxExportAten(ExtTestCase):
                 self.assert_conversion_with_ort_on_cpu(onx, (expected,), (inp,), atol=1e-5)
 
     @requires_onnxruntime()
+    def test_aten_upsample_bilinear_byte_scales(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return torch.ops.aten.upsample_bilinear2d.default(x, [3, 3], False, 0.5, 0.5)
+
+        model = Model()
+        x = torch.tensor([[[[0, 1], [0, 0]]]], dtype=torch.uint8)
+        onx = to_onnx(model, (x,), target_opset=11, optimize=False).proto
+        self.assert_conversion_with_ort_on_cpu(onx, (model(x),), (x,))
+
+    @requires_onnxruntime()
     def test_aten_interpolate_bilinear_explicit_size(self):
         class Model(torch.nn.Module):
             def __init__(self, size):

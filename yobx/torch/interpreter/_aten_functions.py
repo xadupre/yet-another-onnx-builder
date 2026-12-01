@@ -17530,7 +17530,7 @@ def _upsample_bilinear2d_with_scales(
     itype = g.get_type(x)
     shape = g.get_shape(x) if g.has_shape(x) else None
     if (
-        itype != TensorProto.DOUBLE
+        itype not in (TensorProto.DOUBLE, TensorProto.UINT8)
         and shape is not None
         and is_static_shape(shape[2:])
         and isinstance(output_size, (tuple, list))
@@ -17567,7 +17567,10 @@ def _upsample_bilinear2d_with_scales(
     half, one = np.array(0.5, dtype=dtype), np.array(1, dtype=dtype)
     shape_tensor = g.op.Shape(x, name=name)
     res = x if itype == ctype else g.op.Cast(x, to=ctype, name=name)
-    for i, scale in enumerate(scales):
+    # The byte kernel rounds each pass, starting with the width.
+    axes = (1, 0) if itype == TensorProto.UINT8 else (0, 1)
+    for i in axes:
+        scale = scales[i]
         axis = i + 2
         size = g.op.Gather(shape_tensor, np.array(axis, dtype=np.int64), axis=0, name=name)
         length = (
@@ -17598,8 +17601,10 @@ def _upsample_bilinear2d_with_scales(
             coord, np.array(0, dtype=dtype), g.op.Cast(last, to=ctype, name=name), name=name
         )
         low = g.op.Cast(coord, to=TensorProto.INT64, name=name)
-        high = g.op.Min(g.op.Add(low, g.ONE_NO_DIM, name=name), last, name=name)
-        high = g.op.Where(same_size, low, high, name=name)
+        advance = g.op.And(
+            g.op.Not(same_size, name=name), g.op.Less(low, last, name=name), name=name
+        )
+        high = g.op.Add(low, g.op.Cast(advance, to=TensorProto.INT64, name=name), name=name)
         weight = g.op.Sub(coord, g.op.Cast(low, to=ctype, name=name), name=name)
         if axis == 2:
             weight = g.op.UnsqueezeAnyOpset(weight, np.array([1], dtype=np.int64), name=name)
@@ -17610,10 +17615,10 @@ def _upsample_bilinear2d_with_scales(
             g.op.Mul(hi, weight, name=name),
             name=name,
         )
+        if itype == TensorProto.UINT8:
+            res = g.op.Floor(g.op.Add(res, half, name=name), name=name)
     if itype == ctype:
         return g.op.Identity(res, outputs=outputs, name=name)
-    if itype == TensorProto.UINT8:
-        res = g.op.Floor(g.op.Add(res, half, name=name), name=name)
     return g.op.Cast(res, to=itype, outputs=outputs, name=name)
 
 
