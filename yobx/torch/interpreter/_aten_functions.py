@@ -374,7 +374,6 @@ T = str
 
 _INT64_MIN = -9223372036854775808
 _INT64_MAX = 9223372036854775807
-_INT32_MAX = 2147483647
 
 
 class Reduction(Enum):
@@ -17184,6 +17183,7 @@ def aten_unique_consecutive(
         f"This function is only implemented for INT32 and INT64 but "
         f"type(x) is {onnx_dtype_name(itype)}{g.get_debug_msg()}"
     )
+    original_x = x
     if dim is None:
         assert g.has_rank(x), f"Rank of x={x!r} must be known if dim={dim}{g.get_debug_msg()}"
         if g.get_rank(x) != 1:
@@ -17195,20 +17195,18 @@ def aten_unique_consecutive(
             f"{g.get_debug_msg()}"
         )
 
-    lag = g.op.Concat(
-        # Hopefully this will never be equal to the first value of the tensor x
-        # ideally we could do differently but with a higher cost
-        (
-            np.array([_INT64_MAX], dtype=np.int64)
-            if itype == TensorProto.INT64
-            else np.array([_INT32_MAX], dtype=np.int32)
-        ),
-        g.op.Slice(x, g.ZERO, g.MINUS_ONE, g.ZERO, name=name),
-        axis=0,
+    shape_x = g.op.Shape(x, name=name)
+    previous = g.op.Slice(x, g.ZERO, g.MINUS_ONE, g.ZERO, name=name)
+    current = g.op.Slice(x, g.ONE, shape_x, g.ZERO, name=name)
+    changed = g.op.Not(g.op.Equal(previous, current, name=name), name=name)
+    # The first element always starts a group; an empty input has no group.
+    diff = g.op.Slice(
+        g.op.Concat(np.array([True]), changed, axis=0, name=name),
+        g.ZERO,
+        shape_x,
+        g.ZERO,
         name=name,
     )
-    eq = g.op.Equal(x, lag, name=name)
-    diff = g.op.Not(eq, name=name)
     res = g.op.Compress(x, diff, axis=0, name=name, outputs=outputs[:1])
     new_dim = g.unique_dimension_name("unique_consecutive")
     if not sts:
@@ -17240,9 +17238,17 @@ def aten_unique_consecutive(
         g.op.CumSum(g.op.Cast(diff, to=inv_itype, name=name), g.ZERO, name=name),
         g.ONE if inv_itype == TensorProto.INT64 else np.array([1], dtype=np.int32),
         name=name,
-        outputs=outputs[1:2],
+        outputs=outputs[1:2] if x == original_x else None,
     )
-    shape_x = g.op.Shape(x, name=name)
+    if x != original_x:
+        reshape_attrs = {"allowzero": 1} if g.main_opset >= 14 else {}
+        inverse = g.op.Reshape(
+            inverse,
+            g.op.Shape(original_x, name=name),
+            name=name,
+            outputs=outputs[1:2],
+            **reshape_attrs,
+        )
     shape_x_cast = (
         shape_x if cnt_itype == TensorProto.INT64 else g.op.Cast(shape_x, to=cnt_itype, name=name)
     )
@@ -17255,16 +17261,16 @@ def aten_unique_consecutive(
     points = g.op.Compress(indices, diff, axis=0, name=name)
     g.set_type(points, cnt_itype)
     g.set_shape(points, (new_dim,))
-    lagp = g.op.Concat(
-        g.op.Slice(points, g.ONE, g.op.Shape(points), g.ZERO, name=name),
-        shape_x_cast,
+    lagp = g.op.Slice(
+        g.op.Concat(points, shape_x_cast, axis=0, name=name),
+        g.ONE,
+        np.array([_INT64_MAX], dtype=np.int64),
+        g.ZERO,
         name=name,
-        axis=0,
     )
     counts = g.op.Sub(lagp, points, name=name, outputs=outputs[2:])
     if not sts:
-        g.set_type(inverse, inv_itype)
-        g.set_shape(inverse, g.get_shape(x) if g.has_shape(x) else None)
+        set_type_shape_unary_op(g, inverse, original_x, itype=inv_itype)
         g.set_type(counts, cnt_itype)
         g.set_shape(counts, (new_dim,))
     return (res, inverse, counts)

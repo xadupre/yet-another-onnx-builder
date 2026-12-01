@@ -3423,6 +3423,28 @@ class TestOnnxExportAten(ExtTestCase):
         )
         self.assert_conversion_with_ort_on_cpu(onx, expected, (x,))
 
+    def test_aten_unique_consecutive_group_boundaries(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return torch.unique_consecutive(x, return_inverse=True, return_counts=True)
+
+        model = Model()
+        for x in (
+            torch.tensor([2**31 - 1, 2**31 - 1, 1], dtype=torch.int32),
+            torch.tensor([2**63 - 1, 2**63 - 1, 1], dtype=torch.int64),
+            torch.tensor([[1, 1, 2], [2, 1, 1]], dtype=torch.int64),
+            torch.empty((2, 0), dtype=torch.int64),
+        ):
+            with self.subTest(dtype=x.dtype, shape=x.shape):
+                expected = model(x)
+                onx = to_onnx(model, (x,), target_opset=18, optimize=False)
+                inverse_shape = onx.graph.output[1].type.tensor_type.shape
+                self.assertEqual(len(inverse_shape.dim), x.ndim)
+                for dim, size in zip(inverse_shape.dim, x.shape):
+                    if dim.HasField("dim_value"):
+                        self.assertEqual(dim.dim_value, size)
+                self.assert_conversion_with_ort_on_cpu(onx, expected, (x,))
+
     def test_aten_split_int(self):
         import torch
 
