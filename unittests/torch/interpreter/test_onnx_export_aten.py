@@ -279,6 +279,35 @@ class TestOnnxExportAten(ExtTestCase):
         self.assertEqualArray(expected, got, atol=1e-5)
 
     @requires_onnxruntime()
+    def test_aten_interpolate_bilinear_explicit_size(self):
+        class Model(torch.nn.Module):
+            def __init__(self, size):
+                super().__init__()
+                self.size = size
+
+            def forward(self, x):
+                return torch.nn.functional.interpolate(
+                    x, size=self.size, mode="bilinear", align_corners=False
+                )
+
+        x = torch.arange(16, dtype=torch.float32).reshape(1, 1, 4, 4)
+        for size, tracing in itertools.product((6, (6, 6), (6, 5), [5, 6]), (False, True)):
+            with self.subTest(size=size, tracing=tracing):
+                model = Model(size)
+                expected = model(x)
+                onx = to_onnx(
+                    model,
+                    (x,),
+                    target_opset=18,
+                    optimize=False,
+                    export_options=ExportOptions(tracing=tracing),
+                ).proto
+                self.assertEqual(len(onx.graph.output), 1)
+                dims = onx.graph.output[0].type.tensor_type.shape.dim
+                self.assertEqual(tuple(d.dim_value for d in dims), tuple(expected.shape))
+                self.assert_conversion_with_ort_on_cpu(onx, (expected,), (x,), atol=1e-5)
+
+    @requires_onnxruntime()
     def test_aten_interpolate_bilinear_antialias(self):
         import torch
 
