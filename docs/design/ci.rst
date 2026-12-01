@@ -35,7 +35,7 @@ The table below summarizes the mapping:
    * - PyTorch / Transformers
      - ``yobx/torch/``
      - ``unittests/torch/``
-     - ``torch_tests.yml``, ``ci_transformers_releases.yml``
+     - ``ci_torch_python.yml``, ``ci_transformers_releases.yml``
    * - TensorFlow
      - ``yobx/tensorflow/``
      - ``unittests/tensorflow/``
@@ -66,6 +66,10 @@ checks that run on every push:
      - Spell-checking of documentation strings with ``codespell``.
    * - ``pyrefly.yml``
      - Experimental type-analysis with ``pyrefly``.
+
+Direct Python dependencies are pinned in the ``pip install`` commands of
+each workflow. The scikit-learn compatibility jobs then reinstall their three
+compatibility packages at the versions given by their matrix.
 
 Core / Builder
 ==============
@@ -102,13 +106,11 @@ that can be set to control test execution and enable extra diagnostic output.
 Native wheel installation
 -------------------------
 
-The shared ``install-onnx-light`` action reads the ``onnx-light`` requirement
-from ``pyproject.toml`` and downloads the full GitHub release wheel for its
-minimum version. Updating that dependency updates CI's selected release without
-editing workflow version numbers. The installer retains a ``--version`` override
-for explicit release testing. Its ``--check-installed`` option validates the
-installed distribution against the same project requirement after other
-dependencies are installed.
+The shared ``install-onnx-light`` action downloads the full GitHub release wheel
+of the pinned ``onnx-light`` version.
+The installer retains a ``--version`` override for explicit release testing.
+Its ``--check-installed`` option validates the installed distribution against
+the minimum project requirement after other dependencies are installed.
 
 ONNX Runtime compatibility
 --------------------------

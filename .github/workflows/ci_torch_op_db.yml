@@ -23,13 +23,19 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install latest stable pytorch
-        run: pip install --upgrade torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+      - name: Install CPU pytorch
+        run: pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
 
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
-        run: pip install -e ".[dev,torch,op-db]"
+        run: |
+          pip install -e ".[dev,torch,op-db]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 accelerate==1.16.0 optree==0.20.0 \
+            sentencepiece==0.2.3 torch==2.15.0 expecttest==0.3.0
 
       - name: pip freeze
         run: pip freeze
