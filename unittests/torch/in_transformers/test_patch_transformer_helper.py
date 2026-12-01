@@ -5,7 +5,6 @@ from yobx.ext_test_case import (
     ExtTestCase,
     requires_python,
     requires_transformers,
-    has_torch,
     has_transformers,
     hide_stdout,
     skipif_ci_windows,
@@ -19,10 +18,18 @@ from yobx.torch import (
 )
 from yobx.torch.torch_helper import torch_deepcopy
 
-skip_guard_name_error = unittest.skipIf(
-    has_torch("2.16.dev0") or has_transformers("5.24.dev0"),
-    reason="NameError 'L' in exported guards, see issue #2475",
-)
+
+def export_for_patch_test(model, inputs, dynamic_shapes):
+    """Exports a model for checking patch attribution and output parity."""
+    # PyTorch's generated guard function can leave cache kwargs as unresolved
+    # L['kwargs'] references (#2475). Keep the shape checks as runtime assertions.
+    return torch.export.export(
+        model,
+        (),
+        kwargs=inputs,
+        dynamic_shapes=use_dyn_not_str(dynamic_shapes, default_value=torch.export.Dim.AUTO),
+        prefer_deferred_runtime_asserts_over_guards=True,
+    )
 
 
 class TestPatchTransformerHelper(ExtTestCase):
@@ -43,7 +50,6 @@ class TestPatchTransformerHelper(ExtTestCase):
         )
 
     @requires_transformers("4.57")
-    @skip_guard_name_error
     def test_involved_patches_no_patch_applied(self):
         data = get_tiny_model("arnir0/Tiny-LLM")
         model, inputs, ds = data.model, data.export_inputs, data.dynamic_shapes
@@ -52,8 +58,7 @@ class TestPatchTransformerHelper(ExtTestCase):
             apply_patches_for_model(patch_transformers=False, patch_torch=False) as details,
             register_flattening_functions(patch_transformers=True),
         ):
-            dynamic_shapes = use_dyn_not_str(ds, default_value=torch.export.Dim.AUTO)
-            ep = torch.export.export(model, (), kwargs=inputs, dynamic_shapes=dynamic_shapes)
+            ep = export_for_patch_test(model, inputs, ds)
             self.assertIsInstance(details, PatchDetails)
             patches = details.patches_involved_in_graph(ep.graph)
             self.assertEqual(len(patches), 0)
@@ -63,7 +68,6 @@ class TestPatchTransformerHelper(ExtTestCase):
     @skipif_ci_windows("patch did not apply on windows")
     @requires_transformers("4.57")
     @hide_stdout()
-    @skip_guard_name_error
     def test_involved_patches_dynamic_rope(self):
         data = get_tiny_model(
             "arnir0/Tiny-LLM",
@@ -77,8 +81,7 @@ class TestPatchTransformerHelper(ExtTestCase):
             ) as details,
             register_flattening_functions(patch_transformers=True),
         ):
-            dynamic_shapes = use_dyn_not_str(ds, default_value=torch.export.Dim.AUTO)
-            ep = torch.export.export(model, (), kwargs=inputs, dynamic_shapes=dynamic_shapes)
+            ep = export_for_patch_test(model, inputs, ds)
             patches = details.patches_involved_in_graph(ep.graph)
             self.assertEqual(len(patches), 1)
             self.assertNotEmpty(patches)
@@ -93,7 +96,6 @@ class TestPatchTransformerHelper(ExtTestCase):
     @skipif_ci_windows("patch did not apply on windows")
     @requires_transformers("4.57")
     @hide_stdout()
-    @skip_guard_name_error
     def test_involved_patches_long_rope(self):
         data = get_tiny_model(
             "arnir0/Tiny-LLM",
@@ -114,8 +116,7 @@ class TestPatchTransformerHelper(ExtTestCase):
             ) as details,
             register_flattening_functions(patch_transformers=True),
         ):
-            dynamic_shapes = use_dyn_not_str(ds, default_value=torch.export.Dim.AUTO)
-            ep = torch.export.export(model, (), kwargs=inputs, dynamic_shapes=dynamic_shapes)
+            ep = export_for_patch_test(model, inputs, ds)
             patches = details.patches_involved_in_graph(ep.graph)
             self.assertEqual(len(patches), 1)
             self.assertNotEmpty(patches)
