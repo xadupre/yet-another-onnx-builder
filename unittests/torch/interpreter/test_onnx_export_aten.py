@@ -1520,6 +1520,45 @@ class TestOnnxExportAten(ExtTestCase):
                 self.assertEqual(expected.numpy().dtype, got.dtype)
 
     @requires_onnxruntime()
+    def test_aten_masked_scatter_broadcast_mask(self):
+        from onnxruntime import InferenceSession, SessionOptions
+
+        class Model(torch.nn.Module):
+            def forward(self, x, mask, updates):
+                return x.masked_scatter(mask, updates)
+
+        model = Model()
+        updates = torch.arange(10, 20, dtype=torch.float32)
+        options = SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        for shape, mask in (
+            ((2, 3), torch.tensor([True, False, True])),
+            ((2, 3), torch.tensor([[True], [False]])),
+            ((2, 3), torch.tensor(True)),
+            ((2, 0), torch.tensor([True])),
+        ):
+            with self.subTest(shape=shape, mask_shape=mask.shape):
+                x = torch.arange(np.prod(shape), dtype=torch.float32).reshape(shape)
+                expected = model(x, mask, updates)
+                onx = to_onnx(model, (x, mask, updates), target_opset=18, optimize=False)
+                output_shape = onx.proto.graph.output[0].type.tensor_type.shape
+                self.assertEqual(len(output_shape.dim), expected.ndim)
+                for dim, size in zip(output_shape.dim, expected.shape):
+                    if dim.HasField("dim_value"):
+                        self.assertEqual(dim.dim_value, size)
+                sess = InferenceSession(
+                    onx.SerializeToString(), options, providers=["CPUExecutionProvider"]
+                )
+                feeds = dict(
+                    zip(
+                        [i.name for i in sess.get_inputs()],
+                        [t.numpy() for t in (x, mask, updates)],
+                    )
+                )
+                self.assertEqualArray(expected.numpy(), sess.run(None, feeds)[0])
+
+    @requires_onnxruntime()
     @ignore_warnings(UserWarning)
     def test_aten_masked_scatter_samedim(self):
         import torch

@@ -13181,20 +13181,23 @@ def aten_masked_scatter(
     updates: T,
     name: str = "masked_scatter",
 ) -> T:
-    """masked_scatter"""
+    """Scatters updates into the broadcasted input at true mask positions."""
     assert g.has_rank(x), f"missing rank for {x!r}{g.get_debug_msg()}"
-    assert g.has_rank(mask), f"missing rank for {x!r}{g.get_debug_msg()}"
+    assert g.has_rank(mask), f"missing rank for {mask!r}{g.get_debug_msg()}"
 
     rkx = g.get_rank(x)
     rkm = g.get_rank(mask)
     if rkx < rkm:
         x = g.op.UnsqueezeAnyOpset(x, np.arange(rkm - rkx, dtype=np.int64), name=name)
-    else:
-        assert rkm == rkx, f"rank(mask)={rkm} != rank(x)={rkx}{g.get_debug_msg()}"
+    elif rkm < rkx:
+        mask = g.op.UnsqueezeAnyOpset(mask, np.arange(rkx - rkm, dtype=np.int64), name=name)
 
-    new_shape = g.op.Max(g.op.Shape(x, name=name), g.op.Shape(mask, name=name), name=name)
+    shape_x = g.op.Shape(x, name=name)
+    shape_mask = g.op.Shape(mask, name=name)
+    # A singleton dimension can also broadcast to zero, so Max would be incorrect.
+    new_shape = g.op.Where(g.op.Equal(shape_x, g.ONE, name=name), shape_mask, shape_x, name=name)
     x = g.op.Expand(x, new_shape, name=name)
-    # mask = g.op.Expand(mask, new_shape, name=name)
+    mask = g.op.Expand(mask, new_shape, name=name)
     flat_x = g.op.Reshape(x, g.MINUS_ONE, name=name)
     flat_mask = g.op.Reshape(mask, g.MINUS_ONE, name=name)
 
@@ -13208,7 +13211,10 @@ def aten_masked_scatter(
         name=name,
     )
     flat_x_scat = g.op.ScatterElements(flat_x, non_zero, flat_updates, name=name)
-    res = g.op.Reshape(flat_x_scat, g.op.Shape(x, name=name), name=name, outputs=outputs)
+    reshape_attrs = {"allowzero": 1} if g.main_opset >= 14 else {}
+    res = g.op.Reshape(
+        flat_x_scat, g.op.Shape(x, name=name), name=name, outputs=outputs, **reshape_attrs
+    )
     if not sts:
         set_type_shape_unary_op(g, res, x)
     return res
