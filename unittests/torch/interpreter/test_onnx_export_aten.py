@@ -83,6 +83,46 @@ class TestOnnxExportAten(ExtTestCase):
             )
         return filename
 
+    @requires_onnxruntime()
+    def test_aten_embedding_bag_padding_idx(self):
+        class Model(torch.nn.Module):
+            def forward(self, weight, indices, offsets, sample_weights=None):
+                return torch.nn.functional.embedding_bag(
+                    indices,
+                    weight,
+                    offsets,
+                    mode=mode,
+                    padding_idx=padding_idx,
+                    per_sample_weights=sample_weights,
+                    include_last_offset=include_last_offset,
+                )
+
+        model = Model()
+        weight = torch.tensor([[100.0, 100.0], [-4.0, -2.0], [-1.0, -3.0]])
+        for mode, padding_idx, include_last_offset, weighted in [
+            ("sum", 0, False, False),
+            ("mean", 0, False, False),
+            ("max", 0, False, False),
+            ("sum", -1, True, True),
+            ("sum", None, True, False),
+        ]:
+            with self.subTest(mode=mode, padding_idx=padding_idx, weighted=weighted):
+                pad = 2 if padding_idx == -1 else 0
+                indices = torch.tensor([pad, 1, 2 - pad, pad, pad])
+                offsets = torch.tensor([0, 4, 5, 5] if include_last_offset else [0, 4, 5])
+                inputs = (weight, indices, offsets)
+                if weighted:
+                    inputs += (torch.tensor([float("nan"), 2.0, -0.5, 99.0, 3.0]),)
+                expected = model(*inputs)
+                onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+                self.assertEqual(len(onx.graph.output), 1)
+                dims = onx.graph.output[0].type.tensor_type.shape.dim
+                self.assertEqual(len(dims), expected.ndim)
+                for dim, size in zip(dims, expected.shape):
+                    if dim.HasField("dim_value"):
+                        self.assertEqual(dim.dim_value, size)
+                self.assert_conversion_with_ort_on_cpu(onx, (expected,), inputs)
+
     @skipif_ci_windows("not working on windows")
     def test_aten_roll_neg(self):
         import torch

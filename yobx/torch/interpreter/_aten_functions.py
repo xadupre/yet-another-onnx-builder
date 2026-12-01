@@ -4678,7 +4678,7 @@ def aten__embedding_bag(
         sparse=sparse,
         per_sample_weights=per_sample_weights,
         include_last_offset=include_last_offset,
-        padding_idx=padding_idx,
+        padding_idx=padding_idx if padding_idx is not None and padding_idx >= 0 else None,
         name=name,
     )
 
@@ -4699,13 +4699,7 @@ def aten_embedding_bag_padding_idx(
     name: str = "embedding_bag.padding_idx",
 ) -> Tuple[T, T, T, T]:
     "embedding_bag.padding_idx"
-    if padding_idx == -1:
-        padding_idx = None
     assert g.has_type(weight), f"unknown type for weight={weight!r}{g.get_debug_msg()}"
-    assert padding_idx is None, (
-        f"Not implemented for padding_idx={padding_idx}, "
-        f"include_last_offset={include_last_offset}{g.get_debug_msg()}"
-    )
     # There is no sparse tensor in onnx so that should not matter.
     # assert not sparse, (
     #     f"aten_embedding_bag_padding_idx implemented when "
@@ -4717,16 +4711,6 @@ def aten_embedding_bag_padding_idx(
     )
     itype = g.get_type(weight)
     name = f"{name}M{mode}"
-
-    # Change padding_idx to positive value, -1 means the last index
-    if padding_idx is not None and padding_idx < 0:
-        assert g.has_shape(weight), f"unknown shape for weight={weight!r}{g.get_debug_msg()}"
-        shape_weight = g.get_shape(weight)
-        assert isinstance(
-            shape_weight[0], int
-        ), f"Not implemented for dynamic dimension in {shape_weight}{g.get_debug_msg()}"
-        padding_idx = shape_weight[0] + padding_idx
-        assert padding_idx >= 0, f"Unexpected padding_idx={padding_idx}{g.get_debug_msg()}"
 
     if mode == 0:  # sum
         assert (
@@ -4786,32 +4770,75 @@ def aten_embedding_bag_padding_idx(
         g.main_opset >= 18
     ), f"Not implemented for opset={g.main_opset} and mode={mode}{g.get_debug_msg()}"
 
-    if per_sample_weights is None:
-        per_sample_nodes = [make_node("Identity", ["embeddings_0"], ["embeddings"])]
-    else:
-        per_sample_nodes = [
-            make_node(
-                "Slice",
-                [per_sample_weights, "indices_start", "indices_end", "zero"],
-                ["per_sample_weights_row_0"],
-            ),
-            make_node(
-                "Unsqueeze", ["per_sample_weights_row_0", "one"], ["per_sample_weights_row"]
-            ),
-            make_node("Mul", [weight, "per_sample_weights_row"], ["embeddings"]),
-        ]
-
     nodes = [
         make_node("Gather", [offsets_starts, "block_input_iter"], ["indices_starts"], axis=0),
         make_node("Gather", [offsets_ends, "block_input_iter"], ["indices_ends"], axis=0),
         make_node("Unsqueeze", ["indices_starts", "zero"], ["indices_start"]),
         make_node("Unsqueeze", ["indices_ends", "zero"], ["indices_end"]),
-        make_node("Slice", [indices, "indices_start", "indices_end", zero], ["indices_row"]),
-        make_node("Gather", [weight, "indices_row"], ["embeddings_0"], axis=0),
-        *per_sample_nodes,
-        make_node(op_type, ["embeddings", "zero"], ["reduced_embedings"], keepdims=0),
-        make_node("Identity", ["cond"], ["cond_out"]),
+        make_node("Slice", [indices, "indices_start", "indices_end", "zero"], ["indices_row"]),
     ]
+    bag_indices = "indices_row"
+    if padding_idx is not None:
+        padding: Union[T, np.ndarray] = np.array(padding_idx, dtype=np.int64)
+        if padding_idx < 0:
+            # Unlike _embedding_bag, embedding_bag.padding_idx accepts negative row indices.
+            num_embeddings = g.op.Gather(
+                g.op.Shape(weight, name=name), np.array(0, dtype=np.int64), name=name
+            )
+            padding = g.op.Add(num_embeddings, padding, name=name)
+        padding = g.op.CastLike(padding, indices, name=name)
+        bag_indices = "filtered_indices"
+        nodes.extend(
+            [
+                make_node("Equal", ["indices_row", padding], ["is_padding"]),
+                make_node("Not", ["is_padding"], ["keep_index"]),
+                make_node("Compress", ["indices_row", "keep_index"], [bag_indices], axis=0),
+            ]
+        )
+
+    embeddings = "embeddings"
+    nodes.append(make_node("Gather", [weight, bag_indices], [embeddings], axis=0))
+    if per_sample_weights is not None:
+        sample_weights = g.unique_name("sample_weights_row")
+        nodes.append(
+            make_node(
+                "Slice",
+                [per_sample_weights, "indices_start", "indices_end", "zero"],
+                [sample_weights],
+            )
+        )
+        if padding_idx is not None:
+            filtered_weights = g.unique_name("filtered_sample_weights")
+            nodes.append(
+                make_node("Compress", [sample_weights, "keep_index"], [filtered_weights], axis=0)
+            )
+            sample_weights = filtered_weights
+        nodes.extend(
+            [
+                make_node("Unsqueeze", [sample_weights, "one"], ["sample_weights_column"]),
+                make_node("Mul", [embeddings, "sample_weights_column"], ["weighted_embeddings"]),
+            ]
+        )
+        embeddings = "weighted_embeddings"
+
+    if padding_idx is not None:
+        # Add one zero row only to empty bags, which PyTorch reduces to zero in every mode.
+        nodes.extend(
+            [
+                make_node("Shape", [bag_indices], ["bag_size"]),
+                make_node("Equal", ["bag_size", "zero"], ["empty_bag"]),
+                make_node("Cast", ["empty_bag"], ["extra_rows"], to=TensorProto.INT64),
+                make_node("Concat", ["zero", "zero", "extra_rows", "zero"], ["pads"], axis=0),
+                make_node("Pad", [embeddings, "pads"], ["nonempty_embeddings"], mode="constant"),
+            ]
+        )
+        embeddings = "nonempty_embeddings"
+    nodes.extend(
+        [
+            make_node(op_type, [embeddings, "zero"], ["reduced_embedings"], keepdims=0),
+            make_node("Identity", ["cond"], ["cond_out"]),
+        ]
+    )
     for i, node in enumerate(nodes):
         node.name = f"loop.embedding_bag_padding_idx.{i}"
 
