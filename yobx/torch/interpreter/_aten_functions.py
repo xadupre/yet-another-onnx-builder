@@ -17929,7 +17929,7 @@ def aten_interpolate(
     size: Optional[T] = None,
     mode: str = "bilinear",
     align_corners: Optional[bool] = None,
-    scale_factor: Optional[float] = None,
+    scale_factor: Optional[Union[float, Sequence[float]]] = None,
     recompute_scale_factor: bool = False,
     antialias: bool = False,
     name: str = "interpolate",
@@ -17944,6 +17944,8 @@ def aten_interpolate(
                 f"{g.get_debug_msg()}"
             )
             assert not antialias, f"not implemented for antialias={antialias}{g.get_debug_msg()}"
+            if isinstance(scale_factor, (int, float)):
+                scale_factor = [scale_factor] * (rk - 2)
             return aten_upsample_bilinear2d_vec(
                 g,
                 sts,
@@ -17951,7 +17953,7 @@ def aten_interpolate(
                 x,
                 output_size=[size] * (rk - 2) if isinstance(size, int) else size,
                 align_corners=align_corners,
-                scale_factors=None if scale_factor is None else [scale_factor, scale_factor],
+                scale_factors=scale_factor,
                 name=name,
             )
     raise NotImplementedError(

@@ -279,7 +279,7 @@ class TestOnnxExportAten(ExtTestCase):
         self.assertEqualArray(expected, got, atol=1e-5)
 
     @requires_onnxruntime()
-    def test_aten_interpolate_bilinear_fractional_scale(self):
+    def test_aten_interpolate_bilinear_scale(self):
         class Model(torch.nn.Module):
             def __init__(self, scale):
                 super().__init__()
@@ -290,12 +290,19 @@ class TestOnnxExportAten(ExtTestCase):
                     x, scale_factor=self.scale, mode="bilinear", align_corners=False
                 )
 
-        for width, scale in ((4, 1.5), (4, 0.5), (4, (1.7, 0.4)), (10, (1.5, 0.7))):
-            with self.subTest(width=width, scale=scale):
+        scales = ((4, (2.0, 3.0)), (4, 1.5), (4, 0.5), (4, (1.7, 0.4)), (10, (1.5, 0.7)))
+        for (width, scale), tracing in itertools.product(scales, (False, "tracing")):
+            with self.subTest(width=width, scale=scale, tracing=tracing):
                 x = torch.arange(4 * width, dtype=torch.float32).reshape(1, 1, 4, width)
                 model = Model(scale)
                 expected = model(x)
-                onx = to_onnx(model, (x,), target_opset=18, optimize=False).proto
+                onx = to_onnx(
+                    model,
+                    (x,),
+                    target_opset=18,
+                    optimize=False,
+                    export_options=ExportOptions(tracing=tracing) if tracing else None,
+                ).proto
                 dims = onx.graph.output[0].type.tensor_type.shape.dim
                 self.assertEqual(tuple(d.dim_value for d in dims), tuple(expected.shape))
                 self.assert_conversion_with_ort_on_cpu(onx, (expected,), (x,), atol=1e-5)
