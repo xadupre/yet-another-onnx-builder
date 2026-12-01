@@ -3578,6 +3578,27 @@ class TestOnnxExportAten(ExtTestCase):
                             self.assertEqual(dim.dim_value, size)
                 self.assert_conversion_with_ort_on_cpu(onx, expected, (x,))
 
+    def test_aten_tensor_split_runtime_indices_negative_axis(self):
+        class Model(torch.nn.Module):
+            def forward(self, x, indices):
+                return torch.tensor_split(x, indices, dim=-2)
+
+        model = Model()
+        x = torch.arange(18, dtype=torch.float32).reshape(6, 3)
+        inputs = (x, torch.tensor([1, 4], dtype=torch.int64))
+        expected = model(*inputs)
+        onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+        self.assertEqual(len(onx.graph.output), len(expected))
+        for output, reference in zip(onx.graph.output, expected):
+            tensor_type = output.type.tensor_type
+            if tensor_type.HasField("shape"):
+                dims = tensor_type.shape.dim
+                self.assertEqual(len(dims), reference.ndim)
+                for dim, size in zip(dims, reference.shape):
+                    if dim.HasField("dim_value"):
+                        self.assertEqual(dim.dim_value, size)
+        self.assert_conversion_with_ort_on_cpu(onx, expected, inputs)
+
     def test_aten_tensor_split_runtime_descending_indices(self):
         class Model(torch.nn.Module):
             def forward(self, x, indices):
