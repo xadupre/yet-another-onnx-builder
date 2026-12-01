@@ -17480,7 +17480,11 @@ def _upsample_compute_output_size(input_size, output_size, scale_factors):
             assert isinstance(
                 s, (int, float)
             ), f"Not implemented when a shape is dynamic, scale_factors={scale_factors}"
-            output_size.append(input_size[i + 2] * int(s))
+            size = input_size[i + 2]
+            assert (
+                isinstance(size, int) or s == 1
+            ), f"Not implemented for symbolic size {size!r} with scale {s}"
+            output_size.append(size if s == 1 else int(size * s))
         return output_size
     raise AssertionError("Either scale_factors or output_size must be specified.")
 
@@ -17514,6 +17518,105 @@ def aten_upsample_bicubic2d(
     )
 
 
+def _upsample_bilinear2d_with_scales(
+    g: GraphBuilder,
+    x: T,
+    output_size: T,
+    scales: Sequence[Optional[float]],
+    outputs: List[str],
+    name: str,
+) -> T:
+    """Samples at the given scales without changing the requested output size."""
+    itype = g.get_type(x)
+    shape = g.get_shape(x) if g.has_shape(x) else None
+    if (
+        itype != TensorProto.DOUBLE
+        and shape is not None
+        and is_static_shape(shape[2:])
+        and isinstance(output_size, (tuple, list))
+        and is_static_shape(output_size)
+    ):
+        # PyTorch uses identity coordinates on axes whose length does not change.
+        resize_scales = np.array(
+            [
+                1,
+                1,
+                *(1 if i == o else s or o / i for i, o, s in zip(shape[2:], output_size, scales)),
+            ],
+            dtype=np.float32,
+        )
+        spatial_shape = np.array(shape[2:], dtype=np.float64)
+        if all(
+            np.array_equal(np.floor(spatial_shape.astype(dtype) * resize_scales[2:]), output_size)
+            for dtype in (np.float32, np.float64)
+        ):
+            return g.op.Resize(
+                x,
+                None,
+                resize_scales,
+                mode="linear",
+                coordinate_transformation_mode="half_pixel",
+                outputs=outputs,
+                name=name,
+            )
+
+    # Resize takes either sizes or float32 scales. When those scales would
+    # change the extent or lose double precision, interpolate each axis directly.
+    ctype = TensorProto.DOUBLE if itype == TensorProto.DOUBLE else TensorProto.FLOAT
+    dtype = np.float64 if ctype == TensorProto.DOUBLE else np.float32
+    half, one = np.array(0.5, dtype=dtype), np.array(1, dtype=dtype)
+    shape_tensor = g.op.Shape(x, name=name)
+    res = x if itype == ctype else g.op.Cast(x, to=ctype, name=name)
+    for i, scale in enumerate(scales):
+        axis = i + 2
+        size = g.op.Gather(shape_tensor, np.array(axis, dtype=np.int64), axis=0, name=name)
+        length = (
+            g.op.Gather(output_size, np.array(i, dtype=np.int64), axis=0, name=name)
+            if isinstance(output_size, str)
+            else output_size[i]
+        )
+        if isinstance(length, int):
+            length = np.array(length, dtype=np.int64)
+        index = g.op.Cast(
+            g.op.Range(g.ZERO_NO_DIM, length, g.ONE_NO_DIM, name=name), to=ctype, name=name
+        )
+        if scale is not None and scale > 0:
+            step = np.array(1 / scale, dtype=dtype)
+        else:
+            step = g.op.Div(
+                g.op.Cast(size, to=ctype, name=name),
+                g.op.Cast(length, to=ctype, name=name),
+                name=name,
+            )
+        coord = g.op.Sub(
+            g.op.Mul(g.op.Add(index, half, name=name), step, name=name), half, name=name
+        )
+        same_size = g.op.Equal(size, length, name=name)
+        coord = g.op.Where(same_size, index, coord, name=name)
+        last = g.op.Sub(size, g.ONE_NO_DIM, name=name)
+        coord = g.op.Clip(
+            coord, np.array(0, dtype=dtype), g.op.Cast(last, to=ctype, name=name), name=name
+        )
+        low = g.op.Cast(coord, to=TensorProto.INT64, name=name)
+        high = g.op.Min(g.op.Add(low, g.ONE_NO_DIM, name=name), last, name=name)
+        high = g.op.Where(same_size, low, high, name=name)
+        weight = g.op.Sub(coord, g.op.Cast(low, to=ctype, name=name), name=name)
+        if axis == 2:
+            weight = g.op.UnsqueezeAnyOpset(weight, np.array([1], dtype=np.int64), name=name)
+        lo = g.op.Gather(res, low, axis=axis, name=name)
+        hi = g.op.Gather(res, high, axis=axis, name=name)
+        res = g.op.Add(
+            g.op.Mul(lo, g.op.Sub(one, weight, name=name), name=name),
+            g.op.Mul(hi, weight, name=name),
+            name=name,
+        )
+    if itype == ctype:
+        return g.op.Identity(res, outputs=outputs, name=name)
+    if itype == TensorProto.UINT8:
+        res = g.op.Floor(g.op.Add(res, half, name=name), name=name)
+    return g.op.Cast(res, to=itype, outputs=outputs, name=name)
+
+
 def aten_upsample_bilinear2d(
     g: GraphBuilder,
     sts: Optional[Dict[str, Any]],
@@ -17521,12 +17624,23 @@ def aten_upsample_bilinear2d(
     x: T,
     output_size: T,
     align_corners: bool,
-    scale_d: Optional[float] = None,
-    scale_h: Optional[float] = None,
+    scales_h: Optional[float] = None,
+    scales_w: Optional[float] = None,
     name: str = "upsample_bilinear2d",
 ) -> T:
     """resize"""
     assert output_size is not None, "Not implemented when size is None"
+
+    scales = tuple(s if s is not None and s > 0 else None for s in (scales_h, scales_w))
+    if not align_corners and any(s is not None for s in scales):
+        res = _upsample_bilinear2d_with_scales(g, x, output_size, scales, outputs, name)
+        if (
+            g.has_shape(x)
+            and isinstance(output_size, (tuple, list))
+            and is_static_shape(output_size)
+        ):
+            g.set_shape(res, (*g.get_shape(x)[:2], *output_size), allow_zero=True)
+        return res
 
     return _aten_upsample_output_size(
         g,
@@ -17535,9 +17649,7 @@ def aten_upsample_bilinear2d(
         x,
         output_size,
         mode="linear",
-        coordinate_transformation_mode=(
-            "align_corners" if align_corners else "pytorch_half_pixel"
-        ),
+        coordinate_transformation_mode=("align_corners" if align_corners else "half_pixel"),
         d=2,
         name=name,
     )
@@ -17577,7 +17689,7 @@ def aten_upsample_bilinear2d_vec(
     output_size: T,
     align_corners: bool,
     scale_factors: Optional[Sequence[float]] = None,
-    name: str = "upsample_bicubic2d_vec",
+    name: str = "upsample_bilinear2d_vec",
 ) -> T:
     """resize"""
     assert g.has_shape(x), f"Not implemented when {x!r} has no shape{g.get_debug_msg()}"
@@ -17588,8 +17700,8 @@ def aten_upsample_bilinear2d_vec(
         outputs,
         x,
         osize,
-        scale_d=None,
-        scale_h=None,
+        scales_h=scale_factors[0] if scale_factors is not None else None,
+        scales_w=scale_factors[1] if scale_factors is not None else None,
         align_corners=align_corners,
         name=name,
     )

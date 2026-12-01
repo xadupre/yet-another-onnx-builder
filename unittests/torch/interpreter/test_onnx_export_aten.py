@@ -279,6 +279,59 @@ class TestOnnxExportAten(ExtTestCase):
         self.assertEqualArray(expected, got, atol=1e-5)
 
     @requires_onnxruntime()
+    def test_aten_interpolate_bilinear_fractional_scale(self):
+        class Model(torch.nn.Module):
+            def __init__(self, scale):
+                super().__init__()
+                self.scale = scale
+
+            def forward(self, x):
+                return torch.nn.functional.interpolate(
+                    x, scale_factor=self.scale, mode="bilinear", align_corners=False
+                )
+
+        for width, scale in ((4, 1.5), (4, 0.5), (4, (1.7, 0.4)), (10, (1.5, 0.7))):
+            with self.subTest(width=width, scale=scale):
+                x = torch.arange(4 * width, dtype=torch.float32).reshape(1, 1, 4, width)
+                model = Model(scale)
+                expected = model(x)
+                onx = to_onnx(model, (x,), target_opset=18, optimize=False).proto
+                dims = onx.graph.output[0].type.tensor_type.shape.dim
+                self.assertEqual(tuple(d.dim_value for d in dims), tuple(expected.shape))
+                self.assert_conversion_with_ort_on_cpu(onx, (expected,), (x,), atol=1e-5)
+
+    @requires_onnxruntime()
+    def test_aten_upsample_bilinear_explicit_size_and_scales(self):
+        class Model(torch.nn.Module):
+            def __init__(self, size, scales, align_corners):
+                super().__init__()
+                self.size = size
+                self.scales = scales
+                self.align_corners = align_corners
+
+            def forward(self, x):
+                return torch.ops.aten.upsample_bilinear2d.default(
+                    x, self.size, self.align_corners, *self.scales
+                )
+
+        x = torch.arange(16, dtype=torch.float32).reshape(1, 1, 4, 4)
+        for size, scales, align_corners, dtype in (
+            ((6, 6), (1.7, 1.7), False, torch.float32),
+            ((7, 3), (1.7, None), False, torch.float32),
+            ((4, 5), (1.1, 1.4), False, torch.float32),
+            ((7, 3), (1.7, 1.7), True, torch.float32),
+            ((6, 6), (1.7, 1.7), False, torch.float64),
+        ):
+            with self.subTest(size=size, scales=scales, align_corners=align_corners, dtype=dtype):
+                inp = x.to(dtype)
+                model = Model(size, scales, align_corners)
+                expected = model(inp)
+                onx = to_onnx(model, (inp,), target_opset=18, optimize=False).proto
+                dims = onx.graph.output[0].type.tensor_type.shape.dim
+                self.assertEqual(tuple(d.dim_value for d in dims), tuple(expected.shape))
+                self.assert_conversion_with_ort_on_cpu(onx, (expected,), (inp,), atol=1e-5)
+
+    @requires_onnxruntime()
     def test_aten_interpolate_bilinear_explicit_size(self):
         class Model(torch.nn.Module):
             def __init__(self, size):
