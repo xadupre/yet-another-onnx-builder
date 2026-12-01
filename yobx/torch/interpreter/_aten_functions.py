@@ -14391,7 +14391,7 @@ def aten_setitem(
             f"setitem is not implemented when index is not a slice "
             f"({type(index)}), indices={indices}{g.get_debug_msg()}"
         )
-        assert index.step in {None, 0}, (
+        assert index.step in {None, 0, 1}, (
             f"unsupported step={index.step}, setitem is not implemented "
             f"when index={index}{g.get_debug_msg()}"
         )
