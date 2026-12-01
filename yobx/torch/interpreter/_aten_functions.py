@@ -17784,9 +17784,9 @@ def aten_interpolate(
                 sts,
                 outputs,
                 x,
-                output_size=size,
+                output_size=[size] * (rk - 2) if isinstance(size, int) else size,
                 align_corners=align_corners,
-                scale_factors=[scale_factor, scale_factor],
+                scale_factors=None if scale_factor is None else [scale_factor, scale_factor],
                 name=name,
             )
     raise NotImplementedError(

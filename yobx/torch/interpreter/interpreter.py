@@ -1363,10 +1363,8 @@ class FxGraphInterpreter:
                     complete_kwargs[k] = None
                 elif isinstance(v, (int, float, str, self.torch.device, self.torch.dtype)):
                     complete_kwargs[k] = v
-                elif isinstance(v, self.torch.fx.immutable_collections.immutable_list) and all(
-                    isinstance(el, self.torch.fx.Node) for el in v
-                ):
-                    complete_kwargs[k] = [t.name for t in v]
+                elif isinstance(v, (tuple, list)):
+                    complete_kwargs[k] = self._process_arg(node, node.target, v)
                 else:
                     raise AssertionError(
                         f"Unexpected type {type(v)} for k={k!r} (v={v!r})"
