@@ -282,6 +282,27 @@ class TestOnnxExportAtenAttention(ExtTestCase):
                     onx, expected, tensor_inputs, atol=1e-5, rtol=1e-5
                 )
 
+    @requires_onnxruntime()
+    def test_native_group_norm_empty_batch(self):
+        import torch
+
+        class Model(torch.nn.Module):
+            def forward(self, x, weight, bias):
+                return torch.ops.aten.native_group_norm.default(x, weight, bias, 0, 4, 3, 2, 1e-5)
+
+        model = Model()
+        inputs = (torch.empty(0, 4, 3), torch.ones(4), torch.zeros(4))
+        expected = model(*inputs)
+        onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+        self.assertEqual(len(onx.graph.output), len(expected))
+        for output, reference in zip(onx.graph.output, expected):
+            dims = output.type.tensor_type.shape.dim
+            self.assertEqual(len(dims), reference.ndim)
+            for dim, size in zip(dims, reference.shape):
+                if dim.HasField("dim_value"):
+                    self.assertEqual(dim.dim_value, size)
+        self.assert_conversion_with_ort_on_cpu(onx, expected, inputs)
+
     def test_scaled_dot_product_attention_4D_18_23(self):
         import torch
 

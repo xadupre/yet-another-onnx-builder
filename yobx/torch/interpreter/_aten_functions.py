@@ -11270,6 +11270,17 @@ def aten_native_group_norm(
     assert g.has_type(x), f"Missing type for {x!r}{g.get_debug_msg()}"
     assert g.has_rank(x), f"Missing rank for {x!r}{g.get_debug_msg()}"
 
+    dtype = tensor_dtype_to_np_dtype(g.get_type(x))
+    if N == 0:
+        # A zero batch makes the inferred dimension in [0, group, -1] ambiguous.
+        empty_stats = g.make_initializer(
+            "", np.empty((0, group), dtype=dtype), source=f"{name}.empty_stats"
+        )
+        values = [x, empty_stats, empty_stats]
+        for i, output in enumerate(outputs[:3]):
+            values[i] = g.op.Identity(values[i], name=name, outputs=[output])
+        return values[0], values[1], values[2]
+
     # Because onnx.GroupNorm() need size=group for weight and bias
     # But the torch's aten function's input need size=channel, the size mismatched
     # So we have to use onnx.InstanceNorm() to simulate
@@ -11278,8 +11289,6 @@ def aten_native_group_norm(
     # 0 in the shape list keeps dimension value unchanged, for InstanceNorm need [0,group,-1]
     shape_input = np.array([0, group, -1], dtype=np.int64)
     input_reshaped = g.op.Reshape(x, shape_input, name=name)
-
-    dtype = tensor_dtype_to_np_dtype(g.get_type(x))
 
     weight_inst_norm = np.array([1 for g in range(group)], dtype=dtype)
     bias_inst_norm = np.array([0 for g in range(group)], dtype=dtype)
