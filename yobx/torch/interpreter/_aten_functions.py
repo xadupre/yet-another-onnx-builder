@@ -14951,16 +14951,9 @@ def _aten_slice_scatter_dynamic(
     index_1 = g.op.Range(g.ZERO_NO_DIM, dim_shape, g.ONE_NO_DIM, name=name)
     g.set_type(index_1, TensorProto.INT64)
     g.set_rank(index_1, 1)
-    assert start is not None, (
-        f"not implemented with start={start!r}, end={end!r}, dim_shape={dim_shape}, "
-        f"index_1={index_1}, x={x}, src={src}, dim={dim!r}, "
-        f"shape(x)={g.get_shape(x) if g.has_shape(x) else '?'}, "
-        f"shape(src)={g.get_shape(src) if g.has_shape(src) else '?'}, "
-        f"{g.get_debug_msg()}"
-    )
     index_2 = g.op.Slice(
         index_1,
-        g.get_dynamic_dimension(start),
+        g.ZERO if start is None else g.get_dynamic_dimension(start),
         shape if end is None else g.get_dynamic_dimension(end),
         g.ZERO,
         np.array([step or 1], dtype=np.int64),
