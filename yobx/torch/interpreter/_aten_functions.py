@@ -6,6 +6,7 @@ for the full list of aten functions.
 import math
 import sys
 from enum import Enum
+from itertools import pairwise
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
 import numpy as np
 import onnx_light.onnx.numpy_helper as onh
@@ -15681,6 +15682,38 @@ def aten_split_with_sizes(
     return res
 
 
+def _tensor_split_slices(
+    g: GraphBuilder,
+    sts: Optional[Dict[str, Any]],
+    outputs: List[str],
+    x: T,
+    boundaries: Sequence[Union[int, T]],
+    dim: int,
+    name: str,
+) -> Tuple[T, ...]:
+    # Each pair slices the original input, so a descending pair is empty
+    # without consuming elements needed by later slices.
+    n_outputs = len(boundaries) - 1
+    if len(outputs) == 1:
+        outputs = [f"{outputs[0]}#{i}" for i in range(n_outputs)]
+    assert len(outputs) == n_outputs, f"Unexpected outputs={outputs}{g.get_debug_msg()}"
+    axis = np.array([dim], dtype=np.int64)
+    for output, (start, end) in zip(outputs, pairwise(boundaries)):
+        if isinstance(start, int) and isinstance(end, int):
+            # Encode an empty range without a backwards span: the slice-fusion
+            # optimizer must not mistake overlapping ranges for a partition.
+            end = max(start, end)
+        starts = np.array([start], dtype=np.int64) if isinstance(start, int) else start
+        ends = np.array([end], dtype=np.int64) if isinstance(end, int) else end
+        g.op.Slice(x, starts, ends, axis, outputs=[output], name=name)
+        if not sts:
+            if g.has_type(x):
+                g.set_type(output, g.get_type(x))
+            if g.has_rank(x):
+                g.set_rank(output, g.get_rank(x))
+    return tuple(outputs)
+
+
 def aten_tensor_split(
     g: GraphBuilder,
     sts: Optional[Dict[str, Any]],
@@ -15719,48 +15752,14 @@ def aten_tensor_split(
             f"aten_tensor_split: dynamic number of split indices is not supported; "
             f"shape of indices_or_sections={shape}{g.get_debug_msg()}"
         )
-        n = shape[0]
-        n_outputs = n + 1
-        # Compute total size of x along dim as a 1-D int64 tensor.
-        if dim >= 0:
-            total_size_1d = g.op.Shape(x, start=dim, end=dim + 1, name=name)
-        else:
-            total_size_1d = g.op.Shape(x, start=dim, name=name)
-        # Clamp indices to [0, total_size] element-wise.
-        clamped = g.op.Min(indices_or_sections, total_size_1d, name=name)
-        clamped = g.op.Max(clamped, g.ZERO, name=name)
-        # Build boundaries: [0] ++ clamped ++ [total_size].
-        boundaries = g.op.Concat(g.ZERO, clamped, total_size_1d, axis=0, name=name)
-        # split_sizes = boundaries[1:n_outputs+1] - boundaries[0:n_outputs].
-        rhs = g.op.Slice(
-            boundaries,
-            np.array([1], dtype=np.int64),
-            np.array([n_outputs + 1], dtype=np.int64),
-            name=name,
+        indices = [
+            g.op.Gather(indices_or_sections, np.array([i], dtype=np.int64), axis=0, name=name)
+            for i in range(shape[0])
+        ]
+        # Slice resolves negative indices and clamps bounds at runtime.
+        return _tensor_split_slices(
+            g, sts, outputs, x, [0, *indices, int(np.iinfo(np.int64).max)], dim, name
         )
-        lhs = g.op.Slice(
-            boundaries,
-            np.array([0], dtype=np.int64),
-            np.array([n_outputs], dtype=np.int64),
-            name=name,
-        )
-        split_sizes = g.op.Sub(rhs, lhs, name=name)
-        if len(outputs) == 1:
-            o = outputs[0]
-            output_names = [f"{o}#{i}" for i in range(n_outputs)]
-        else:
-            output_names = list(outputs)
-        res = g.make_node("Split", [x, split_sizes], output_names, axis=dim, name=name)
-        if not sts:
-            if g.has_type(x):
-                dt = g.get_type(x)
-                for o in res:
-                    g.set_type(o, dt)
-            if g.has_rank(x):
-                r = g.get_rank(x)
-                for o in res:
-                    g.set_rank(o, r)
-        return res
     raise AssertionError(
         f"aten_tensor_split: unsupported type for indices_or_sections: "
         f"{type(indices_or_sections)}{g.get_debug_msg()}"
@@ -15843,8 +15842,8 @@ def aten_tensor_split_indices(
 ) -> Tuple[T, ...]:
     """Splits x at the given index positions along *dim*.
 
-    Unlike split sizes, *indices* are absolute positions in the tensor, not
-    lengths.  Out-of-range indices are clamped to ``[0, size]``.
+    The indices are slice boundaries, not lengths. Negative indices are
+    relative to the end of the axis, and out-of-range boundaries are clamped.
     """
     assert isinstance(
         indices, (list, tuple)
@@ -15858,13 +15857,10 @@ def aten_tensor_split_indices(
         f"aten_tensor_split_indices requires a static size along dim={dim}, "
         f"got shape={shape}{g.get_debug_msg()}"
     )
-    prev = 0
-    split_sizes: List[int] = []
-    for idx in indices:
-        clamped = max(0, min(int(idx), size))
-        split_sizes.append(clamped - prev)
-        prev = clamped
-    split_sizes.append(size - prev)
+    boundaries = [0, *(slice(None, idx).indices(size)[1] for idx in indices), size]
+    split_sizes = [end - start for start, end in pairwise(boundaries)]
+    if any(length < 0 for length in split_sizes):
+        return _tensor_split_slices(g, sts, outputs, x, boundaries, dim, name)
     return aten_split_with_sizes(g, sts, outputs, x, split_sizes, dim, name=name)
 
 
