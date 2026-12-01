@@ -14574,27 +14574,26 @@ def aten_setitem(
             name=name,
         )
 
-    dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     padded_values = g.op.Pad(
         values, padding_x_cst, name=name, outputs=[g.unique_name(f"{values}_padded")]
     )
     set_type_shape_unary_op(g, padded_values, x)
 
-    # the mask
+    # Select updates directly: multiplying NaN or infinity by zero produces NaN.
     mask = g.op.Pad(
         g.op.ConstantOfShape(
             g.op.Shape(values, name=name),
-            value=onh.from_array(np.array([0], dtype=dtype)),
+            value=onh.from_array(np.array([True], dtype=np.bool_)),
             name=name,
         ),
         padding_x_cst,
-        np.array(1, dtype=dtype),
+        np.array(False, dtype=np.bool_),
         name=name,
         outputs=[g.unique_name(f"{x}_mask")],
     )
-    g.set_type(mask, g.get_type(x))
+    g.set_type(mask, TensorProto.BOOL)
     g.set_rank(mask, g.get_rank(x))
-    res = g.op.Add(g.op.Mul(x, mask, name=name), padded_values, name=name, outputs=outputs)
+    res = g.op.Where(mask, padded_values, x, name=name, outputs=outputs)
     if not sts:
         set_type_shape_unary_op(g, res, x)
     return res

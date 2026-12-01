@@ -46,6 +46,25 @@ class TestOnnxExportAtenTracing(ExtTestCase):
                 )
                 self.assert_conversion_with_ort_on_cpu(onx, (expected,), inputs)
 
+    def test_aten_setitem_slice_overwrite_nonfinite(self):
+        class Model(torch.nn.Module):
+            def forward(self, x, values):
+                x = x.clone()
+                x[:, :1] = values
+                return x
+
+        model = Model()
+        x = torch.tensor(
+            [
+                [float("nan"), 1.0, float("inf")],
+                [float("inf"), float("nan"), 5.0],
+                [-float("inf"), 7.0, -float("inf")],
+            ]
+        )
+        inputs = (x, torch.tensor([[9.0], [8.0], [7.0]]))
+        onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+        self.assert_conversion_with_ort_on_cpu(onx, (model(*inputs),), inputs)
+
     def test_aten_setitem_mask_values(self):
         class Model(torch.nn.Module):
             def forward(self, x, mask, values):
