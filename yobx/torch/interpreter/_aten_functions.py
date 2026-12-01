@@ -16942,7 +16942,10 @@ def aten_unbind_int(
         )
 
     if n == 1:
-        return g.op.Identity(x, outputs=outputs, name=name)
+        out = g.unique_name(f"{outputs[0]}#0")
+        return (
+            g.op.SqueezeAnyOpset(x, np.array([dim], dtype=np.int64), outputs=[out], name=name),
+        )
 
     if len(outputs) == 1:
         o = outputs[0]
@@ -16984,6 +16987,11 @@ def aten_unflatten_int(
     assert isinstance(dim, int), f"dim={dim} is not an int{g.get_debug_msg()}"
     assert g.has_rank(x), f"rank(x) is missing{g.get_debug_msg()}"
     if all(isinstance(d, int) for d in sizes):
+        if 0 in sizes:
+            # Empty indices replace the axis with `sizes` without Reshape's copy-on-zero rule.
+            return g.op.Gather(
+                x, np.empty(sizes, dtype=np.int64), axis=dim, name=name, outputs=outputs
+            )
         if dim == -1 or dim == g.get_rank(x) - 1:
             res = g.op.Reshape(
                 x,
@@ -17083,6 +17091,14 @@ def aten_unfold(
     "unfold"
     assert g.has_shape(x), f"Not implemented when x={x!r} has no shape{g.get_debug_msg()}"
     shape = g.get_shape(x)
+    rk = len(shape)
+    if rk == 0:
+        if size == 1:
+            return g.op.UnsqueezeAnyOpset(x, g.ZERO, name=name, outputs=outputs)
+        vector = g.op.UnsqueezeAnyOpset(x, g.ZERO, name=name)
+        return g.op.Slice(vector, g.ZERO, g.ZERO, g.ZERO, name=name, outputs=outputs)
+
+    dimension = dimension + rk if dimension < 0 else dimension
     sizedim = shape[dimension]
     assert is_static_dimension(
         sizedim
@@ -17092,13 +17108,12 @@ def aten_unfold(
         g.op.Slice(
             x,
             np.array([low], dtype=np.int64),
-            np.array([hi], dtype=np.int64),
+            np.array([low + size], dtype=np.int64),
             np.array([dimension], dtype=np.int64),
             name=name,
         )
-        for low, hi in zip(range(0, sizedim, step), range(size, sizedim + 1, step))
+        for low in range(0, sizedim - size + 1, step)
     ]
-    rk = len(shape)
     perm = list(range(rk))
     perm.append(perm.pop(dimension))
     unsqueeze = [

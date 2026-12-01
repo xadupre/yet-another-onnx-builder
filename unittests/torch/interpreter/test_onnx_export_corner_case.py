@@ -137,6 +137,94 @@ def export_utils(
 
 
 class TestOnnxExportCornerCase(ExtTestCase):
+    def check_export_shape_edge_case(self, model, x, optimize=False, **kwargs):
+        import torch
+        from onnxruntime import InferenceSession, SessionOptions
+
+        expected, _ = torch.utils._pytree.tree_flatten(model(x))
+        proto = to_onnx(
+            model, (x,), input_names=["x"], target_opset=18, optimize=optimize, **kwargs
+        )
+        self.assertEqual(len(proto.graph.output), len(expected))
+        for output, reference in zip(proto.graph.output, expected):
+            tensor_type = output.type.tensor_type
+            self.assertTrue(tensor_type.HasField("shape"))
+            self.assertEqual(len(tensor_type.shape.dim), reference.ndim)
+            for dim, size in zip(tensor_type.shape.dim, reference.shape):
+                if dim.HasField("dim_value"):
+                    self.assertEqual(dim.dim_value, size)
+        options = SessionOptions()
+        options.intra_op_num_threads = 1
+        options.inter_op_num_threads = 1
+        session = InferenceSession(
+            proto.SerializeToString(), options, providers=["CPUExecutionProvider"]
+        )
+        actual = session.run(None, {i.name: x.numpy() for i in session.get_inputs()})
+        self.assertEqual(len(actual), len(expected))
+        for reference, result in zip(expected, actual):
+            self.assertEqualArray(reference.numpy(), result)
+
+    @requires_onnxruntime()
+    def test_unbind_singleton(self):
+        import torch
+
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return torch.unbind(x, dim=0)
+
+        self.check_export_shape_edge_case(Model(), torch.arange(3, dtype=torch.float32)[None])
+
+    @requires_onnxruntime()
+    def test_unflatten_literal_zero(self):
+        import torch
+
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return x.unflatten(1, [1, 0])
+
+        for shape, optimize in itertools.product(((2, 0), (2, 0, 3)), (False, True)):
+            with self.subTest(shape=shape, optimize=optimize):
+                self.check_export_shape_edge_case(Model(), torch.empty(shape), optimize=optimize)
+
+    @requires_onnxruntime()
+    def test_unflatten_symbolic_first_axis_tracing(self):
+        import torch
+
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return torch.ops.aten.unflatten.int(x, 0, [2, 3])
+
+        self.check_export_shape_edge_case(
+            Model(),
+            torch.arange(24, dtype=torch.float32).reshape(6, 4),
+            dynamic_shapes=({0: "rows"},),
+            export_options=ExportOptions(tracing=True),
+        )
+
+    @requires_onnxruntime()
+    def test_unfold_edge_cases(self):
+        import torch
+
+        class Model(torch.nn.Module):
+            def __init__(self, dimension, size, step):
+                super().__init__()
+                self.dimension = dimension
+                self.size = size
+                self.step = step
+
+            def forward(self, x):
+                return x.unfold(self.dimension, self.size, self.step)
+
+        for x, dimension, size, step in (
+            (torch.arange(8, dtype=torch.float32).reshape(2, 4), -1, 2, 1),
+            (torch.arange(3, dtype=torch.float32), 0, 0, 1),
+            (torch.empty(0), 0, 0, 1),
+            (torch.tensor(7.0), 0, 1, 1),
+            (torch.tensor(7.0), -1, 0, 1),
+        ):
+            with self.subTest(shape=x.shape, dimension=dimension, size=size, step=step):
+                self.check_export_shape_edge_case(Model(dimension, size, step), x)
+
     @requires_onnxruntime()
     def test_arange_float16(self):
         import torch
