@@ -98,6 +98,7 @@ jobs:
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
+        shell: bash
         run: |
           pip install -e ".[dev,torch,transformers]" \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
