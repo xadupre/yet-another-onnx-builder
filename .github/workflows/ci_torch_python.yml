@@ -21,7 +21,7 @@ jobs:
       head_sha: ${{ github.event.pull_request.head.sha }}
 
   torch_targeted_tests:
-    name: torch-py targeted (${{ needs.detect_torch_subfolder.outputs.subfolder }}, ubuntu, py3.12, torch-2.14.1)
+    name: torch-py targeted (${{ needs.detect_torch_subfolder.outputs.subfolder }}, ubuntu, py3.12)
     needs: detect_torch_subfolder
     # Skip if no unique subfolder, or if the subfolder is 'coverage' (excluded from the full run).
     if: needs.detect_torch_subfolder.outputs.count == '1' && needs.detect_torch_subfolder.outputs.subfolder != 'coverage'
@@ -35,13 +35,20 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install pytorch 2.14.1
-        run: pip install torch==2.14.1+cpu torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+      - name: Install CPU pytorch
+        run: pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
 
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
-        run: pip install -e ".[dev,torch,transformers]"
+        run: |
+          pip install -e ".[dev,torch,transformers]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 accelerate==1.16.0 optree==0.20.0 \
+            sentencepiece==0.2.3 torch==2.15.0 huggingface-hub==2.5.0 scikit-learn==1.9.1 \
+            transformers==5.24.1
 
       - name: pip freeze
         run: pip freeze
@@ -51,7 +58,7 @@ jobs:
           pytest --durations=10 unittests/torch/${{ needs.detect_torch_subfolder.outputs.subfolder }}
 
   tests:
-    name: torch-py (${{ matrix.os }}, py${{ matrix.python-version }}, torch-2.14.1, transformers-latest)
+    name: torch-py (${{ matrix.os }}, py${{ matrix.python-version }})
     needs: torch_targeted_tests
     # Run when targeted tests succeeded or were skipped (no unique subfolder / not a PR).
     # Do NOT run when targeted tests failed – that already signals a broken subfolder.
@@ -80,18 +87,25 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install pytorch 2.14.1 (Linux/Windows)
+      - name: Install CPU pytorch (Linux/Windows)
         if: matrix.os != 'macos-latest'
-        run: pip install torch==2.14.1+cpu torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+        run: pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
 
-      - name: Install pytorch 2.14.1 (macOS)
+      - name: Install pytorch (macOS)
         if: matrix.os == 'macos-latest'
-        run: pip install torch==2.14.1 torchvision torchaudio
+        run: pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1
 
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
-        run: pip install -e ".[dev,torch,transformers]"
+        run: |
+          pip install -e ".[dev,torch,transformers]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 accelerate==1.16.0 optree==0.20.0 \
+            sentencepiece==0.2.3 torch==2.15.0 huggingface-hub==2.5.0 scikit-learn==1.9.1 \
+            transformers==5.24.1
 
       - name: pip freeze
         run: pip freeze

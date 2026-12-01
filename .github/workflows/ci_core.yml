@@ -103,7 +103,12 @@ jobs:
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install package
-        run: pip install -e .[dev]
+        run: |
+          pip install -e ".[dev]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5
 
       - name: pip freeze
         run: pip freeze
@@ -140,10 +145,12 @@ jobs:
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install package
-        run: pip install -e .[dev]
-
-      - name: Install pytest
-        run: pip install pytest
+        run: |
+          pip install -e ".[dev]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5
 
       - name: Uninstall scikit-learn if present
         run: pip uninstall -y scikit-learn

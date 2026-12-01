@@ -24,7 +24,7 @@ jobs:
       head_sha: ${{ github.event.pull_request.head.sha }}
 
   tensorflow_targeted_tests:
-    name: tensorflow targeted (py3.13, tf-2.21, jax-0.12.0.1)
+    name: tensorflow targeted (py3.13)
     needs: detect_tensorflow_scope
     if: needs.detect_tensorflow_scope.outputs.count == '1'
     runs-on: ubuntu-latest
@@ -37,16 +37,15 @@ jobs:
         with:
           python-version: "3.13"
 
-      - name: Install tensorflow==2.21 jax==0.12.0.1
-        run: pip install "tensorflow==2.21.*" "jax==0.12.0.1"
-
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
-        run: pip install -e ".[dev,tensorflow]"
-
-      - name: Install tensorflow==2.21 jax==0.12.0.1 again
-        run: pip install "tensorflow==2.21.*" "jax==0.12.0.1"
+        run: |
+          pip install -e ".[dev,tensorflow]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 jax==0.12.1 tensorflow==2.22.0
 
       - name: Check native-only ONNX dependencies
         run: python -c "import importlib.util; import onnx_light; assert importlib.util.find_spec('onnx') is None"
@@ -58,7 +57,7 @@ jobs:
         run: pytest --durations=10 unittests/tensorflow
 
   tensorflow_tests:
-    name: tensorflow (ubuntu-latest, py${{ matrix.python-version }}, tf-${{ matrix.tensorflow-version }}, jax-${{ matrix.jax-version }})
+    name: tensorflow (ubuntu-latest, py${{ matrix.python-version }})
     needs: tensorflow_targeted_tests
     # Run when targeted tests succeeded or were skipped (not a PR / out-of-scope PR).
     # Do NOT run when targeted tests failed.
@@ -74,8 +73,6 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.13"]
-        jax-version: ["0.12.0.1"]
-        tensorflow-version: ["2.21"]
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python ${{ matrix.python-version }}
@@ -83,16 +80,15 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install tensorflow==${{ matrix.tensorflow-version }} jax==${{ matrix.jax-version }}
-        run: pip install "tensorflow==${{ matrix.tensorflow-version }}.*" "jax==${{ matrix.jax-version }}"
-
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
-        run: pip install -e ".[dev,tensorflow]"
-
-      - name: Install tensorflow==${{ matrix.tensorflow-version }} jax==${{ matrix.jax-version }} again
-        run: pip install "tensorflow==${{ matrix.tensorflow-version }}.*" "jax==${{ matrix.jax-version }}"
+        run: |
+          pip install -e ".[dev,tensorflow]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 jax==0.12.1 tensorflow==2.22.0
 
       - name: Check native-only ONNX dependencies
         run: python -c "import importlib.util; import onnx_light; assert importlib.util.find_spec('onnx') is None"
