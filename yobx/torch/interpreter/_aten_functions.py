@@ -14980,6 +14980,8 @@ def _aten_slice_scatter_dynamic(
             f"{g.get_debug_msg()}"
         )
 
+    if dim < 0:
+        dim += g.get_rank(x)
     shape = g.op.Shape(x, name=name, start=dim, end=dim + 1)
     dim_shape = g.op.SqueezeAnyOpset(shape, name=name)
 

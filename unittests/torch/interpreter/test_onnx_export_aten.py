@@ -3384,6 +3384,24 @@ class TestOnnxExportAten(ExtTestCase):
                 self.assert_conversion_with_ort_on_cpu(onx, (model(x, src),), (x, src))
 
     @requires_onnxruntime()
+    def test_aten_slice_scatter_dynamic_negative_axis(self):
+        class Model(torch.nn.Module):
+            def forward(self, x, src):
+                return torch.slice_scatter(x, src, dim=-1, start=0, end=2, step=1)
+
+        model = Model()
+        width = torch.export.Dim("width", min=3)
+        x = torch.arange(8, dtype=torch.float32).reshape(2, 4)
+        src = torch.full((2, 2), 99.0)
+        onx = to_onnx(
+            model, (x, src), target_opset=18, optimize=False, dynamic_shapes=({1: width}, {})
+        )
+        for size in (4, 7):
+            with self.subTest(size=size):
+                x = torch.arange(2 * size, dtype=torch.float32).reshape(2, size)
+                self.assert_conversion_with_ort_on_cpu(onx, (model(x, src),), (x, src))
+
+    @requires_onnxruntime()
     def test_aten_slice_scatter_dynamic_omitted_end(self):
         class Model(torch.nn.Module):
             def forward(self, x, src):
