@@ -14924,7 +14924,7 @@ def _aten_slice_scatter_dynamic(
     index_2 = g.op.Slice(
         index_1,
         g.get_dynamic_dimension(start),
-        (dim_shape if end is None else g.get_dynamic_dimension(end)),
+        shape if end is None else g.get_dynamic_dimension(end),
         g.ZERO,
         np.array([step or 1], dtype=np.int64),
         name=name,
