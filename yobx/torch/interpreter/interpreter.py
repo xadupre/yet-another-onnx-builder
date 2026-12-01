@@ -280,6 +280,7 @@ class FxGraphInterpreter:
         name = node.name
         if val and len(val) == 3:
             exp_dtype, exp_shape = val[1:]
+            exp_dtype = self._group_norm_stat_type(node) or exp_dtype
             if isinstance(exp_dtype, int):
                 exp_dtype = onnx_dtype_to_torch_dtype(exp_dtype)
             if self.builder.has_type(name):
@@ -2082,6 +2083,17 @@ class FxGraphInterpreter:
             if expression not in self.builder.dynamic_objects:
                 self.builder.add_dynamic_object(expression, dimension, parse=True)
 
+    def _group_norm_stat_type(self, node, index=None):
+        """Returns the lowered group norm statistic type when FX metadata may disagree."""
+        target = self.torch.ops.aten.native_group_norm.default
+        if node.target == operator.getitem and len(node.args) == 2:
+            node, index = node.args
+        if getattr(node, "target", None) == target and index in (1, 2, -1, -2):
+            name = f"{node.name}#{index % 3}"
+            if self.builder.has_type(name):
+                return self.builder.get_type(name)
+        return None
+
     def _set_shape_and_type(
         self,
         node: "torch.fx.Node",  # noqa: F821
@@ -2152,7 +2164,7 @@ class FxGraphInterpreter:
             for i, (v, r) in enumerate(zip(val, res)):
                 if isinstance(v, self.torch.Tensor):
                     self.builder.set_device(r, _tensor_device_index(v), keep_this_device=True)
-                    dtype = _get_type(v.dtype)
+                    dtype = self._group_norm_stat_type(node, i) or _get_type(v.dtype)
                     if (
                         i >= 1
                         and hasattr(node.target, "name")

@@ -11296,7 +11296,17 @@ def aten_native_group_norm(
     assert g.has_type(x), f"Missing type for {x!r}{g.get_debug_msg()}"
     assert g.has_rank(x), f"Missing rank for {x!r}{g.get_debug_msg()}"
 
-    dtype = tensor_dtype_to_np_dtype(g.get_type(x))
+    input_type = g.get_type(x)
+    affine = weight if weight is not None else bias
+    # In mixed precision, PyTorch keeps the statistics in FP32 and only casts back Y.
+    stats_type = (
+        TensorProto.FLOAT
+        if input_type in {TensorProto.FLOAT16, TensorProto.BFLOAT16}
+        and affine is not None
+        and g.get_type(affine) == TensorProto.FLOAT
+        else input_type
+    )
+    dtype = tensor_dtype_to_np_dtype(stats_type)
     if N == 0:
         # A zero batch makes the inferred dimension in [0, group, -1] ambiguous.
         empty_stats = g.make_initializer(
@@ -11313,8 +11323,9 @@ def aten_native_group_norm(
     # neg_1 = op.Constant(value_ints=[-1])
     # Create weight_instance_norm and bias_instance_norm, copied from Torch ONNX converter
     # 0 in the shape list keeps dimension value unchanged, for InstanceNorm need [0,group,-1]
+    x_compute = g.op.Cast(x, to=stats_type, name=name) if stats_type != input_type else x
     shape_input = np.array([0, group, -1], dtype=np.int64)
-    input_reshaped = g.op.Reshape(x, shape_input, name=name)
+    input_reshaped = g.op.Reshape(x_compute, shape_input, name=name)
 
     weight_inst_norm = np.array([1 for g in range(group)], dtype=dtype)
     bias_inst_norm = np.array([0 for g in range(group)], dtype=dtype)
@@ -11332,11 +11343,13 @@ def aten_native_group_norm(
     if bias is not None:
         bias_full_shape = g.op.UnsqueezeAnyOpset(bias, axes_unsqueeze)
         norm_result = g.op.Add(norm_result, bias_full_shape, name=name)
+    if stats_type != input_type:
+        norm_result = g.op.Cast(norm_result, to=input_type, name=name)
     # Compute mean and rstd, but using Torch algorithm
     # The returned shape for mean and vstd should be [N, group, -1]
     N = g.op.Shape(x, start=0, end=1)
     shape_N_group_neg1 = g.op.Concat(N, np.array([group, -1], dtype=np.int64), axis=0, name=name)
-    input_N_group_neg1 = g.op.Reshape(x, shape_N_group_neg1, name=name)
+    input_N_group_neg1 = g.op.Reshape(x_compute, shape_N_group_neg1, name=name)
     # The output size is [N, group], so dims = [2]
     # axes = op.Constant(value_ints=[2])
     # Get mean which size is [N, group, 1], for broadcasting
@@ -11355,9 +11368,9 @@ def aten_native_group_norm(
         input_N_group_neg1, np.array([2], dtype=np.int64), keepdims=0, name=name
     )
     if not sts:
-        g.set_type(norm_result, g.get_type(x))
-        g.set_type(mean, g.get_type(x))
-        g.set_type(rstd, g.get_type(x))
+        g.set_type(norm_result, input_type)
+        g.set_type(mean, stats_type)
+        g.set_type(rstd, stats_type)
         if g.has_shape(x):
             g.set_shape(x, g.get_shape(x))
         else:
