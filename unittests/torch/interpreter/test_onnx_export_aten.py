@@ -1572,13 +1572,15 @@ class TestOnnxExportAten(ExtTestCase):
         options = SessionOptions()
         options.intra_op_num_threads = 1
         options.inter_op_num_threads = 1
-        for shape, mask in (
-            ((2, 3), torch.tensor([True, False, True])),
-            ((2, 3), torch.tensor([[True], [False]])),
-            ((2, 3), torch.tensor(True)),
-            ((2, 0), torch.tensor([True])),
+        for case, shape, mask in (
+            ("row_broadcast", (2, 3), torch.tensor([[True, False, True]])),
+            ("cross_axis_broadcast", (1, 3), torch.tensor([[True], [False]])),
+            ("lower_rank_mask", (2, 3), torch.tensor([True, False, True])),
+            ("column_mask", (2, 3), torch.tensor([[True], [False]])),
+            ("scalar_mask", (2, 3), torch.tensor(True)),
+            ("empty_input", (2, 0), torch.tensor([True])),
         ):
-            with self.subTest(shape=shape, mask_shape=mask.shape):
+            with self.subTest(case=case):
                 x = torch.arange(np.prod(shape), dtype=torch.float32).reshape(shape)
                 expected = model(x, mask, updates)
                 onx = to_onnx(model, (x, mask, updates), target_opset=18, optimize=False)
