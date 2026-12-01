@@ -3429,6 +3429,32 @@ class TestOnnxExportAten(ExtTestCase):
         self.assertIn("Split", [n.op_type for n in onx.graph.node])
         self.assert_conversion_with_ort_on_cpu(onx, expected, (x,))
 
+    def test_aten_tensor_split_negative_index(self):
+        class ConstantIndex(torch.nn.Module):
+            def forward(self, x):
+                return torch.tensor_split(x, [-2])
+
+        class RuntimeIndex(torch.nn.Module):
+            def forward(self, x, indices):
+                return torch.tensor_split(x, indices)
+
+        x = torch.arange(6, dtype=torch.float32)
+        cases = [(ConstantIndex(), (x,)), (RuntimeIndex(), (x, torch.tensor([-2])))]
+        for model, inputs in cases:
+            with self.subTest(model=type(model).__name__):
+                expected = model(*inputs)
+                onx = to_onnx(model, inputs, target_opset=18, optimize=False)
+                self.assertEqual(len(onx.graph.output), len(expected))
+                for output, reference in zip(onx.graph.output, expected):
+                    tensor_type = output.type.tensor_type
+                    if tensor_type.HasField("shape"):
+                        dims = tensor_type.shape.dim
+                        self.assertEqual(len(dims), reference.ndim)
+                        for dim, size in zip(dims, reference.shape):
+                            if dim.HasField("dim_value"):
+                                self.assertEqual(dim.dim_value, size)
+                self.assert_conversion_with_ort_on_cpu(onx, expected, inputs)
+
     def test_aten_tensor_split_descending_indices(self):
         class Model(torch.nn.Module):
             def forward(self, x):
