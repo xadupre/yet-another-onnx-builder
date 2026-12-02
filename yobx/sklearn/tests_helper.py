@@ -330,6 +330,13 @@ def _assert_close(
     assert (
         expected.shape == value.shape
     ), f"Type mismatch between {expected.shape} and {value.shape} for test name {name!r}"
+    if expected.size == 0:
+        return
+    if expected.dtype == np.bool_:
+        assert (
+            expected.tolist() == value.tolist()
+        ), f"discrepancies between {expected} and {value} for test name={name!r}"
+        return
     diff = np.abs(expected - value).max()
     assert diff <= atol, f"discrepancies {diff} for test name={name!r}"
 

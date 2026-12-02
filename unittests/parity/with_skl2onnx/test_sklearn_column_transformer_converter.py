@@ -22,6 +22,21 @@ class TestSklearnColumnTransformerConverters(ExtTestCase):
                             data, model, model_onnx, basename="SklearnColumnTransformerOrder"
                         )
 
+    def test_column_transformer_boolean_mask(self):
+        # skl2onnx#1293
+        train = np.array([[0, 10], [2, 20]], dtype=np.float32)
+        data = np.array([[1, 15]], dtype=np.float32)
+        for columns in [[True, False], np.array([True, False])]:
+            for remainder in ["drop", "passthrough"]:
+                with self.subTest(columns=columns, remainder=remainder):
+                    model = ColumnTransformer(
+                        [("scale", MinMaxScaler(), columns)], remainder=remainder
+                    ).fit(train)
+                    model_onnx = to_onnx(model, (train[:1],), target_opset=TARGET_OPSET)
+                    dump_data_and_model(
+                        data, model, model_onnx, basename="SklearnColumnTransformerBoolMask"
+                    )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

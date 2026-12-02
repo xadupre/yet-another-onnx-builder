@@ -19,6 +19,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   voting with dropped estimators, OvO string labels, `Normalizer`, `OrdinalEncoder`,
   `KNNImputer`, and `CalibratedClassifierCV` (temperature scaling, exact decision
   functions, `FrozenEstimator`).
+- Ports the skl2onnx and onnxmltools tests merged on 2026-12-02 and fixes `SimpleImputer`
+  (drops empty training features), hard-vote `BaggingClassifier`, and
+  `LGBMRegressor(reg_sqrt=True)`.
 
 ## [0.2.0]
 

@@ -112,7 +112,9 @@ def sklearn_bagging_classifier(
 
     Probabilities from all sub-estimators are averaged (soft aggregation)
     and the winning class is determined by an argmax over the averaged
-    probability vector.  Each sub-estimator is applied to the feature
+    probability vector. Sub-estimators without ``predict_proba`` contribute
+    one vote for their predicted class (hard aggregation) as scikit-learn
+    does.  Each sub-estimator is applied to the feature
     subset recorded in ``estimators_features_``.
 
     Graph structure (two sub-estimators as an example):
@@ -142,9 +144,14 @@ def sklearn_bagging_classifier(
 
     classes = estimator.classes_
     emit_proba = len(outputs) > 1
+    itype = g.get_type(X)
+    if itype not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
+        itype = onnx.TensorProto.FLOAT
 
     if np.issubdtype(classes.dtype, np.integer):
         classes_arr = classes.astype(np.int64)
+    elif classes.dtype == np.bool_:
+        classes_arr = classes
     else:
         classes_arr = np.array(classes.astype(str))
 
@@ -158,17 +165,24 @@ def sklearn_bagging_classifier(
         sub_X = _select_features(g, X, feat_idx, sub_name)
 
         n_sub_outputs = get_n_expected_outputs(sub_est)
-        if n_sub_outputs < 2:
-            raise NotImplementedError(
-                f"Sub-estimator {type(sub_est).__name__} does not expose "
-                "predict_proba. Only sub-estimators with predict_proba are "
-                "supported for BaggingClassifier conversion."
-            )
-
         sub_label = g.unique_name(f"{sub_name}_label")
-        sub_proba = g.unique_name(f"{sub_name}_proba")
         fct = get_sklearn_converter(type(sub_est))
-        fct(g, sts, [sub_label, sub_proba], sub_est, sub_X, name=sub_name)
+        if n_sub_outputs < 2:
+            # Hard vote: sub-estimators are trained on the class indices,
+            # every predicted index counts for one vote.
+            fct(g, sts, [sub_label], sub_est, sub_X, name=sub_name)
+            sub_index = g.op.Cast(sub_label, to=onnx.TensorProto.INT64, name=f"{sub_name}_idx")
+            votes = g.op.Equal(
+                g.op.Unsqueeze(
+                    sub_index, np.array([1], dtype=np.int64), name=f"{sub_name}_unsq_idx"
+                ),
+                np.arange(len(classes), dtype=np.int64).reshape((1, -1)),
+                name=f"{sub_name}_votes",
+            )
+            sub_proba = g.op.Cast(votes, to=itype, name=f"{sub_name}_vote_cast")
+        else:
+            sub_proba = g.unique_name(f"{sub_name}_proba")
+            fct(g, sts, [sub_label, sub_proba], sub_est, sub_X, name=sub_name)
 
         if not g.has_type(sub_proba):
             g.set_type(sub_proba, onnx.TensorProto.FLOAT)
@@ -188,12 +202,15 @@ def sklearn_bagging_classifier(
     label_idx = g.op.Cast(label_idx_raw, to=onnx.TensorProto.INT64, name=f"{name}_cast_idx")
 
     # Build the label output by gathering from classes_.
-    if np.issubdtype(classes.dtype, np.integer):
+    if np.issubdtype(classes.dtype, np.integer) or classes.dtype == np.bool_:
         label = g.op.Gather(
             classes_arr, label_idx, axis=0, name=f"{name}_label", outputs=outputs[:1]
         )
         if not g.has_type(label):
-            g.set_type(label, onnx.TensorProto.INT64)
+            g.set_type(
+                label,
+                onnx.TensorProto.BOOL if classes.dtype == np.bool_ else onnx.TensorProto.INT64,
+            )
     else:
         label = g.op.Gather(
             classes_arr, label_idx, axis=0, name=f"{name}_label_str", outputs=outputs[:1]
