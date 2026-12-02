@@ -14364,19 +14364,6 @@ def aten_setitem(
             f"Unexpected type for indices {type(indices)}, value is {indices}"
             f"{g.get_debug_msg()}"
         )
-        # When the slice endpoint is dynamic (e.g. p.item()), _getitem_slice
-        # only records rank, not shape. Allow that case; if shape IS known, it
-        # must not be (1,) unless x has the same shape (to avoid confusing a
-        # single-element assignment with a range assignment).
-        assert not g.has_shape(values) or (
-            g.get_shape(values) != (1,)
-            or (g.has_shape(x) and g.get_shape(x) == g.get_shape(values))
-        ), (
-            f"Not yet implemented when "
-            f"shape(x)={g.get_shape(x) if g.has_shape(x) else '?'}, "
-            f"shape(values)={g.get_shape(values) if g.has_shape(values) else '?'}"
-            f"{g.get_debug_msg()}"
-        )
         name = f"{name}_rk0"
         index = indices[0]
         assert index.step in (None, 1), (
@@ -14398,8 +14385,10 @@ def aten_setitem(
             )
             stop = g.op.UnsqueezeAnyOpset(index.stop, g.ZERO, name=name)
         if index.start in (0, None):
+            # Use the actual prefix shape so Slice normalizes and clips the stop.
+            prefix = g.op.Slice(x, g.ZERO, stop, g.ZERO, name=name)
             res = g.op.Concat(
-                values,
+                g.op.Expand(values, g.op.Shape(prefix, name=name), name=name),
                 g.op.Slice(x, stop, g.op.Shape(x, name=name), g.ZERO, name=name),
                 axis=0,
                 name=name,
