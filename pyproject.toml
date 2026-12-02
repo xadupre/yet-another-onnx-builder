@@ -11,9 +11,9 @@ license = { file = "LICENSE" }
 requires-python = ">=3.12"
 dependencies = [
     "ml_dtypes",
-    "numpy>=2.5.4",
+    "numpy>=2.5.5",
     "onnx-light>=0.2.7",
-    "onnxruntime>=1.31.1",
+    "onnxruntime>=1.32.0",
     "scipy",
 ]
 
@@ -55,15 +55,15 @@ docs = [
 
 category_encoders = ["scikit-learn>=1.9.1", "category-encoders>=2.11.2"]
 imblearn = ["scikit-learn>=1.9.1", "imbalanced-learn>=0.14.2"]
-jax = ["jax[cpu]>=0.12.0.1"]
+jax = ["jax[cpu]>=0.12.1"]
 lightgbm = ["scikit-learn>=1.9.1", "lightgbm>=4.7.0"]
 litert = ["ai-edge-litert"]
 perpetual = ["scikit-learn>=1.9.1", "perpetual>=2.5.0"]
-polars = ["polars>=2.1.0"]
+polars = ["polars>=2.2.0"]
 sklearn = ["scikit-learn>=1.9.1"]
 sksurv = ["scikit-learn>=1.9.1", "scikit-survival>=0.28.0"]
 statsmodels = ["scikit-learn>=1.9.1", "statsmodels"]
-tensorflow = ["jax>=0.12.0.1", "tensorflow>=2.21"]
+tensorflow = ["jax>=0.12.1", "tensorflow>=2.21"]
 torch = [
     "accelerate",
     "optree",
@@ -73,7 +73,7 @@ torch = [
 transformers = [    
     "huggingface_hub",
     "scikit-learn>=1.9.1",  # one function requires it to compute ROC curve
-    "transformers>=5.22.2",
+    "transformers>=5.24.1",
 ]
 xgboost = ["scikit-learn>=1.9.1", "xgboost>=3.4.1"]
 op-db = ["expecttest"]
