@@ -835,6 +835,7 @@ class TestSklearnConvertersBasicInvocation(ExtTestCase):
             "OneVsRestClassifier",
             "OutputCodeClassifier",
             "CalibratedClassifierCV",
+            "FrozenEstimator",
             "TransformedTargetRegressor",
             "TunedThresholdClassifierCV",
             # Feature selectors that need supervised fit(X, y)

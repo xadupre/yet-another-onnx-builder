@@ -37,6 +37,7 @@ yobx.sklearn
     ensemble/index
     feature_extraction/index
     feature_selection/index
+    frozen/index
     gaussian_process/index
     impute/index
     imblearn/index

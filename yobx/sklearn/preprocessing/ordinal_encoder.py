@@ -1,5 +1,5 @@
 import math
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from yobx._onnx_shim import onnx
@@ -26,8 +26,11 @@ def sklearn_ordinal_encoder(
     Each feature column is independently mapped from its category value to an
     integer ordinal (0-based position in the sorted
     :attr:`~sklearn.preprocessing.OrdinalEncoder.categories_`
-    list).  Unknown categories and missing (``NaN``) inputs are handled via
-    ``Where`` overrides.
+    list).  When infrequent categories are enabled (``min_frequency`` or
+    ``max_categories``), the ordinal is remapped with the per-feature
+    mapping computed by :epkg:`scikit-learn` so that every infrequent
+    category shares the same ordinal.  Unknown categories and missing
+    (``NaN``) inputs are handled via ``Where`` overrides.
 
     The conversion for a single feature *i* with categories
     ``[c_0, c_1, …, c_{K-1}]`` is:
@@ -51,6 +54,11 @@ def sklearn_ordinal_encoder(
                         Where(IsNaN(col_i), nan_val, …)
                                 │
                          feature_i_out  (N×1)
+
+    String inputs do not go through ``Gather``/``Equal`` on strings: one
+    ``ai.onnx.ml.LabelEncoder`` per feature maps the whole input to the
+    category indices of that feature (``-1`` for unknown values) and
+    column *i* is extracted from the resulting int64 tensor.
 
     All per-feature tensors are concatenated along ``axis=1``.
 
@@ -100,55 +108,38 @@ def sklearn_ordinal_encoder(
     else:
         unk_val = None  # unused when handle_unknown == 'error'
 
+    infrequent_mappings = (
+        getattr(estimator, "_default_to_infrequent_mappings", None)
+        if getattr(estimator, "_infrequent_enabled", False)
+        else None
+    )
+
     col_tensors: List[str] = []
     for i, cats in enumerate(estimator.categories_):
-        # ------------------------------------------------------------------
-        # 1. Extract column i: shape (N, 1)
-        # ------------------------------------------------------------------
-        col_i = g.op.Gather(X, np.array([i], dtype=np.int64), axis=1, name=f"{name}_col{i}")
+        col_i: Optional[str] = None
+        if is_string:
+            ordinal_i64, any_match_bool = _string_feature_code(g, X, i, cats, name)
+        else:
+            ordinal_i64, any_match_bool, col_i = _numeric_feature_code(g, X, i, cats, dtype, name)
 
-        # ------------------------------------------------------------------
-        # 2. Compare col_i against every known category: shape (N, K) bool.
-        #    Unknown values (including NaN) produce an all-False row.
-        # ------------------------------------------------------------------
-        cats_row = cats.astype(dtype).reshape(1, -1)  # (1, K); object dtype for strings
-        eq = g.op.Equal(col_i, cats_row, name=f"{name}_eq{i}")
-
-        # ------------------------------------------------------------------
-        # 3. Cast bool → int64 for ArgMax / ReduceMax
-        # ------------------------------------------------------------------
-        eq_int = g.op.Cast(eq, to=onnx.TensorProto.INT64, name=f"{name}_cast_int{i}")
-
-        # ------------------------------------------------------------------
-        # 4. Ordinal index via ArgMax: (N, 1) int64
-        #    When there is no match the result is 0 (will be overridden below).
-        # ------------------------------------------------------------------
-        ordinal_i64 = g.op.ArgMax(eq_int, axis=1, keepdims=1, name=f"{name}_argmax{i}")
+        # Infrequent categories are all mapped to the same ordinal.
+        if infrequent_mappings is not None and infrequent_mappings[i] is not None:
+            ordinal_i64 = g.op.Gather(
+                np.asarray(infrequent_mappings[i], dtype=np.int64),
+                ordinal_i64,
+                axis=0,
+                name=f"{name}_infrequent{i}",
+            )
 
         # Cast ordinal to the output float dtype.
         ordinal = g.op.Cast(ordinal_i64, to=int(out_itype), name=f"{name}_cast_ord{i}")
 
-        # ------------------------------------------------------------------
-        # 5. Detect whether any category matched: ReduceMax → (N, 1) int64.
-        #    0 means no match, 1 means matched.
-        # ------------------------------------------------------------------
-        any_match_i64 = g.op.ReduceMax(
-            eq_int, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_any{i}"
-        )
-        any_match_bool = g.op.Cast(
-            any_match_i64, to=onnx.TensorProto.BOOL, name=f"{name}_match{i}"
-        )
-
-        # ------------------------------------------------------------------
-        # 6. Override non-matching rows with unknown_value when applicable.
-        # ------------------------------------------------------------------
+        # Overrides non-matching rows with unknown_value when applicable.
         if handle_unknown == "use_encoded_value":
             ordinal = g.op.Where(any_match_bool, ordinal, unk_val, name=f"{name}_unk{i}")
 
-        # ------------------------------------------------------------------
-        # 7. Override NaN inputs with encoded_missing_value (float inputs only).
-        # ------------------------------------------------------------------
-        if not is_string:
+        # Overrides NaN inputs with encoded_missing_value (float inputs only).
+        if col_i is not None:
             is_nan = g.op.IsNaN(col_i, name=f"{name}_isnan{i}")
             ordinal = g.op.Where(is_nan, nan_val, ordinal, name=f"{name}_nan{i}")
 
@@ -162,3 +153,65 @@ def sklearn_ordinal_encoder(
 
     g.set_type_shape_unary_op(res, X, itype=out_itype)
     return res
+
+
+def _numeric_feature_code(
+    g: GraphBuilderExtendedProtocol, X: str, i: int, cats: np.ndarray, dtype: type, name: str
+) -> Tuple[str, str, str]:
+    """
+    Computes the category index of feature *i* for a numerical input.
+
+    Returns:
+        the index (N×1 int64, 0 for unknown values), a boolean (N×1) tensor
+        telling whether the value is a known category, and column *i*
+    """
+    col_i = g.op.Gather(X, np.array([i], dtype=np.int64), axis=1, name=f"{name}_col{i}")
+    # Unknown values (including NaN) produce an all-False row.
+    cats_row = cats.astype(dtype).reshape(1, -1)
+    eq = g.op.Equal(col_i, cats_row, name=f"{name}_eq{i}")
+    eq_int = g.op.Cast(eq, to=onnx.TensorProto.INT64, name=f"{name}_cast_int{i}")
+    ordinal_i64 = g.op.ArgMax(eq_int, axis=1, keepdims=1, name=f"{name}_argmax{i}")
+    any_match_i64 = g.op.ReduceMax(
+        eq_int, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_any{i}"
+    )
+    any_match_bool = g.op.Cast(any_match_i64, to=onnx.TensorProto.BOOL, name=f"{name}_match{i}")
+    return ordinal_i64, any_match_bool, col_i
+
+
+def _string_feature_code(
+    g: GraphBuilderExtendedProtocol, X: str, i: int, cats: np.ndarray, name: str
+) -> Tuple[str, str]:
+    """
+    Computes the category index of feature *i* for a string input.
+
+    ``ai.onnx.ml.LabelEncoder`` maps every string of *X* to its index in
+    ``cats`` (or -1) and column *i* is extracted from that int64 tensor.
+    No operator other than ``LabelEncoder`` sees the string tensor, which
+    keeps the model compatible with runtimes supporting only a few string
+    kernels.
+
+    Returns:
+        the index (N×1 int64, 0 for unknown values) and a boolean (N×1)
+        tensor telling whether the value is a known category
+    """
+    keys = [str(c) for c in cats if isinstance(c, str)]
+    values = [k for k, c in enumerate(cats) if isinstance(c, str)]
+    codes = g.make_node(
+        "LabelEncoder",
+        [X],
+        domain="ai.onnx.ml",
+        name=f"{name}_label{i}",
+        keys_strings=keys,
+        values_int64s=values,
+        default_int64=-1,
+    )
+    g.set_type(codes, onnx.TensorProto.INT64)
+    if g.has_shape(X):
+        g.set_shape(codes, g.get_shape(X))
+    elif g.has_rank(X):
+        g.set_rank(codes, g.get_rank(X))
+    code_i = g.op.Gather(codes, np.array([i], dtype=np.int64), axis=1, name=f"{name}_code{i}")
+    zero = np.array([0], dtype=np.int64)
+    any_match_bool = g.op.GreaterOrEqual(code_i, zero, name=f"{name}_match{i}")
+    ordinal_i64 = g.op.Max(code_i, zero, name=f"{name}_clip{i}")
+    return ordinal_i64, any_match_bool

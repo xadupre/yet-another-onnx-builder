@@ -1,6 +1,7 @@
 import numpy as np
 from typing import Dict, List
 from sklearn.preprocessing import Normalizer
+from yobx._onnx_shim import onnx
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
@@ -24,11 +25,16 @@ def sklearn_normalizer(
     .. code-block:: text
 
         norm = ReduceL2/L1/Max(|X|, axis=1, keepdims=True)   → (N, 1)
-        safe_norm = Where(norm == 0, 1, norm)                  → (N, 1)
+        safe_norm = Where(norm < 10 * eps, 1, norm)            → (N, 1)
         output = X / safe_norm                                 → (N, F)
 
-    When a row has zero norm it is left unchanged (divided by 1), which
-    matches :func:`sklearn.preprocessing.normalize`.
+    When a row has a norm below ``10 * eps`` (zero rows included) it is
+    left unchanged (divided by 1), which matches
+    :func:`sklearn.preprocessing.normalize`.  Inputs which are not
+    ``float32`` or ``float64`` are cast to ``float64`` first, as
+    :epkg:`scikit-learn` does.  For ``float64`` inputs, ``ReduceL2`` and
+    ``ReduceL1`` are replaced by ``Sqrt(ReduceSum(X * X))`` and
+    ``ReduceSum(Abs(X))``.
 
     Supported values for ``norm``: ``'l2'`` (default), ``'l1'``,
     ``'max'``.
@@ -45,25 +51,41 @@ def sklearn_normalizer(
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
 
     itype = g.get_type(X)
+    if itype not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
+        itype = onnx.TensorProto.DOUBLE
+        X = g.op.Cast(X, to=itype, name=f"{name}_cast")
     dtype = tensor_dtype_to_np_dtype(itype)
 
     norm = estimator.norm
     axes = np.array([1], dtype=np.int64)
 
+    # ReduceL1/ReduceL2 are only used for float32, some runtimes
+    # (onnx-light) do not implement them for float64.
+    use_reduce_ln = itype == onnx.TensorProto.FLOAT
     if norm == "l2":
-        norms = g.op.ReduceL2(X, axes, keepdims=1, name=f"{name}_l2norm")
+        if use_reduce_ln:
+            norms = g.op.ReduceL2(X, axes, keepdims=1, name=f"{name}_l2norm")
+        else:
+            sq_X = g.op.Mul(X, X, name=f"{name}_sq")
+            sum_sq = g.op.ReduceSum(sq_X, axes, keepdims=1, name=f"{name}_sumsq")
+            norms = g.op.Sqrt(sum_sq, name=f"{name}_l2norm")
     elif norm == "l1":
-        norms = g.op.ReduceL1(X, axes, keepdims=1, name=f"{name}_l1norm")
+        if use_reduce_ln:
+            norms = g.op.ReduceL1(X, axes, keepdims=1, name=f"{name}_l1norm")
+        else:
+            abs_X = g.op.Abs(X, name=f"{name}_abs")
+            norms = g.op.ReduceSum(abs_X, axes, keepdims=1, name=f"{name}_l1norm")
     elif norm == "max":
         abs_X = g.op.Abs(X, name=f"{name}_abs")
         norms = g.op.ReduceMax(abs_X, axes, keepdims=1, name=f"{name}_maxnorm")
     else:
         raise ValueError(f"Unknown norm={norm!r} for Normalizer, expected 'l1', 'l2', or 'max'.")
 
-    # Replace zero norms with 1 so that zero rows are left unchanged.
-    zero = np.array([0], dtype=dtype)
+    # Replaces tiny norms with 1 so that these rows are left unchanged,
+    # see sklearn.preprocessing._data._handle_zeros_in_scale.
+    threshold = np.array([10 * np.finfo(dtype).eps], dtype=dtype)
     one = np.array([1], dtype=dtype)
-    is_zero = g.op.Equal(norms, zero, name=f"{name}_is_zero")
+    is_zero = g.op.Less(norms, threshold, name=f"{name}_is_zero")
     safe_norms = g.op.Where(is_zero, one, norms, name=f"{name}_safe_norm")
 
     res = g.op.Div(X, safe_norms, name=name, outputs=outputs)

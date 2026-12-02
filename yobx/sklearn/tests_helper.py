@@ -1,8 +1,9 @@
+from typing import Any
 import numpy as np
 from yobx._onnx_shim import onnx
 from sklearn.datasets import make_classification, make_multilabel_classification, make_regression
 from sklearn.model_selection import train_test_split
-from sklearn.base import BaseEstimator
+from sklearn.base import BaseEstimator, is_classifier, is_regressor
 from sklearn.ensemble import RandomForestClassifier
 from ..reference import ExtendedReferenceEvaluator
 from ..ext_test_case import has_onnxruntime
@@ -317,6 +318,12 @@ def _assert_close(
     assert isinstance(
         value, np.ndarray
     ), f"Expected a tensor output for test name {name!r}, got {type(value)!r}"
+    if expected.dtype.kind in "OUS" and value.dtype.kind in "OUS":
+        # strings, numpy and onnxruntime may use different string dtypes
+        assert (
+            expected.tolist() == value.tolist()
+        ), f"discrepancies between {expected} and {value} for test name={name!r}"
+        return
     assert (
         expected.dtype == value.dtype
     ), f"Type mismatch between {expected.dtype} and {value.dtype} for test name {name!r}"
@@ -327,8 +334,27 @@ def _assert_close(
     assert diff <= atol, f"discrepancies {diff} for test name={name!r}"
 
 
+def _align_labels(expected: np.ndarray, value: Any) -> np.ndarray:
+    """Casts integer labels to the integer type used by the ONNX model.
+
+    scikit-learn may return labels as int32 or uint8 when yobx always
+    produces int64 labels.
+    """
+    if (
+        isinstance(value, np.ndarray)
+        and np.issubdtype(expected.dtype, np.integer)
+        and np.issubdtype(value.dtype, np.integer)
+    ):
+        return expected.astype(value.dtype)
+    return expected
+
+
 def dump_data_and_model(
-    data: np.ndarray, model: BaseEstimator, model_onnx: onnx.ModelProto, basename: str
+    data: np.ndarray,
+    model: BaseEstimator,
+    model_onnx: onnx.ModelProto,
+    basename: str,
+    atol: float = 1e-5,
 ):
     """Validate an ONNX model against the original scikit-learn model.
 
@@ -338,11 +364,14 @@ def dump_data_and_model(
 
     * If the model has :meth:`predict_proba`, both labels and probabilities
       are compared (outputs ``0`` and ``1`` respectively).
-    * Else if the model has :meth:`transform`, the transformed output is
-      compared (output ``0``).
-    * Otherwise the :meth:`predict` output is compared (output ``0``).
+    * Else if the model is a classifier or a regressor, or has no
+      :meth:`transform`, the :meth:`predict` output is compared (output ``0``).
+      Integer labels are cast to the integer type of the ONNX output and
+      a regressor's 1D prediction may match a column-vector output.
+    * Otherwise the transformed output is compared (output ``0``).
 
-    All comparisons use :func:`_assert_close` with default tolerance.
+    All comparisons use :func:`_assert_close` with tolerance *atol*,
+    non numerical outputs such as string labels must be equal.
 
     :param data: Input feature matrix (``np.ndarray``) passed to all
         evaluators.
@@ -350,6 +379,7 @@ def dump_data_and_model(
     :param model_onnx: The ONNX representation of *model* to validate.
     :param basename: Short identifier used as a prefix in assertion messages
         to make failures easier to locate.
+    :param atol: absolute tolerance
     :raises AssertionError: If any output differs beyond the tolerance defined
         in :func:`_assert_close`.
     """
@@ -366,9 +396,30 @@ def dump_data_and_model(
         labels = model.predict(data)
         probabilities = model.predict_proba(data)
         for prefix, values in results.items():
-            _assert_close(probabilities, values[1], name=f"{basename}/{prefix}1")
-            _assert_close(labels, values[0], name=f"{basename}/{prefix}1")
+            _assert_close(probabilities, values[1], name=f"{basename}/{prefix}1", atol=atol)
+            _assert_close(
+                _align_labels(labels, values[0]),
+                values[0],
+                name=f"{basename}/{prefix}1",
+                atol=atol,
+            )
     else:
-        expected = model.transform(data) if _has_transform_model(model) else model.predict(data)
+        use_predict = (
+            is_classifier(model) or is_regressor(model) or not _has_transform_model(model)
+        )
+        expected = model.predict(data) if use_predict else model.transform(data)
         for prefix, values in results.items():
-            _assert_close(expected, values[0], name=f"{basename}/{prefix}2")
+            value = values[0]
+            if use_predict:
+                expected_aligned = _align_labels(expected, value)
+                if (
+                    is_regressor(model)
+                    and isinstance(value, np.ndarray)
+                    and expected.ndim == 1
+                    and value.shape == (expected.shape[0], 1)
+                ):
+                    # yobx regressors return a column vector
+                    expected_aligned = expected_aligned.reshape((-1, 1))
+            else:
+                expected_aligned = expected
+            _assert_close(expected_aligned, value, name=f"{basename}/{prefix}2", atol=atol)

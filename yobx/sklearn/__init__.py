@@ -59,6 +59,7 @@ def register_sklearn_converters():
     from .ensemble import register as register_ensemble
     from .feature_extraction import register as register_feature_extraction
     from .feature_selection import register as register_feature_selection
+    from .frozen import register as register_frozen
     from .gaussian_process import register as register_gaussian_process
     from .imblearn import register as register_imblearn
     from .impute import register as register_impute
@@ -96,6 +97,7 @@ def register_sklearn_converters():
     register_ensemble()
     register_feature_extraction()
     register_feature_selection()
+    register_frozen()
     register_gaussian_process()
     register_imblearn()
     register_impute()

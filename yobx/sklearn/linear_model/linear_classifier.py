@@ -48,6 +48,17 @@ def _build_label(
     return label
 
 
+def _modified_huber_proba(
+    g: GraphBuilderExtendedProtocol, decision: str, dtype: np.dtype, name: str
+) -> str:
+    """Returns ``(clip(decision, -1, 1) + 1) / 2`` as done by scikit-learn."""
+    clipped = g.op.Clip(
+        decision, np.array(-1, dtype=dtype), np.array(1, dtype=dtype), name=f"{name}_clip"
+    )
+    shifted = g.op.Add(clipped, np.array([1], dtype=dtype), name=f"{name}_shift")
+    return g.op.Div(shifted, np.array([2], dtype=dtype), name=f"{name}_half")
+
+
 @register_sklearn_converter(_LINEAR_CLASSIFIER_TYPES)
 def sklearn_linear_classifier(
     g: GraphBuilderExtendedProtocol,
@@ -128,6 +139,7 @@ def sklearn_linear_classifier(
     n_classes = len(classes)
     is_binary = n_classes == 2
     emit_proba = len(outputs) > 1
+    modified_huber = getattr(estimator, "loss", None) == "modified_huber"
 
     if is_binary:
         # Flatten (N, 1) → (N,) for scalar comparison
@@ -143,7 +155,10 @@ def sklearn_linear_classifier(
         if emit_proba:
             # decision has shape (N, 1); Sigmoid gives (N, 1); 1-sigmoid is (N, 1).
             # Concat along axis=1 → (N, 2).
-            proba_pos = g.op.Sigmoid(decision, name=f"{name}_sigmoid")
+            if modified_huber:
+                proba_pos = _modified_huber_proba(g, decision, dtype, name)
+            else:
+                proba_pos = g.op.Sigmoid(decision, name=f"{name}_sigmoid")
             proba_neg = g.op.Sub(np.array([1], dtype=dtype), proba_pos, name=f"{name}_proba_neg")
             proba = g.op.Concat(
                 proba_neg, proba_pos, axis=1, name=f"{name}_concat", outputs=outputs[1:]
@@ -154,6 +169,20 @@ def sklearn_linear_classifier(
         label_idx = g.op.Cast(label_idx_raw, to=onnx.TensorProto.INT64, name=f"{name}_cast")
 
         label = _build_label(g, classes, label_idx, name, outputs, sts)
+
+        if emit_proba and modified_huber:
+            # Rows with every score below -1 get a uniform probability.
+            prob = _modified_huber_proba(g, decision, dtype, name)
+            sum_ = g.op.ReduceSum(
+                prob, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_sum"
+            )
+            all_zero = g.op.Equal(sum_, np.array([0], dtype=dtype), name=f"{name}_all_zero")
+            prob = g.op.Where(all_zero, np.array([1], dtype=dtype), prob, name=f"{name}_fill")
+            sum_ = g.op.Where(
+                all_zero, np.array([n_classes], dtype=dtype), sum_, name=f"{name}_fill_sum"
+            )
+            proba = g.op.Div(prob, sum_, name=f"{name}_normalize", outputs=outputs[1:])
+            return label, proba
 
         if emit_proba:
             # SGDClassifier with probabilistic losses uses one-vs-rest (OvR):

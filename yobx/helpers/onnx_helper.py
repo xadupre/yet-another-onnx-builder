@@ -335,6 +335,9 @@ def onnx_dtype_name(itype: int, exc: bool = True) -> str:
 
 def np_dtype_to_tensor_dtype(dtype: np.dtype) -> int:
     """Converts a numpy dtype to an onnx element type."""
+    if np.dtype(dtype).kind in ("U", "S"):
+        # numpy fixed-length strings ('<U1', '|S3', ...) map to STRING
+        return onnx.TensorProto.STRING
     try:
         return oh.np_dtype_to_tensor_dtype(np.dtype(dtype))
     except ValueError as e:
