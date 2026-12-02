@@ -63,6 +63,13 @@ def get_sklearn_converter(cls: type):
         from .traceable_converter import sklearn_traceable_converter
 
         return sklearn_traceable_converter
+
+    from sklearn.pipeline import Pipeline
+
+    # A subclass of Pipeline which does not change the behaviour of the
+    # pipeline is converted like a Pipeline (see skl2onnx issue #1248).
+    if issubclass(cls, Pipeline) and Pipeline in SKLEARN_CONVERTERS:
+        return SKLEARN_CONVERTERS[Pipeline]
     raise ValueError(f"Unable to find a converter for type {cls}.")
 
 

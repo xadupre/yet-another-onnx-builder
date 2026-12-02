@@ -82,6 +82,11 @@ def sklearn_knn_imputer(  # noqa: C901
         is_inf_f = IsInf(top_k_dists_f)               [N, k] — fewer than k donors?
         valid_float_f = Cast(~is_inf_f, float)         [N, k]
         imputed_f = sum(neighbor_vals_f * valid_float_f) / max(sum(valid_float_f), 1)
+        imputed_f = Where(sum(valid_float_f) == 0, mean_f, imputed_f)
+
+    ``mean_f`` is the mean of the non-missing training values of feature *f*;
+    it is used for rows without any donor at a finite distance (for example
+    rows where every feature is missing), as :epkg:`scikit-learn` does.
 
     The imputed column vectors are concatenated and ``Where``-selected
     against the original *X* (NaN preserved where no valid donors exist):
@@ -299,6 +304,16 @@ def sklearn_knn_imputer(  # noqa: C901
             safe_sumw = g.op.Max(sumw_f, eps, name=f"{name}_ssumw_{f}")
             imputed_fv = g.op.Div(sum_f, safe_sumw, name=f"{name}_imp_{f}")
 
+        # Rows without any donor at a finite distance (e.g. all-NaN rows)
+        # are imputed with the column mean, as scikit-learn does.
+        if valid_donors_f.any():
+            col_mean_f = np.array([fit_X[valid_donors_f, f].mean()], dtype=dtype)
+            n_finite_f = g.op.ReduceSum(
+                valid_float_f, axis1, keepdims=0, name=f"{name}_nfin_{f}"
+            )  # [N]
+            no_donor_f = g.op.Equal(n_finite_f, zeros1, name=f"{name}_nodonor_{f}")
+            imputed_fv = g.op.Where(no_donor_f, col_mean_f, imputed_fv, name=f"{name}_mean_{f}")
+
         # Unsqueeze to [N, 1] for later Concat along axis=1.
         imputed_col = g.op.Unsqueeze(
             imputed_fv, np.array([1], dtype=np.int64), name=f"{name}_col_{f}"
@@ -309,9 +324,7 @@ def sklearn_knn_imputer(  # noqa: C901
     imputed = g.op.Concat(*imputed_cols, axis=1, name=f"{name}_concat")
 
     # Apply imputation only where the original value is NaN.
-    # If all valid donors for a feature are exhausted (inf distances),
-    # the imputed value is 0 / max(0, 1) = 0, but the result keeps NaN
-    # only when X is NaN (Where keeps original X for non-NaN positions).
+    # Where keeps original X for non-NaN positions.
     res = g.op.Where(mask_X_node, imputed, X, name=name, outputs=outputs)
 
     g.set_type_shape_unary_op(res, X)

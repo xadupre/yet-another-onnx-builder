@@ -5,9 +5,10 @@ from yobx._onnx_shim import onnx
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.isotonic import IsotonicRegression
 
-from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ...helpers.onnx_helper import np_dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
 from ...typing import GraphBuilderExtendedProtocol
 from ..register import get_sklearn_converter, register_sklearn_converter
+from .decision_function import emit_decision_function, unwrap_frozen_estimator
 
 
 def _apply_sigmoid_calibration(
@@ -132,11 +133,129 @@ def _apply_isotonic_calibration(
     )
 
 
+def _apply_temperature_scaling(
+    g: GraphBuilderExtendedProtocol,
+    predictions: str,
+    calibrator,
+    is_binary: bool,
+    uses_proba: bool,
+    dtype: np.dtype,
+    name: str,
+) -> str:
+    """
+    Applies temperature scaling: ``softmax(beta_ * logits)``.
+
+    The logits are obtained from the base estimator's predictions following
+    ``sklearn.calibration._convert_to_logits``:
+
+    * binary ``decision_function`` scores ``d`` (shape ``(N,)``) become
+      ``[-d, d]``,
+    * binary ``predict_proba`` scores ``p`` (shape ``(N,)``) first become
+      ``[1 - p, p]`` as done by ``_CalibratedClassifier.predict_proba``,
+    * a two-dimensional array is replaced by ``log(P + 1e-12)`` if the whole
+      batch looks like probabilities (every value in ``[0, 1]`` and every row
+      summing to one), whatever method produced it, and kept unchanged
+      otherwise.
+
+    .. code-block:: text
+
+        P (N,C) ──[looks like probabilities?]──► Where(log(P+eps), P)
+                ──Mul(beta_)──Softmax(axis=1)──► proba (N,C)
+
+    :param g: graph builder
+    :param predictions: name of the base estimator predictions, shape
+        ``(N,)`` for binary problems and ``(N, C)`` otherwise
+    :param calibrator: fitted ``_TemperatureScaling`` with attribute ``beta_``
+    :param is_binary: whether the problem has two classes
+    :param uses_proba: whether *predictions* come from ``predict_proba``
+    :param dtype: numpy float dtype of *predictions*
+    :param name: node name prefix
+    :return: name of the calibrated probabilities, shape ``(N, C)``
+    """
+    if is_binary:
+        column = g.op.Unsqueeze(predictions, np.array([1], dtype=np.int64), name=f"{name}_unsq")
+        if uses_proba:
+            complement = g.op.Sub(np.array([1], dtype=dtype), column, name=f"{name}_one_minus")
+            predictions = g.op.Concat(complement, column, axis=1, name=f"{name}_proba2")
+            logits = _convert_probabilities_to_logits(g, predictions, dtype, name)
+        else:
+            neg_column = g.op.Neg(column, name=f"{name}_neg")
+            logits = g.op.Concat(neg_column, column, axis=1, name=f"{name}_logits2")
+    else:
+        logits = _convert_probabilities_to_logits(g, predictions, dtype, name)
+
+    beta = np.array(calibrator.beta_, dtype=dtype).reshape((1,))
+    scaled = g.op.Mul(logits, beta, name=f"{name}_scaled")
+    proba = g.op.Softmax(scaled, axis=1, name=f"{name}_softmax")
+    # sklearn replaces probabilities in (1, 1 + 1e-5] by 1.
+    one = np.array([1], dtype=dtype)
+    above_one = g.op.And(
+        g.op.Greater(proba, one, name=f"{name}_gt1"),
+        g.op.LessOrEqual(proba, np.array([1 + 1e-5], dtype=dtype), name=f"{name}_le1"),
+        name=f"{name}_above_one",
+    )
+    return g.op.Where(above_one, one, proba, name=f"{name}_clamp")
+
+
+def _convert_probabilities_to_logits(
+    g: GraphBuilderExtendedProtocol, predictions: str, dtype: np.dtype, name: str
+) -> str:
+    """
+    Replaces *predictions* by ``log(predictions + 1e-12)`` when the whole
+    batch looks like probabilities, as ``sklearn.calibration._convert_to_logits``
+    does: every value lies in ``[0, 1]`` and every row sum is close to one
+    (``numpy.isclose`` default tolerances).
+
+    :param g: graph builder
+    :param predictions: name of a tensor of shape ``(N, C)``
+    :param dtype: numpy float dtype of *predictions*
+    :param name: node name prefix
+    :return: name of the logits tensor, shape ``(N, C)``
+    """
+    in_range = g.op.And(
+        g.op.GreaterOrEqual(predictions, np.array([0], dtype=dtype), name=f"{name}_ge0"),
+        g.op.LessOrEqual(predictions, np.array([1], dtype=dtype), name=f"{name}_le1p"),
+        name=f"{name}_in_range",
+    )
+    row_sum = g.op.ReduceSum(
+        predictions, np.array([1], dtype=np.int64), keepdims=0, name=f"{name}_row_sum"
+    )
+    # numpy.isclose(row_sum, 1): |row_sum - 1| <= atol + rtol * 1
+    sums_to_one = g.op.LessOrEqual(
+        g.op.Abs(
+            g.op.Sub(row_sum, np.array([1], dtype=dtype), name=f"{name}_sum_m1"),
+            name=f"{name}_abs_sum_m1",
+        ),
+        np.array([1e-8 + 1e-5], dtype=dtype),
+        name=f"{name}_sum_close",
+    )
+    n_out_of_range = g.op.ReduceSum(
+        g.op.Cast(g.op.Not(in_range, name=f"{name}_not_range"), to=onnx.TensorProto.INT64),
+        keepdims=0,
+        name=f"{name}_n_out_range",
+    )
+    n_bad_sums = g.op.ReduceSum(
+        g.op.Cast(g.op.Not(sums_to_one, name=f"{name}_not_sum"), to=onnx.TensorProto.INT64),
+        keepdims=0,
+        name=f"{name}_n_bad_sums",
+    )
+    looks_like_proba = g.op.Equal(
+        g.op.Add(n_out_of_range, n_bad_sums, name=f"{name}_n_bad"),
+        np.array(0, dtype=np.int64),
+        name=f"{name}_is_proba",
+    )
+    log_proba = g.op.Log(
+        g.op.Add(predictions, np.array([1e-12], dtype=dtype), name=f"{name}_add_eps"),
+        name=f"{name}_log",
+    )
+    return g.op.Where(looks_like_proba, log_proba, predictions, name=f"{name}_logits")
+
+
 def _apply_calibrator(
     g: GraphBuilderExtendedProtocol, T: str, calibrator, dtype: np.dtype, name: str
 ) -> str:
     """
-    Dispatch to the appropriate ONNX calibrator implementation.
+    Dispatches to the appropriate ONNX calibrator implementation.
 
     :param g: graph builder
     :param T: name of input tensor of shape ``(N,)``
@@ -153,8 +272,9 @@ def _apply_calibrator(
         return _apply_isotonic_calibration(g, T, calibrator, dtype, name)
     raise NotImplementedError(
         f"Calibrator of type {type(calibrator).__name__!r} is not supported. "
-        "Supported calibrators: '_SigmoidCalibration' (sigmoid method) and "
-        "'IsotonicRegression' (isotonic method)."
+        "Supported calibrators: '_SigmoidCalibration' (sigmoid method), "
+        "'IsotonicRegression' (isotonic method) and '_TemperatureScaling' "
+        "(temperature method)."
     )
 
 
@@ -163,116 +283,83 @@ def _get_base_predictions(
     sts: Dict,
     base_est,
     X: str,
-    itype: int,
     dtype: np.dtype,
     n_classes: int,
     name: str,
 ) -> Tuple[str, bool]:
     """
-    Compute the base estimator's raw predictions that will be fed to the
+    Computes the base estimator's raw predictions that will be fed to the
     calibrators, matching sklearn's ``_get_response_values`` with
     ``response_method=["decision_function", "predict_proba"]``.
 
-    * If the estimator has a **linear decision function** (``coef_`` +
-      ``intercept_`` attributes), the decision function is computed via
-      ``Gemm`` — this covers
-      :class:`~sklearn.linear_model.LogisticRegression`,
-      :class:`~sklearn.linear_model.LinearSVC`,
-      :class:`~sklearn.linear_model.SGDClassifier`, etc.
+    * If the estimator exposes ``decision_function``, its output is
+      computed with :func:`emit_decision_function
+      <yobx.sklearn.calibration.decision_function.emit_decision_function>`.
     * Otherwise (e.g. :class:`~sklearn.ensemble.RandomForestClassifier`),
-      the estimator's ``predict_proba`` output is used.
+      the estimator's ``predict_proba`` output is used. In the binary case,
+      only the probability of the positive class is kept.
 
     :param g: graph builder
     :param sts: shapes/types mapping
     :param base_est: the fitted fold base estimator
-    :param X: name of the input tensor
-    :param itype: ONNX element type of the input
-    :param dtype: numpy float dtype
+    :param X: name of the input tensor (float or double)
+    :param dtype: numpy float dtype of the returned predictions
     :param n_classes: number of classes in the outer classifier
     :param name: node name prefix
-    :return: tuple ``(predictions_tensor_name, is_binary)``
+    :return: tuple ``(predictions_tensor_name, uses_proba)``
 
-        *  ``predictions_tensor_name`` — for binary: shape ``(N,)``; for
-           multiclass: shape ``(N, C)``
-        * ``is_binary`` — ``True`` when ``n_classes == 2``
-    :raises NotImplementedError: when the estimator has a
-        ``decision_function`` but no ``coef_`` / ``intercept_`` attributes
-        (e.g. :class:`~sklearn.svm.SVC` without ``probability=True``,
-        :class:`~sklearn.ensemble.GradientBoostingClassifier`)
+        * ``predictions_tensor_name`` — for binary: shape ``(N,)``; for
+          multiclass: shape ``(N, C)``
+        * ``uses_proba`` — ``True`` when the predictions come from
+          ``predict_proba``
+    :raises NotImplementedError: when the estimator's ``decision_function``
+        cannot be converted or when it has neither ``decision_function``
+        nor ``predict_proba``
     """
     is_binary = n_classes == 2
+    base_est = unwrap_frozen_estimator(base_est)
 
     if hasattr(base_est, "decision_function"):
         # sklearn prefers decision_function over predict_proba.
-        if hasattr(base_est, "coef_") and hasattr(base_est, "intercept_"):
-            # Linear model: decision = X @ coef_.T + intercept_
-            coef = base_est.coef_.astype(dtype)
-            intercept = base_est.intercept_.astype(dtype)
-            decision = g.op.Gemm(X, coef, intercept, transB=1, name=f"{name}_decision")
-            # Binary: Gemm output is (N, 1) → squeeze to (N,)
-            if is_binary:
-                decision = g.op.Reshape(
-                    decision, np.array([-1], dtype=np.int64), name=f"{name}_decision_sq"
-                )
-            return decision, is_binary
-        if hasattr(base_est, "predict_proba"):
-            # For non-linear estimators exposing both decision_function and
-            # predict_proba (for example GradientBoostingClassifier), rebuild a
-            # binary decision score from probabilities so calibration still
-            # follows sklearn's decision-function path.
-            fct = get_sklearn_converter(type(base_est))
-            sub_label = g.unique_name(f"{name}_label")
-            sub_proba = g.unique_name(f"{name}_proba")
-            fct(g, sts, [sub_label, sub_proba], base_est, X, name=name)
-            if not g.has_type(sub_proba):
-                g.set_type(sub_proba, itype)
-            if is_binary:
-                p1 = g.op.Gather(
-                    sub_proba, np.array(1, dtype=np.int64), axis=1, name=f"{name}_pos_prob"
-                )
-                eps = np.array([1e-7], dtype=dtype)
-                one_minus_eps = np.array([1 - 1e-7], dtype=dtype)
-                p1_clip = g.op.Clip(p1, eps, one_minus_eps, name=f"{name}_pos_prob_clip")
-                one = np.array([1], dtype=dtype)
-                p0_clip = g.op.Sub(one, p1_clip, name=f"{name}_neg_prob")
-                log_p1 = g.op.Log(p1_clip, name=f"{name}_log_p1")
-                log_p0 = g.op.Log(p0_clip, name=f"{name}_log_p0")
-                return g.op.Sub(log_p1, log_p0, name=f"{name}_decision_from_proba"), is_binary
-            raise NotImplementedError(
-                f"Base estimator {type(base_est).__name__!r} has "
-                "decision_function but is not a linear model with coef_ / "
-                "intercept_ attributes. For multiclass estimators in this "
-                "category, direct ONNX decision-function computation is "
-                "currently unsupported."
-            )
-        else:
-            raise NotImplementedError(
-                f"Base estimator {type(base_est).__name__!r} has "
-                "decision_function but has neither linear coefficients nor "
-                "predict_proba to recover comparable decision scores."
-            )
-    else:
-        # Fall back to predict_proba (e.g. RandomForestClassifier).
-        if not hasattr(base_est, "predict_proba"):
-            raise NotImplementedError(
-                f"Base estimator {type(base_est).__name__!r} does not expose "
-                "predict_proba or a supported decision_function."
-            )
-        fct = get_sklearn_converter(type(base_est))
-        sub_label = g.unique_name(f"{name}_label")
-        sub_proba = g.unique_name(f"{name}_proba")
-        fct(g, sts, [sub_label, sub_proba], base_est, X, name=name)
-        if not g.has_type(sub_proba):
-            g.set_type(sub_proba, itype)
+        return emit_decision_function(g, sts, base_est, X, dtype, f"{name}_decision"), False
 
-        if is_binary:
-            # sklearn uses only the positive-class column: predict_proba[:, 1]
-            pos_prob = g.op.Gather(
-                sub_proba, np.array(1, dtype=np.int64), axis=1, name=f"{name}_pos_prob"
-            )  # (N,)
-            return pos_prob, is_binary
-        else:
-            return sub_proba, is_binary
+    if not hasattr(base_est, "predict_proba"):
+        raise NotImplementedError(
+            f"Base estimator {type(base_est).__name__!r} exposes neither "
+            "decision_function nor predict_proba."
+        )
+    fct = get_sklearn_converter(type(base_est))
+    sub_label = g.unique_name(f"{name}_label")
+    sub_proba = g.unique_name(f"{name}_proba")
+    result = fct(g, sts, [sub_label, sub_proba], base_est, X, name=name)
+    proba = result[1] if isinstance(result, (tuple, list)) else sub_proba
+    if not g.has_type(proba):
+        g.set_type(proba, g.get_type(X))
+    proba = g.op.Cast(proba, to=np_dtype_to_tensor_dtype(np.dtype(dtype)), name=f"{name}_cast")
+
+    if is_binary:
+        # sklearn uses only the positive-class column: predict_proba[:, 1]
+        pos_prob = g.op.Gather(
+            proba, np.array(1, dtype=np.int64), axis=1, name=f"{name}_pos_prob"
+        )  # (N,)
+        return pos_prob, True
+    return proba, True
+
+
+def _temperature_dtype(calibrator, dtype: np.dtype) -> np.dtype:
+    """
+    Returns the float dtype sklearn uses to apply temperature scaling,
+    the promotion of the input dtype with the dtype of ``beta_``
+    (``float64`` for a Python float).
+    """
+    beta = calibrator.beta_
+    if (
+        isinstance(beta, (np.ndarray, np.generic))
+        and beta.dtype == np.float32
+        and np.dtype(dtype) == np.float32
+    ):
+        return np.dtype(np.float32)
+    return np.dtype(np.float64)
 
 
 @register_sklearn_converter(CalibratedClassifierCV)
@@ -287,15 +374,20 @@ def sklearn_calibrated_classifier_cv(
     """
     Converts a :class:`sklearn.calibration.CalibratedClassifierCV` into ONNX.
 
-    Both ``method='sigmoid'`` (Platt scaling) and ``method='isotonic'`` are
-    supported, for binary and multiclass problems. Probabilities from all
-    cross-validation folds are averaged to produce the final estimate.
+    ``method='sigmoid'`` (Platt scaling), ``method='isotonic'`` and
+    ``method='temperature'`` (scikit-learn >= 1.8) are supported, for binary
+    and multiclass problems. Probabilities from all cross-validation folds
+    are averaged to produce the final estimate (a single fold is used when
+    ``ensemble=False`` or with a :class:`sklearn.frozen.FrozenEstimator`).
 
     The raw predictions fed to the calibrators mirror sklearn's
     ``_get_response_values`` priority: **decision_function** is used when the
-    base estimator has ``coef_`` and ``intercept_`` attributes (all linear
-    models), and **predict_proba** is used otherwise (e.g.
-    :class:`~sklearn.ensemble.RandomForestClassifier`).
+    base estimator has one (linear models, :class:`~sklearn.svm.SVC`,
+    :class:`~sklearn.svm.NuSVC`,
+    :class:`~sklearn.ensemble.GradientBoostingClassifier`,
+    :class:`~sklearn.ensemble.HistGradientBoostingClassifier`,
+    pipelines ending with one of them), and **predict_proba** is used
+    otherwise (e.g. :class:`~sklearn.ensemble.RandomForestClassifier`).
 
     **Sigmoid calibration**:
 
@@ -314,7 +406,18 @@ def sklearn_calibrated_classifier_cv(
                                                               │
                  y0 + (T-x0)*(y1-y0)/(x1-x0) ──Clip──►  cal (N,)
 
-    **Binary** (two classes):
+    **Temperature scaling** — one calibrator shared by all classes:
+
+    .. code-block:: text
+
+        predictions ──[to logits]──Mul(beta_)──Softmax──► fold_proba (N,C)
+
+    The conversion to logits follows ``sklearn.calibration._convert_to_logits``
+    (binary scores ``d`` become ``[-d, d]``, a batch looking like
+    probabilities is replaced by its logarithm). It is computed in the dtype
+    of ``beta_`` like scikit-learn does.
+
+    **Binary** (two classes, sigmoid or isotonic):
 
     .. code-block:: text
 
@@ -324,7 +427,7 @@ def sklearn_calibrated_classifier_cv(
                                         │
                       [1-cal_pos, cal_pos] ──► fold_proba (N,2)
 
-    **Multiclass** (C classes):
+    **Multiclass** (C classes, sigmoid or isotonic):
 
     .. code-block:: text
 
@@ -332,7 +435,7 @@ def sklearn_calibrated_classifier_cv(
             predictions[:,k] ──[calibrator_k]──► cal_k (N,)   (k=0..C-1)
                           ──Concat──ReduceSum/Div──► fold_proba (N,C)
 
-    Fold probabilities are averaged:
+    Fold probabilities are averaged in double precision:
 
     .. code-block:: text
 
@@ -340,6 +443,8 @@ def sklearn_calibrated_classifier_cv(
         fold_proba_1 (1,N,C)  ──Concat(axis=0)──ReduceMean(axis=0)──► (N,C)
         ...
             ArgMax(axis=1)──Cast──Gather(classes_)──► label (N,)
+
+    Integer inputs are cast to double first, as scikit-learn does.
 
     :param g: the graph builder to add nodes to
     :param sts: shapes and types defined by :epkg:`scikit-learn`
@@ -349,10 +454,8 @@ def sklearn_calibrated_classifier_cv(
     :param X: name of the input tensor
     :param name: prefix used for names of nodes added by this converter
     :return: tuple ``(label_result_name, proba_result_name)``
-    :raises NotImplementedError: if the base estimator has a
-        ``decision_function`` but is not a linear model with ``coef_`` /
-        ``intercept_`` (e.g. :class:`~sklearn.svm.SVC` without
-        ``probability=True``)
+    :raises NotImplementedError: if the base estimator's decision function
+        cannot be converted
     """
     assert isinstance(
         estimator, CalibratedClassifierCV
@@ -360,10 +463,14 @@ def sklearn_calibrated_classifier_cv(
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
 
     itype = g.get_type(X)
+    if itype not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
+        X = g.op.Cast(X, to=onnx.TensorProto.DOUBLE, name=f"{name}_cast_input")
+        itype = onnx.TensorProto.DOUBLE
     dtype = tensor_dtype_to_np_dtype(itype)
 
     classes = estimator.classes_
     n_classes = len(classes)
+    is_binary = n_classes == 2
 
     fold_probas: List[str] = []
 
@@ -372,13 +479,26 @@ def sklearn_calibrated_classifier_cv(
         base_est = cal_clf.estimator
         calibrators = cal_clf.calibrators
 
-        # Get raw predictions from the base estimator (decision_function or
-        # predict_proba), matching sklearn's _get_response_values priority.
-        predictions, is_binary = _get_base_predictions(
-            g, sts, base_est, X, itype, dtype, n_classes, fold_name
-        )
-
-        if is_binary:
+        if getattr(cal_clf, "method", None) == "temperature":
+            fold_dtype = _temperature_dtype(calibrators[0], dtype)
+            predictions, uses_proba = _get_base_predictions(
+                g, sts, base_est, X, fold_dtype, n_classes, fold_name
+            )
+            fold_proba = _apply_temperature_scaling(
+                g,
+                predictions,
+                calibrators[0],
+                is_binary,
+                uses_proba,
+                fold_dtype,
+                f"{fold_name}_temperature",
+            )
+        elif is_binary:
+            # Get raw predictions from the base estimator (decision_function or
+            # predict_proba), matching sklearn's _get_response_values priority.
+            predictions, _ = _get_base_predictions(
+                g, sts, base_est, X, dtype, n_classes, fold_name
+            )
             # predictions: (N,) — the single raw score / positive-class prob.
             cal_prob = _apply_calibrator(
                 g, predictions, calibrators[0], dtype, f"{fold_name}_cal0"
@@ -399,6 +519,9 @@ def sklearn_calibrated_classifier_cv(
             )  # (N, 2)
 
         else:
+            predictions, _ = _get_base_predictions(
+                g, sts, base_est, X, dtype, n_classes, fold_name
+            )
             # predictions: (N, C) — one column per class.
             cal_cols: List[str] = []
             for k, calibrator in enumerate(calibrators):
@@ -428,6 +551,10 @@ def sklearn_calibrated_classifier_cv(
             )  # (N, 1)
             fold_proba = g.op.Div(fold_proba_unnorm, row_sum, name=f"{fold_name}_norm")  # (N, C)
 
+        # sklearn accumulates the fold probabilities in float64.
+        fold_proba = g.op.Cast(
+            fold_proba, to=onnx.TensorProto.DOUBLE, name=f"{fold_name}_cast_double"
+        )
         # Unsqueeze to (1, N, C) for stacking across folds.
         fold_proba_3d = g.op.Unsqueeze(
             fold_proba, np.array([0], dtype=np.int64), name=f"{fold_name}_unsq_fold"
@@ -445,7 +572,8 @@ def sklearn_calibrated_classifier_cv(
             stacked, np.array([0], dtype=np.int64), keepdims=0, name=f"{name}_mean_folds"
         )  # (N, C)
 
-    # Derive predicted class labels from the averaged probabilities.
+    # Derive predicted class labels from the averaged probabilities before
+    # they are cast into the output type to preserve the ties.
     label_idx_raw = g.op.ArgMax(avg_proba, axis=1, keepdims=0, name=f"{name}_argmax")
     label_idx = g.op.Cast(label_idx_raw, to=onnx.TensorProto.INT64, name=f"{name}_cast_idx")
 
@@ -456,11 +584,19 @@ def sklearn_calibrated_classifier_cv(
         )
         g.set_type(label, onnx.TensorProto.INT64)
     else:
-        classes_arr = np.array(classes.astype(str))
-        label = g.op.Gather(
-            classes_arr, label_idx, axis=0, name=f"{name}_label_str", outputs=outputs[:1]
+        # LabelEncoder is supported by more runtimes than Gather on strings.
+        label = g.make_node(
+            "LabelEncoder",
+            [label_idx],
+            domain="ai.onnx.ml",
+            keys_int64s=list(range(n_classes)),
+            values_strings=classes.astype(str).tolist(),
+            name=f"{name}_label_str",
+            outputs=outputs[:1],
         )
         g.set_type(label, onnx.TensorProto.STRING)
+        if g.has_shape(label_idx):
+            g.set_shape(label, g.get_shape(label_idx))
 
-    proba = g.op.Identity(avg_proba, name=f"{name}_proba", outputs=outputs[1:])
+    proba = g.op.Cast(avg_proba, to=itype, name=f"{name}_proba", outputs=outputs[1:])
     return label, proba

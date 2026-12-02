@@ -114,7 +114,8 @@ def sklearn_voting_regressor(
     itype = g.get_type(X)
     dtype = tensor_dtype_to_np_dtype(itype)
 
-    weights: Optional[List] = estimator.weights
+    # weights of the estimators not dropped (`estimators_` excludes "drop")
+    weights: Optional[List] = estimator._weights_not_none
 
     preds: List[str] = []
     for i, sub_est in enumerate(estimator.estimators_):
@@ -213,7 +214,8 @@ def sklearn_voting_classifier(
     classes = estimator.classes_
     n_classes = len(classes)
     voting = estimator.voting
-    weights: Optional[List] = estimator.weights
+    # weights of the estimators not dropped (`estimators_` excludes "drop")
+    weights: Optional[List] = estimator._weights_not_none
     emit_proba = len(outputs) > 1
 
     if np.issubdtype(classes.dtype, np.integer):

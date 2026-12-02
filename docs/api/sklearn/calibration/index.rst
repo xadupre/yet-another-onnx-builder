@@ -6,3 +6,4 @@ yobx.sklearn.calibration
     :caption: modules
 
     calibrated_classifier
+    decision_function

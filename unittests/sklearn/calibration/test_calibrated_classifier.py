@@ -124,6 +124,30 @@ class TestSklearnCalibratedClassifierCV(ExtTestCase):
 
         self.assertEqualArray(expected, got, atol=1e-5)
 
+    def test_multiclass_sigmoid_svc_decision_function(self):
+        from sklearn.svm import SVC
+
+        for shape in ["ovr", "ovo"]:
+            with self.subTest(decision_function_shape=shape):
+                clf = CalibratedClassifierCV(
+                    SVC(decision_function_shape=shape), cv=3, method="sigmoid"
+                ).fit(self._X_multi, self._y_multi)
+                self._check(clf, self._X_multi)
+
+    @requires_sklearn("1.8")
+    def test_temperature_multiclass_string_labels(self):
+        y = np.array(["a", "bb", "c"])[self._y_multi]
+        clf = CalibratedClassifierCV(
+            LogisticRegression(max_iter=500), cv=3, method="temperature"
+        ).fit(self._X_multi, y)
+        onx = to_onnx(clf, (self._X_multi,), target_opset=21)
+        for runtime in [ExtendedReferenceEvaluator(onx), self.check_ort(onx)]:
+            label, proba = runtime.run(None, {"X": self._X_multi})
+            self.assertEqual(clf.predict(self._X_multi).tolist(), label.tolist())
+            self.assertEqualArray(
+                clf.predict_proba(self._X_multi).astype(np.float32), proba, atol=1e-5
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

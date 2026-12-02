@@ -25,6 +25,7 @@ from typing import Dict, List, Tuple, Union
 import numpy as np
 from yobx._onnx_shim import onnx
 import onnx_light.onnx.helper as oh
+from sklearn._loss.link import LogLink
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ..register import register_sklearn_converter
@@ -423,6 +424,11 @@ def sklearn_hgb_regressor(
             g, X, name, all_trees, target_ids, n_targets, baseline, tree_outputs
         )
 
+    if isinstance(estimator._loss.link, LogLink):
+        # poisson and gamma losses predict exp(raw prediction)
+        raw = g.op.Cast(raw, to=itype, name=f"{name}_cast_raw")
+        result = g.op.Exp(raw, name=f"{name}_exp", outputs=outputs)
+        return result if isinstance(result, str) else result[0]
     cast_result = g.make_node("Cast", [raw], outputs=outputs, name=f"{name}_cast_f64", to=itype)
     return cast_result if isinstance(cast_result, str) else cast_result[0]
 

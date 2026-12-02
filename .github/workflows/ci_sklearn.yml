@@ -250,3 +250,33 @@ jobs:
 
       - name: Run sklearn converter parity tests
         run: python -m pytest --durations=10 unittests/parity/with_skl2onnx
+
+  sklearn_parity_tests_main:
+    name: sklearn parity with skl2onnx and onnxmltools main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: ./.github/actions/install-onnx-light
+
+      - name: Install dependencies
+        run: |
+          pip install -e ".[dev,sklearn]" \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 scikit-learn==1.9.1
+          pip install git+https://github.com/onnx/sklearn-onnx.git@main
+          pip install git+https://github.com/onnx/onnxmltools.git@main
+
+      - name: Show skl2onnx and onnxmltools versions
+        run: pip show skl2onnx onnxmltools
+
+      - name: Run sklearn converter parity tests
+        run: python -m pytest --durations=10 unittests/parity/with_skl2onnx

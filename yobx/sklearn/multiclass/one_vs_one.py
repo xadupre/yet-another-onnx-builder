@@ -196,10 +196,18 @@ def sklearn_one_vs_one_classifier(
         )
         g.set_type(label, onnx.TensorProto.INT64)
     else:
-        classes_arr = np.array(classes.astype(str))
-        label = g.op.Gather(
-            classes_arr, label_idx, axis=0, name=f"{name}_label_string", outputs=outputs[:1]
+        # LabelEncoder is supported by more runtimes than Gather on strings.
+        label = g.make_node(
+            "LabelEncoder",
+            [label_idx],
+            domain="ai.onnx.ml",
+            keys_int64s=list(range(K)),
+            values_strings=classes.astype(str).tolist(),
+            name=f"{name}_label_string",
+            outputs=outputs[:1],
         )
         g.set_type(label, onnx.TensorProto.STRING)
+        if g.has_shape(label_idx):
+            g.set_shape(label, g.get_shape(label_idx))
 
     return label
