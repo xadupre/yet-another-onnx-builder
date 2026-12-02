@@ -1,5 +1,5 @@
 import math
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 from yobx._onnx_shim import onnx
@@ -116,6 +116,7 @@ def sklearn_ordinal_encoder(
 
     col_tensors: List[str] = []
     for i, cats in enumerate(estimator.categories_):
+        col_i: Optional[str] = None
         if is_string:
             ordinal_i64, any_match_bool = _string_feature_code(g, X, i, cats, name)
         else:
@@ -138,7 +139,7 @@ def sklearn_ordinal_encoder(
             ordinal = g.op.Where(any_match_bool, ordinal, unk_val, name=f"{name}_unk{i}")
 
         # Overrides NaN inputs with encoded_missing_value (float inputs only).
-        if not is_string:
+        if col_i is not None:
             is_nan = g.op.IsNaN(col_i, name=f"{name}_isnan{i}")
             ordinal = g.op.Where(is_nan, nan_val, ordinal, name=f"{name}_nan{i}")
 

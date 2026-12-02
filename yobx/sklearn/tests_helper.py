@@ -1,3 +1,4 @@
+from typing import Any
 import numpy as np
 from yobx._onnx_shim import onnx
 from sklearn.datasets import make_classification, make_multilabel_classification, make_regression
@@ -333,7 +334,7 @@ def _assert_close(
     assert diff <= atol, f"discrepancies {diff} for test name={name!r}"
 
 
-def _align_labels(expected: np.ndarray, value: np.ndarray) -> np.ndarray:
+def _align_labels(expected: np.ndarray, value: Any) -> np.ndarray:
     """Casts integer labels to the integer type used by the ONNX model.
 
     scikit-learn may return labels as int32 or uint8 when yobx always
@@ -413,6 +414,7 @@ def dump_data_and_model(
                 expected_aligned = _align_labels(expected, value)
                 if (
                     is_regressor(model)
+                    and isinstance(value, np.ndarray)
                     and expected.ndim == 1
                     and value.shape == (expected.shape[0], 1)
                 ):
