@@ -14337,6 +14337,27 @@ def aten_setitem(
     if isinstance(indices, slice):
         indices = [indices]
 
+    # A full slice replaces every element, with the destination shape and dtype.
+    if (
+        isinstance(indices, (list, tuple))
+        and indices
+        and all(
+            isinstance(index, slice)
+            and index.start in (None, 0)
+            and index.stop is None
+            and index.step in (None, 1)
+            for index in indices
+        )
+    ):
+        itype = g.get_type(x)
+        if g.get_type(values) != itype:
+            values = g.op.Cast(values, to=itype, name=name)
+        if g.has_rank(x) and g.has_rank(values) and g.get_rank(values) > g.get_rank(x):
+            values = g.op.SqueezeAnyOpset(
+                values, np.arange(g.get_rank(values) - g.get_rank(x), dtype=np.int64), name=name
+            )
+        return aten_expand_as(g, sts, outputs, values, x, name=name)
+
     if g.has_rank(x) and g.get_rank(x) == 1 and g.has_rank(values) and g.get_rank(values) == 1:
         # Uses concat, it might be applicable to other cases. To be improved.
         assert len(indices) == 1 and isinstance(indices[0], slice), (
