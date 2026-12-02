@@ -22,6 +22,36 @@ class TestOnnxExportAtenTracing(ExtTestCase):
             dynamic_shapes=dynamic_shapes,
         )
 
+    def test_aten_setitem_full_slice(self):
+        class Model(torch.nn.Module):
+            def forward(self, x, values):
+                x = x.clone()
+                x[:] = values
+                return x
+
+        model = Model()
+        x = torch.arange(4, dtype=torch.float32)
+        names = ["input_0", "input_1"]
+        for tracing, values in self.subloop(
+            (False, True), (torch.tensor([9.0, 8.0, 7.0, 6.0]), torch.tensor([9.0]))
+        ):
+            inputs = (x, values)
+            onx = to_onnx(
+                model,
+                inputs,
+                input_names=names,
+                target_opset=18,
+                optimize=False,
+                export_options=ExportOptions(tracing="tracing") if tracing else None,
+            )
+            outputs = onx.proto.graph.output
+            self.assertEqual(len(outputs), 1)
+            self.assertEqual(
+                tuple(d.dim_value for d in outputs[0].type.tensor_type.shape.dim), x.shape
+            )
+            runtime_inputs = tuple(inputs[names.index(i.name)] for i in onx.proto.graph.input)
+            self.assert_conversion_with_ort_on_cpu(onx, (model(*inputs),), runtime_inputs)
+
     def test_aten_setitem_explicit_unit_step(self):
         class Model(torch.nn.Module):
             def forward(self, x, values):

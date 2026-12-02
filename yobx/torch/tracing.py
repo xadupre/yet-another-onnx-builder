@@ -2129,13 +2129,14 @@ class CustomTracer(torch.fx.Tracer):
     @classmethod
     def graph_erase_node(cls, graph: torch.fx.Graph, node: torch.fx.Node):
         """
-        Removes a node and all predecessors with are only consumed by this one.
+        Removes a node and its single-use predecessors without dropping graph inputs.
         """
         nodes = [node]
         while (
             node.op == "call_function"
             and node.args
             and isinstance(node.args[0], torch.fx.Node)
+            and node.args[0].op != "placeholder"
             and all(isinstance(_, (int, float)) for _ in node.args[1:])
             and len(node.args[0].users) == 1
         ):
