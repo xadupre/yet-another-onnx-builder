@@ -55,6 +55,17 @@ class TestSklearnNormalizerConverters(ExtTestCase):
                     test_data, model, model_onnx, basename="SklearnOrdinalEncoderInfrequent"
                 )
 
+    def test_exported_small_float_rows(self):
+        # skl2onnx#1310
+        x = np.array([[1e-9, 0], [3, 4], [0, 0]], np.float32)
+        for norm in ("l1", "l2"):
+            with self.subTest(norm=norm):
+                model = Normalizer(norm=norm).fit(x)
+                model_onnx = to_onnx(model, (x[:1],), target_opset=TARGET_OPSET)
+                dump_data_and_model(
+                    x, model, model_onnx, basename="SklearnNormalizerSmallRows", atol=0
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

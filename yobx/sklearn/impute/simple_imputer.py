@@ -8,6 +8,37 @@ from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 
 
+def _select_columns(
+    g: GraphBuilderExtendedProtocol, X: str, indices: np.ndarray, name: str
+) -> str:
+    """
+    Selects columns *indices* of *X* with one ``Slice`` per run of
+    consecutive indices, it also works for string tensors.
+    """
+    if len(indices) == 0:
+        return g.op.Slice(
+            X,
+            np.array([0], dtype=np.int64),
+            np.array([0], dtype=np.int64),
+            np.array([1], dtype=np.int64),
+            name=f"{name}_drop_empty",
+        )
+    splits = np.flatnonzero(np.diff(indices) != 1) + 1
+    pieces = [
+        g.op.Slice(
+            X,
+            np.array([run[0]], dtype=np.int64),
+            np.array([run[-1] + 1], dtype=np.int64),
+            np.array([1], dtype=np.int64),
+            name=f"{name}_drop_empty",
+        )
+        for run in np.split(indices, splits)
+    ]
+    if len(pieces) == 1:
+        return pieces[0]
+    return g.op.Concat(*pieces, axis=1, name=f"{name}_drop_empty")
+
+
 @register_sklearn_converter(SimpleImputer)
 def sklearn_simple_imputer(
     g: GraphBuilderExtendedProtocol,
@@ -47,6 +78,9 @@ def sklearn_simple_imputer(
                                          │
         X ─────────────────────────────────┘
 
+    Features without any observed value during training are dropped
+    unless ``keep_empty_features=True``, as scikit-learn does.
+
     ``add_indicator=True`` is not supported and raises
     :class:`NotImplementedError`.
 
@@ -66,12 +100,26 @@ def sklearn_simple_imputer(
     if getattr(estimator, "add_indicator", False):
         raise NotImplementedError("SimpleImputer with add_indicator=True is not supported.")
 
+    X_input = X
     itype = g.get_type(X)
     dtype = tensor_dtype_to_np_dtype(itype)
 
+    statistics = estimator.statistics_
+    valid_mask = np.array(
+        [not (isinstance(v, (float, np.floating)) and np.isnan(v)) for v in statistics],
+        dtype=bool,
+    )
+    indices = np.arange(len(statistics), dtype=np.int64)
+    drop_columns = not getattr(estimator, "keep_empty_features", False) and not valid_mask.all()
+    if drop_columns:
+        # scikit-learn drops the features without any observed value
+        indices = np.flatnonzero(valid_mask).astype(np.int64)
+        X = _select_columns(g, X, indices, name)
+        statistics = statistics[valid_mask]
+
     # statistics_ has shape (n_features,); reshape to (1, n_features) for
     # broadcasting against (N, n_features) inputs.
-    stats = estimator.statistics_.astype(dtype).reshape(1, -1)
+    stats = statistics.astype(dtype).reshape(1, -1)
 
     missing_values = estimator.missing_values
     if isinstance(missing_values, float) and np.isnan(missing_values):
@@ -82,5 +130,10 @@ def sklearn_simple_imputer(
 
     res = g.op.Where(mask, stats, X, name=name, outputs=outputs)
 
-    g.set_type_shape_unary_op(res, X)
+    if drop_columns:
+        g.set_type(res, itype)
+        if g.has_shape(X_input):
+            g.set_shape(res, (g.get_shape(X_input)[0], len(indices)), allow_zero=True)
+    else:
+        g.set_type_shape_unary_op(res, X)
     return res

@@ -733,7 +733,11 @@ def sklearn_lgbm_regressor(
     raw_scores = g.make_node("Cast", [raw_scores], outputs=1, name=f"{name}_tree_cast", to=itype)
 
     # Apply the objective-specific output transform (Exp / identity).
-    if out_transform == "exp":
+    if "sqrt" in objective.split()[1:]:
+        # reg_sqrt=True: trees predict sign(y) * sqrt(|y|)
+        magnitude = g.op.Abs(raw_scores, name=f"{name}_abs")
+        raw_scores = g.op.Mul(raw_scores, magnitude, name=f"{name}_signed_square")
+    elif out_transform == "exp":
         raw_scores = g.op.Exp(raw_scores, name=f"{name}_exp")
     # out_transform is None → identity, no node needed.
 
