@@ -17,6 +17,7 @@ from .tracing import (
 )
 from .tiny_models import get_tiny_model
 from .validate import validate_model, DEFAULT_PROMPT, ValidateSummary, ValidateData
+from .architecture import to_arch_onnx
 
 
 def use_dyn_not_str(dynamic_shapes: Any, default_value=None) -> Any:
