@@ -1,7 +1,8 @@
 yobx.torch.to\_arch\_onnx
 =========================
 
-.. autofunction:: yobx.torch.to_arch_onnx
+.. automodule:: yobx.torch.architecture
+    :members: to_arch_onnx
 
 Example
 +++++++

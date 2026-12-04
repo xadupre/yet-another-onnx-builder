@@ -952,10 +952,12 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             )
         return result
 
-    def make_local_function(self, builder, function_options, optimize=False, metadata_props=None):
+    def make_local_function(
+        self, builder, function_options, optimize=False, metadata_props=None, *, infer_shapes=True
+    ):
         """Registers a native local function and remembers its Torch source builder."""
         initializers, key = super().make_local_function(
-            builder, function_options, optimize=optimize
+            builder, function_options, optimize=optimize, infer_shapes=infer_shapes
         )
         self.functions_builder[key] = builder
         if metadata_props:
