@@ -308,6 +308,36 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 actual = ReferenceEvaluator(model).run(None, feeds)[0]
                 numpy.testing.assert_array_equal(actual, feeds["A"] @ weights)
 
+    def test_native_local_function_with_explicit_output_annotations(self):
+        from yobx.xbuilder.function_options import FunctionOptions
+
+        opsets = {"": 18, "custom": 1}
+        function = self.make_builder(opsets, as_function=True)
+        function.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
+        function.make_node("Unknown", ["X"], ["Y"], domain="custom", _infer_shapes=False)
+        function.set_type("Y", onnx.TensorProto.FLOAT)
+        function.set_shape("Y", (2, 3))
+        function.make_tensor_output("Y")
+
+        builder = self.make_builder(opsets)
+        builder.make_tensor_input("A", onnx.TensorProto.FLOAT, (2, 3))
+        options = FunctionOptions(name="Opaque", domain="custom", merge_allowed=True)
+        _, key = builder.make_local_function(function, options, infer_shapes=False)
+        self.assertEqual(
+            builder.make_local_function(function, options, infer_shapes=False)[1], key
+        )
+        with self.assertRaisesRegex(ValueError, "different shape inference mode"):
+            builder.make_local_function(function, options)
+        self.assertFalse(builder.shapes_context.has_custom_shape_inference_function(*key))
+        builder.make_node(key[1], ["A"], ["B"], domain=key[0], _infer_shapes=False)
+        builder.set_type("B", onnx.TensorProto.FLOAT)
+        builder.set_shape("B", (2, 3))
+        builder.make_tensor_output("B")
+        model = builder.to_onnx(optimize=False, inline=False).proto
+        checker.check_model(model)
+        self.assertEqual(len(model.functions), 1)
+        self.assertEqual(builder.get_shape("B"), (2, 3))
+
     def test_native_optimization_preserves_custom_domain_shapes(self):
         builder = self.make_builder({"": 18, "com.microsoft": 1})
         builder.make_tensor_input("A", onnx.TensorProto.FLOAT, ("batch", 4))

@@ -1136,8 +1136,14 @@ class OnnxLightGraphBuilder:
             ),
         )
 
-    def make_local_function(self, builder, function_options, optimize=False):
-        """Registers converter functions through native model import."""
+    def make_local_function(
+        self, builder, function_options, optimize=False, *, infer_shapes=True
+    ):
+        """Registers converter functions through native model import.
+
+        ``infer_shapes=False`` omits the local-function shape callback, leaving
+        call output annotations to the caller.
+        """
         options = function_options
         if not options.name or not options.domain:
             raise ValueError("A local function requires a name and a nonempty domain.")
@@ -1197,6 +1203,10 @@ class OnnxLightGraphBuilder:
                 and self._function_signature(existing) == self._function_signature(function)
                 and self._function_descriptors.get(key) == descriptor_signature
             ):
+                if infer_shapes != (key in self._custom_shape_callbacks):
+                    raise ValueError(
+                        f"Local function {key!r} already has a different shape inference mode."
+                    )
                 return self._add_function_initializers(artifact), key
             if not options.rename_allowed:
                 raise ValueError(f"Local function {key!r} already exists.")
@@ -1224,6 +1234,8 @@ class OnnxLightGraphBuilder:
                 self._functions[nested_key] = nested
         self._functions[key] = function
         self._function_descriptors[key] = descriptor_signature
+        if not infer_shapes:
+            return self._add_function_initializers(artifact), key
         input_shapes = {
             name: builder.get_shape(name)
             for name in builder.input_names
