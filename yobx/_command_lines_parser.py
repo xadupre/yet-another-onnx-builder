@@ -723,6 +723,75 @@ def _cmd_render_gallery(argv: List[Any]):
             fh.write(rst)
 
 
+def get_parser_architecture() -> ArgumentParser:
+    parser = ArgumentParser(
+        prog="architecture",
+        description="Describes a Transformers causal language model in ONNX. "
+        "The graph is not executable and no checkpoint weights are downloaded.",
+    )
+    parser.add_argument(
+        "-m", "--model", required=True, help="Hugging Face model ID or local config directory."
+    )
+    parser.add_argument("-o", "--output", required=True, help="Output ONNX file.")
+    parser.add_argument(
+        "--sequence-length",
+        type=int,
+        default=3,
+        help="Number of sample input tokens (default: 3).",
+    )
+    parser.add_argument(
+        "--use-cache", action="store_true", help="Include KV-cache tensors in the graph outputs."
+    )
+    parser.add_argument(
+        "--past-length",
+        type=int,
+        default=0,
+        help="Number of tokens to prefill before tracing (default: 0). "
+        "A positive value implies --use-cache and includes KV-cache inputs and outputs.",
+    )
+    parser.add_argument(
+        "--tracing", choices=["export", "compile"], default="export", help="Torch tracing method."
+    )
+    return parser
+
+
+def _cmd_architecture(argv: List[Any]):
+    parser = get_parser_architecture()
+    args = parser.parse_args(argv[1:])
+    if args.sequence_length < 1:
+        parser.error("--sequence-length must be positive")
+    if args.past_length < 0:
+        parser.error("--past-length must be nonnegative")
+
+    import torch
+    from transformers import AutoConfig, AutoModelForCausalLM
+    from .torch import register_flattening_functions, to_arch_onnx
+
+    config = AutoConfig.from_pretrained(args.model)
+    if config.is_encoder_decoder:
+        parser.error("architecture requires a decoder-only causal language model")
+    use_cache = args.use_cache or args.past_length > 0
+    model = AutoModelForCausalLM.from_config(config).eval()
+    kwargs: Dict[str, Any] = {
+        "input_ids": torch.zeros((1, args.sequence_length), dtype=torch.long),
+        "use_cache": use_cache,
+    }
+    with torch.no_grad():
+        if args.past_length:
+            prefill = model(
+                input_ids=torch.zeros((1, args.past_length), dtype=torch.long),
+                use_cache=True,
+                return_dict=True,
+            )
+            cache = getattr(prefill, "cache", None)
+            if cache is None:
+                parser.error("the model did not return a KV cache during prefill")
+            kwargs["cache"] = cache
+        with register_flattening_functions(patch_transformers=use_cache):
+            artifact = to_arch_onnx(model, kwargs=kwargs, tracing=args.tracing)
+    artifact.save(args.output)
+
+
 def get_parser_validate() -> ArgumentParser:
     _DEFAULT_PROMPT = "Continue: it rains, what should I do?"
     parser = ArgumentParser(
@@ -1022,6 +1091,7 @@ def get_main_parser() -> ArgumentParser:
             to get help for a specific command.
 
             agg               - aggregates statistics from multiple files
+            architecture      - describes a Transformers model's architecture in ONNX
             dot               - converts an onnx model into dot format
             find              - find node consuming or producing a result
             mermaid           - converts an onnx model into Mermaid flowchart format
@@ -1037,6 +1107,7 @@ def get_main_parser() -> ArgumentParser:
         "cmd",
         choices=[
             "agg",
+            "architecture",
             "dot",
             "find",
             "mermaid",
@@ -1055,6 +1126,7 @@ def get_main_parser() -> ArgumentParser:
 def main(argv: Optional[List[Any]] = None):
     fcts = dict(
         agg=_cmd_agg,
+        architecture=_cmd_architecture,
         dot=_cmd_dot,
         find=_cmd_find,
         mermaid=_cmd_mermaid,
@@ -1075,6 +1147,7 @@ def main(argv: Optional[List[Any]] = None):
         else:
             parsers = dict(
                 agg=get_parser_agg,
+                architecture=get_parser_architecture,
                 dot=get_parser_dot,
                 find=get_parser_find,
                 mermaid=get_parser_mermaid,

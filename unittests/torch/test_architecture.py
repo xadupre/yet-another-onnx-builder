@@ -3,6 +3,8 @@
 import importlib.util
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -889,6 +891,51 @@ class TestArchitectureOnnx(unittest.TestCase):
                 self.assertTrue(expected_cache.issubset(input_names))
                 self.assertEqual(len(proto.graph.output), 3)
                 self.assertIn("DynamicCache", _metadata(proto)["output_spec"])
+
+    @unittest.skipUnless(importlib.util.find_spec("transformers"), "Requires transformers.")
+    def test_architecture_command(self):
+        from transformers import LlamaConfig
+        from yobx._command_lines_parser import main
+
+        config = LlamaConfig(
+            vocab_size=32,
+            hidden_size=16,
+            intermediate_size=32,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            config.save_pretrained(folder)
+            output = os.path.join(folder, "architecture.onnx")
+            for flags, n_inputs, n_outputs in (
+                ([], 1, 1),
+                (["--use-cache"], 1, 3),
+                (["--past-length", "2", "--sequence-length", "1"], 3, 3),
+            ):
+                with self.subTest(flags=flags):
+                    main(["architecture", "-m", folder, "-o", output, *flags])
+                    proto = onnx.load(output)
+                    checker.check_model(proto)
+                    self.assertEqual(len(proto.graph.input), n_inputs)
+                    self.assertEqual(len(proto.graph.output), n_outputs)
+                    self.assertEqual(
+                        "DynamicCache" in _metadata(proto)["output_spec"], n_outputs > 1
+                    )
+                    if n_inputs > 1:
+                        self.assertEqual(
+                            {str(value.name) for value in proto.graph.input},
+                            {"input_ids", "cache_key_0", "cache_value_0"},
+                        )
+
+    def test_architecture_command_help(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "yobx", "architecture", "--help"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertIn("--past-length", result.stdout)
 
 
 if __name__ == "__main__":
