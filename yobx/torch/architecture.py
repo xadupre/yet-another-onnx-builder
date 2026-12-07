@@ -31,6 +31,7 @@ from .torch_helper import torch_dtype_to_onnx_dtype
 ARCHITECTURE_DOMAIN = "org.yobx.architecture"
 TORCH_TRACE_DOMAIN = "org.yobx.torch"
 ARCHITECTURE_METADATA_KEY = "yobx.architecture"
+TRITON_METADATA_KEY = "yobx.triton.kernels"
 _MISSING = object()
 
 
@@ -117,6 +118,7 @@ class _RecordedNode:
     name: str
     attributes: dict[str, Any]
     stack: list[tuple[str, str, str]]
+    metadata: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -246,6 +248,9 @@ class _ArchitectureTrace:
         self.opaque_subgraphs: list[str] = []
         self.opaque_values: list[dict[str, Any]] = []
         self.compile_segments: list[dict[str, Any]] = []
+        self.execution_calls: list[dict[str, Any]] = []
+        self.execution_info: dict[str, Any] = {}
+        self.call_attributes: dict[str, dict[str, Any]] = {}
         self.compile_unversioned_tensors = False
         self.shape_constraints: dict[str, str] = {}
         self.used_modules: set[str] = set()
@@ -980,7 +985,13 @@ class _ArchitectureTrace:
                 raise RuntimeError("Architecture functions must not contain initializers.")
             function = parent.functions[key]
             function.attribute.extend(
-                ["module_path", "module_type", "module_attributes", "call_key"]
+                [
+                    "module_path",
+                    "module_type",
+                    "module_attributes",
+                    "call_key",
+                    *self.call_attributes.get(region.key, {}),
+                ]
             )
             referenced = dict.fromkeys(
                 str(name)
@@ -1010,6 +1021,7 @@ class _ArchitectureTrace:
                     _public_attributes(module) if module is not None else {}, sort_keys=True
                 ),
                 call_key=region.key,
+                **self.call_attributes.get(region.key, {}),
             )
             for name in call_result:
                 self.annotate(parent, name)
@@ -1058,6 +1070,24 @@ class _ArchitectureTrace:
                 else:
                     function.attribute.append("yobx_synthetic_output")
 
+    def annotate_node_metadata(self, model: onnx.ModelProto) -> None:
+        """Adds recorded node metadata after the native graph is finalized."""
+        metadata = {node.name: node.metadata for node in self.nodes if node.metadata}
+        remaining = set(metadata)
+        for scope in [model.graph, *model.functions]:
+            for node in scope.node:
+                name = str(node.name)
+                if name not in metadata:
+                    continue
+                existing = {str(item.key) for item in node.metadata_props}
+                for key, value in metadata[name].items():
+                    if key in existing:
+                        raise ValueError(f"Duplicate metadata key {key!r} on node {name!r}.")
+                    node.metadata_props.add(key=key, value=value)
+                remaining.discard(name)
+        if remaining:
+            raise RuntimeError(f"Could not attach metadata to nodes {sorted(remaining)!r}.")
+
     def metadata(self, input_spec: str, output_spec: str, tracing: str) -> dict[str, Any]:
         """Returns the inspected architecture and traced signature metadata."""
         modules = []
@@ -1078,6 +1108,11 @@ class _ArchitectureTrace:
                         for name, _ in module.named_buffers(recurse=False, remove_duplicate=False)
                     ],
                     "traced": path == "" or path in self.used_modules,
+                    **(
+                        {"backend": _type_name(module.impl)}
+                        if tracing == "execution" and getattr(module, "impl", None) is not None
+                        else {}
+                    ),
                 }
             )
         states = []
@@ -1126,6 +1161,8 @@ class _ArchitectureTrace:
             "opaque_subgraphs": self.opaque_subgraphs,
             "opaque_values": self.opaque_values,
             "compile_segments": self.compile_segments,
+            "execution_calls": self.execution_calls,
+            "execution": self.execution_info,
             "compile_unversioned_tensors": self.compile_unversioned_tensors,
             "synthetic_effect_outputs": self.synthetic_effect_outputs,
             "shape_constraints": self.shape_constraints,
@@ -1200,6 +1237,7 @@ class _ArchitectureTrace:
             raise TypeError("The native graph builder did not return an ONNX model.")
         # The native builder generates an output when an empty output list is passed.
         self.remove_empty_outputs(model)
+        self.annotate_node_metadata(model)
         model.graph.name = type(self.model).__name__
         model.graph.doc_string = "Descriptive architecture; custom operators are not executable."
         model.producer_name = "yobx.architecture"
@@ -1222,7 +1260,7 @@ def to_arch_onnx(
     kwargs: Optional[dict[str, Any]] = None,
     *,
     weights: Literal["metadata", "inputs", "inline"] = "metadata",
-    tracing: Literal["export", "compile"] = "export",
+    tracing: Literal["export", "compile", "execution"] = "export",
     dynamic_shapes: Any = None,
     strict: bool = False,
     opaque_modules: Optional[Sequence[str]] = None,
@@ -1248,6 +1286,12 @@ def to_arch_onnx(
             FX graphs executed by ``torch.compile`` on the sample inputs.
             An already compiled module is retraced from its original module
             with a descriptive backend, not its original compilation settings.
+            ``"execution"`` observes an eager forward with module hooks and
+            the dispatcher, and attaches actual profiled GPU kernel names.
+            Observed Triton launches include their source and filename in node
+            metadata when available. Leaf modules remain opaque.
+            It requires an eager model and cannot be combined with
+            ``dynamic_shapes``, ``strict``, ``opaque_modules`` or ``large_model``.
         dynamic_shapes: Shape constraints accepted by ``torch.export.export``.
         strict: Whether ``torch.export.export`` uses strict tracing.
         opaque_modules: Qualified module paths to leave opaque. This switches to
@@ -1272,8 +1316,8 @@ def to_arch_onnx(
         raise TypeError("model must be a torch.nn.Module.")
     if weights not in {"metadata", "inputs", "inline"}:
         raise ValueError("weights must be 'metadata', 'inputs' or 'inline'.")
-    if tracing not in {"export", "compile"}:
-        raise ValueError("tracing must be 'export' or 'compile'.")
+    if tracing not in {"export", "compile", "execution"}:
+        raise ValueError("tracing must be 'export', 'compile' or 'execution'.")
     if large_model and weights != "inline":
         raise ValueError("large_model requires weights='inline'.")
     if not isinstance(external_threshold, int) or isinstance(external_threshold, bool):
@@ -1291,6 +1335,23 @@ def to_arch_onnx(
     if isinstance(opaque_modules, str):
         raise TypeError("opaque_modules must be a sequence of qualified module paths.")
     paths = set(opaque_modules or ())
+    if tracing == "execution":
+        if paths or dynamic_shapes is not None or strict or large_model:
+            raise ValueError(
+                "tracing='execution' cannot be combined with opaque_modules, "
+                "dynamic_shapes, strict or large_model."
+            )
+        from ._architecture_execution import ArchitectureObserver
+        from torch._dynamo.eval_frame import OptimizedModule
+
+        if isinstance(model, OptimizedModule):
+            raise ValueError("tracing='execution' requires an eager, uncompiled model.")
+
+        with ArchitectureObserver(model, weights=weights) as observer:
+            model(*args, **kwargs)
+        if observer.artifact is None:
+            raise RuntimeError("The model did not execute an observable forward.")
+        return observer.artifact
     if tracing == "compile":
         if paths or dynamic_shapes is not None or strict:
             raise ValueError(

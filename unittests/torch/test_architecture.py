@@ -1,6 +1,8 @@
 """Tests descriptive ONNX exports of Torch and Transformers architectures."""
 
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -927,6 +929,34 @@ class TestArchitectureOnnx(unittest.TestCase):
                             {str(value.name) for value in proto.graph.input},
                             {"input_ids", "cache_key_0", "cache_value_0"},
                         )
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                main(["architecture", "-m", folder, "-o", output, "-v"])
+            text = stdout.getvalue()
+            self.assertIn("[architecture] tracing 3 tokens", text)
+            self.assertIn(f"[architecture] saved {output!r}", text)
+            self.assertIn("1 inputs, 1 outputs", text)
+            self.assertIn("[architecture] done in", text)
+            main(
+                [
+                    "architecture",
+                    "-m",
+                    folder,
+                    "-o",
+                    output,
+                    "--past-length",
+                    "2",
+                    "--sequence-length",
+                    "1",
+                    "--tracing",
+                    "execution",
+                ]
+            )
+            proto = onnx.load(output)
+            checker.check_model(proto)
+            self.assertEqual(len(proto.graph.input), 3)
+            self.assertEqual(len(proto.graph.output), 3)
+            self.assertEqual(_metadata(proto)["tracing"], "execution")
 
     def test_architecture_command_help(self):
         result = subprocess.run(
@@ -936,6 +966,366 @@ class TestArchitectureOnnx(unittest.TestCase):
             check=True,
         )
         self.assertIn("--past-length", result.stdout)
+        self.assertIn("--backend", result.stdout)
+        self.assertIn("--attention-backend", result.stdout)
+
+    def test_execution_capture_preserves_modules_and_parent_operations(self):
+        import torch
+        from yobx.torch import to_arch_onnx
+
+        class Block(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.linear = torch.nn.Linear(4, 4)
+
+            def forward(self, x):
+                return self.linear(x) + x
+
+        model = torch.nn.Sequential(Block(), torch.nn.ReLU())
+        proto = to_arch_onnx(model, (torch.ones(2, 4),), tracing="execution").proto
+        checker.check_model(proto)
+        metadata = _metadata(proto)
+        self.assertEqual(metadata["tracing"], "execution")
+        self.assertEqual(metadata["execution"]["triton_source_capture"], "no_cuda_profiler")
+        self.assertFalse(metadata["opaque_values"])
+        calls = {call["path"]: call for call in metadata["execution_calls"]}
+        self.assertIn("aten::linear", calls["0.linear"]["operators"])
+        self.assertIn("aten::add", calls["0"]["operators"])
+        self.assertEqual(set(calls), {"", "0", "0.linear", "1"})
+        self.assertTrue(proto.functions)
+        nodes = _nodes(proto)
+        linear = next(node for node in nodes if str(node.op_type) == "Linear")
+        self.assertIn("aten::linear", json.loads(_attribute(linear, "operators_json")))
+        self.assertTrue(any(str(node.op_type) == "aten.add.Tensor" for node in nodes))
+        for module in model.modules():
+            self.assertFalse(module._forward_hooks)
+            self.assertFalse(module._forward_pre_hooks)
+
+    def test_execution_mutations_and_unobserved_aliases(self):
+        import torch
+        from yobx.torch import to_arch_onnx
+
+        class Inplace(torch.nn.Module):
+            def forward(self, x):
+                x.add_(2)
+
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.mutate = Inplace()
+
+            def forward(self, x):
+                view = x.view_as(x)
+                self.mutate(x)
+                return x + 1, view + 1
+
+        tensor = torch.ones(2, 4)
+        with torch.inference_mode():
+            proto = to_arch_onnx(Model(), (tensor,), tracing="execution").proto
+        checker.check_model(proto)
+        torch.testing.assert_close(tensor, torch.full((2, 4), 3.0))
+        nodes = _nodes(proto)
+        mutation = next(node for node in nodes if str(node.op_type) == "Inplace")
+        addition = next(node for node in nodes if str(node.op_type) == "aten.add.Tensor")
+        self.assertEqual(str(addition.input[0]), str(mutation.output[0]))
+        self.assertEqual(len(_metadata(proto)["opaque_values"]), 1)
+
+    def test_execution_failure_removes_hooks_and_dispatch_mode(self):
+        import torch
+        from yobx.torch import to_arch_onnx
+
+        class Failure(torch.nn.Module):
+            def forward(self, x):
+                raise ValueError("execution failed")
+
+        model = torch.nn.Sequential(Failure())
+        with self.assertRaisesRegex(ValueError, "execution failed"):
+            to_arch_onnx(model, (torch.ones(2),), tracing="execution")
+        for module in model.modules():
+            self.assertFalse(module._forward_hooks)
+            self.assertFalse(module._forward_pre_hooks)
+        proto = to_arch_onnx(torch.nn.ReLU(), (torch.ones(2),), tracing="execution").proto
+        checker.check_model(proto)
+
+    def test_execution_captures_triton_source_on_the_right_nodes(self):
+        import torch
+
+        if not torch.cuda.is_available() or not importlib.util.find_spec("triton"):
+            self.skipTest("Requires CUDA and Triton.")
+        import triton
+        import triton.language
+        from yobx.torch import to_arch_onnx
+
+        runtime = getattr(getattr(triton, "knobs", None), "runtime", None)
+        chain = getattr(runtime, "launch_enter_hook", None)
+        if not all(hasattr(chain, name) for name in ("add", "remove", "calls")):
+            self.skipTest("Requires composable Triton launch hooks.")
+
+        @triton.jit
+        def leaf_kernel(X, Y, N: triton.language.constexpr, BLOCK: triton.language.constexpr):
+            offsets = triton.language.arange(0, BLOCK)
+            x = triton.language.load(X + offsets, offsets < N, other=0)
+            triton.language.store(Y + offsets, x + 1, offsets < N)
+
+        @triton.jit
+        def operation_kernel(
+            X, Y, N: triton.language.constexpr, BLOCK: triton.language.constexpr
+        ):
+            offsets = triton.language.arange(0, BLOCK)
+            x = triton.language.load(X + offsets, offsets < N, other=0)
+            triton.language.store(Y + offsets, x + 1, offsets < N)
+
+        @triton.jit
+        def direct_kernel(X, Y, N: triton.language.constexpr, BLOCK: triton.language.constexpr):
+            offsets = triton.language.arange(0, BLOCK)
+            x = triton.language.load(X + offsets, offsets < N, other=0)
+            triton.language.store(Y + offsets, x + 1, offsets < N)
+
+        @torch.library.custom_op("yobx_architecture_test::triton_opaque", mutates_args=())
+        def triton_opaque(x: torch.Tensor) -> torch.Tensor:
+            first = torch.empty_like(x)
+            operation_kernel[(1,)](x, first, x.numel(), 16)
+            result = torch.empty_like(x)
+            operation_kernel[(1,)](first, result, x.numel(), 16)
+            return result
+
+        class Leaf(torch.nn.Module):
+            def forward(self, x):
+                result = torch.empty_like(x)
+                leaf_kernel[(1,)](x, result, x.numel(), 16)
+                return result
+
+        class TritonKernel(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.leaf = Leaf()
+                self.result = None
+
+            def forward(self, x):
+                middle = triton_opaque(self.leaf(x))
+                result = torch.empty_like(middle)
+                direct_kernel[(1,)](middle, result, middle.numel(), 16)
+                self.result = result
+                return result
+
+        class Failure(torch.nn.Module):
+            def forward(self, x):
+                result = torch.empty_like(x)
+                leaf_kernel[(1,)](x, result, x.numel(), 16)
+                raise ValueError("failure after Triton launch")
+
+        prior_calls = list(chain.calls)
+        previous_launches = []
+
+        def previous_hook(metadata):
+            previous_launches.append(metadata.data["name"])
+
+        chain.add(previous_hook)
+        try:
+            model = torch.nn.Sequential(TritonKernel())
+            sample = torch.arange(8, device="cuda", dtype=torch.float32)
+            artifact = to_arch_onnx(model, (sample,), tracing="execution")
+            torch.testing.assert_close(model[0].result, sample + 4)
+            self.assertEqual(chain.calls, [*prior_calls, previous_hook])
+            with self.assertRaisesRegex(ValueError, "failure after Triton launch"):
+                to_arch_onnx(Failure(), (sample,), tracing="execution")
+            self.assertEqual(chain.calls, [*prior_calls, previous_hook])
+        finally:
+            chain.remove(previous_hook)
+        self.assertIn("leaf_kernel", previous_launches)
+        self.assertIn("operation_kernel", previous_launches)
+        self.assertIn("direct_kernel", previous_launches)
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "architecture.onnx")
+            artifact.save(path)
+            proto = onnx.load(path)
+        checker.check_model(proto)
+        self.assertEqual(_metadata(proto)["execution"]["triton_source_capture"], "launch_hook")
+        nodes = _nodes(proto)
+        leaf = next(node for node in nodes if str(node.op_type) == "Leaf")
+        operation = next(
+            node
+            for node in nodes
+            if str(node.op_type) == "yobx_architecture_test.triton_opaque.default"
+        )
+        direct = next(
+            node
+            for node in nodes
+            if str(node.op_type) == "TritonKernel" and str(node.domain) == "org.yobx.torch"
+        )
+        for node, kernel in (
+            (leaf, leaf_kernel),
+            (operation, operation_kernel),
+            (direct, direct_kernel),
+        ):
+            with self.subTest(kernel=kernel.__name__):
+                properties = {str(prop.key): str(prop.value) for prop in node.metadata_props}
+                entries = json.loads(properties["yobx.triton.kernels"])
+                self.assertEqual(len(entries), 1)
+                entry = entries[0]
+                self.assertEqual(entry["name"], kernel.__name__)
+                self.assertEqual(entry["source"], kernel.src)
+                self.assertTrue(entry["source_available"])
+                self.assertEqual(os.path.realpath(entry["file"]), os.path.realpath(__file__))
+                self.assertGreater(entry["line"], 0)
+                self.assertTrue(entry["function"].endswith(kernel.__name__))
+                visible = json.loads(_attribute(node, "triton_kernels_json"))
+                self.assertEqual(visible[0]["file"], entry["file"])
+                self.assertNotIn("source", visible[0])
+        self.assertEqual(str(proto.graph.output[0].name), str(direct.output[1]))
+
+    def test_execution_observer_selects_decode_forward(self):
+        import torch
+        from yobx.torch._architecture_execution import ArchitectureObserver
+
+        model = torch.nn.ReLU()
+        with ArchitectureObserver(model, forward_index=1) as observer:
+            model(torch.ones(3, 4))
+            self.assertIsNone(observer.artifact)
+            model(torch.ones(1, 4))
+            proto = observer.artifact.proto
+            model(torch.ones(2, 4))
+            self.assertIs(observer.artifact.proto, proto)
+        checker.check_model(proto)
+        dimensions = proto.graph.input[0].type.tensor_type.shape.dim
+        self.assertEqual([dim.dim_value for dim in dimensions], [1, 4])
+
+    def test_execution_rejects_export_options(self):
+        import torch
+        from yobx.torch import to_arch_onnx
+
+        for options in ({"strict": True}, {"dynamic_shapes": {}}, {"opaque_modules": ["0"]}):
+            with (
+                self.subTest(options=options),
+                self.assertRaisesRegex(ValueError, "cannot be combined"),
+            ):
+                to_arch_onnx(
+                    torch.nn.Sequential(torch.nn.ReLU()),
+                    (torch.ones(2),),
+                    tracing="execution",
+                    **options,
+                )
+        with self.assertRaisesRegex(ValueError, "eager, uncompiled"):
+            to_arch_onnx(torch.compile(torch.nn.ReLU()), (torch.ones(2),), tracing="execution")
+
+    def test_vllm_command_rejects_invalid_options_before_loading(self):
+        from yobx._command_lines_parser import main
+
+        for flags in (
+            ["--past-length", "3", "--sequence-length", "2"],
+            ["--gpu-memory-utilization", "1.5"],
+            ["--kv-cache-memory-mb", "0"],
+            ["--tracing", "compile"],
+        ):
+            with self.subTest(flags=flags), self.assertRaises(SystemExit) as error:
+                main(
+                    [
+                        "architecture",
+                        "--backend",
+                        "vllm",
+                        "-m",
+                        "unused-model",
+                        "-o",
+                        "unused-output.onnx",
+                        *flags,
+                    ]
+                )
+            self.assertEqual(error.exception.code, 2)
+
+    @unittest.skipUnless(os.environ.get("YOBX_TEST_VLLM") == "1", "Requires vLLM and a GPU.")
+    def test_vllm_architecture_command_real_generation(self):
+        from transformers import LlamaConfig, Qwen3Config
+
+        dimensions = {
+            "vocab_size": 32,
+            "hidden_size": 128,
+            "intermediate_size": 256,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 4,
+            "num_key_value_heads": 2,
+            "max_position_embeddings": 128,
+        }
+        cases = (
+            (
+                "llama",
+                LlamaConfig(architectures=["LlamaForCausalLM"], **dimensions),
+                (("prefill", []), ("decode", ["--past-length", "3", "--sequence-length", "1"])),
+            ),
+            (
+                "qwen3",
+                Qwen3Config(architectures=["Qwen3ForCausalLM"], head_dim=32, **dimensions),
+                (("prefill", []),),
+            ),
+        )
+        for model_name, config, phases in cases:
+            with tempfile.TemporaryDirectory() as folder:
+                config.save_pretrained(folder)
+                for phase, flags in phases:
+                    with self.subTest(model=model_name, phase=phase):
+                        output = os.path.join(folder, f"{phase}.onnx")
+                        result = subprocess.run(
+                            [
+                                sys.executable,
+                                "-m",
+                                "yobx",
+                                "architecture",
+                                "--backend",
+                                "vllm",
+                                "-m",
+                                folder,
+                                "-o",
+                                output,
+                                "--dtype",
+                                "float16",
+                                "--attention-backend",
+                                "TRITON_ATTN",
+                                "--gpu-memory-utilization",
+                                "0.25",
+                                *flags,
+                            ],
+                            capture_output=True,
+                            text=True,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        proto = onnx.load(output)
+                        checker.check_model(proto)
+                        metadata = _metadata(proto)
+                        self.assertEqual(metadata["execution"]["phase"], phase)
+                        calls = metadata["execution_calls"]
+                        self.assertTrue(
+                            any(
+                                "Triton" in module.get("backend", "")
+                                for module in metadata["modules"]
+                            )
+                        )
+                        self.assertTrue(any(call["kernels"] for call in calls))
+                        self.assertTrue(any("vllm" in call["implementation"] for call in calls))
+                        attention = next(
+                            node
+                            for node in _nodes(proto)
+                            if str(node.op_type)
+                            in ("vllm.unified_attention_with_output.default", "Attention")
+                        )
+                        self.assertIn("Triton", _attribute(attention, "backend"))
+                        observed = json.loads(_attribute(attention, "kernels_json"))
+                        self.assertTrue(observed)
+                        properties = {
+                            str(prop.key): str(prop.value) for prop in attention.metadata_props
+                        }
+                        sources = json.loads(properties["yobx.triton.kernels"])
+                        self.assertTrue(
+                            any(
+                                isinstance(source["name"], str)
+                                and "attention" in source["name"].lower()
+                                and source["name"] in observed
+                                and source["source_available"]
+                                and source["file"]
+                                and "def " in source["source"]
+                                for source in sources
+                            ),
+                            sources,
+                        )
 
 
 if __name__ == "__main__":

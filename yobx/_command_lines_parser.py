@@ -4,7 +4,7 @@ import re
 import sys
 import textwrap
 from yobx._onnx_shim import onnx
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional, cast
 from argparse import ArgumentParser, RawTextHelpFormatter, BooleanOptionalAction
 from .convert import DEFAULT_TARGET_OPSET
 
@@ -726,7 +726,7 @@ def _cmd_render_gallery(argv: List[Any]):
 def get_parser_architecture() -> ArgumentParser:
     parser = ArgumentParser(
         prog="architecture",
-        description="Describes a Transformers causal language model in ONNX. "
+        description="Describes a Transformers or vLLM causal language model in ONNX. "
         "The graph is not executable and no checkpoint weights are downloaded.",
     )
     parser.add_argument(
@@ -734,43 +734,145 @@ def get_parser_architecture() -> ArgumentParser:
     )
     parser.add_argument("-o", "--output", required=True, help="Output ONNX file.")
     parser.add_argument(
+        "--backend",
+        choices=["transformers", "vllm"],
+        default="transformers",
+        help="Model implementation to observe (default: transformers).",
+    )
+    parser.add_argument(
+        "--dtype",
+        choices=["auto", "float16", "bfloat16", "float32"],
+        default="auto",
+        help="vLLM model dtype (default: auto).",
+    )
+    parser.add_argument(
+        "--kv-cache-memory-mb",
+        type=int,
+        default=64,
+        help="vLLM KV-cache allocation in MiB (default: 64).",
+    )
+    parser.add_argument(
+        "--attention-backend",
+        help="vLLM attention backend, for example TRITON_ATTN (default: automatic).",
+    )
+    parser.add_argument(
+        "--gpu-memory-utilization",
+        type=float,
+        default=0.5,
+        help="vLLM GPU memory budget fraction (default: 0.5).",
+    )
+    parser.add_argument(
         "--sequence-length",
         type=int,
         default=3,
         help="Number of sample input tokens (default: 3).",
     )
     parser.add_argument(
-        "--use-cache", action="store_true", help="Include KV-cache tensors in the graph outputs."
+        "--use-cache",
+        action="store_true",
+        help="Include Transformers KV-cache outputs. vLLM always uses its cache.",
     )
     parser.add_argument(
         "--past-length",
         type=int,
         default=0,
         help="Number of tokens to prefill before tracing (default: 0). "
-        "A positive value implies --use-cache and includes KV-cache inputs and outputs.",
+        "A positive value implies --use-cache for Transformers, or selects a vLLM decode step.",
     )
     parser.add_argument(
-        "--tracing", choices=["export", "compile"], default="export", help="Torch tracing method."
+        "--tracing",
+        choices=["export", "compile", "execution"],
+        help="Transformers tracing method (default: export). vLLM observes actual execution.",
+    )
+    parser.add_argument(
+        "-v",
+        "--verbose",
+        type=int,
+        nargs="?",
+        const=1,
+        default=0,
+        help="Verbosity: -v (or -v 1) prints the steps and a summary of the saved model "
+        "(default: 0).",
     )
     return parser
 
 
+def _print_architecture_summary(path: str, elapsed: float) -> None:
+    """Prints the content of a saved architecture model."""
+    import json
+
+    model = onnx.load(path, load_external_data=False)
+    triton = 0
+    for scope in (model.graph, *model.functions):
+        for node in scope.node:
+            for prop in node.metadata_props:
+                if str(prop.key) == "yobx.triton.kernels":
+                    triton += len(json.loads(str(prop.value)))
+    print(f"[architecture] saved {path!r} ({os.path.getsize(path) / 2**20:.2f} MiB)")
+    print(
+        f"[architecture] {len(model.graph.input)} inputs, {len(model.graph.output)} outputs, "
+        f"{len(model.graph.node)} main nodes, {len(model.functions)} functions, "
+        f"{sum(len(function.node) for function in model.functions)} function nodes, "
+        f"{triton} Triton kernels with provenance"
+    )
+    print(f"[architecture] done in {elapsed:.1f}s")
+
+
 def _cmd_architecture(argv: List[Any]):
+    import time
+
     parser = get_parser_architecture()
     args = parser.parse_args(argv[1:])
     if args.sequence_length < 1:
         parser.error("--sequence-length must be positive")
     if args.past_length < 0:
         parser.error("--past-length must be nonnegative")
+    if args.backend == "vllm":
+        if args.tracing is not None:
+            parser.error("--tracing is only supported by the transformers backend")
+        if args.past_length and args.sequence_length != 1:
+            parser.error("vLLM decode capture requires --sequence-length 1")
+        if args.kv_cache_memory_mb < 1:
+            parser.error("--kv-cache-memory-mb must be positive")
+        if not 0 < args.gpu_memory_utilization <= 1:
+            parser.error("--gpu-memory-utilization must be in (0, 1]")
+        from .torch.vllm_architecture import export_vllm_architecture
+
+        begin = time.perf_counter()
+        if args.verbose:
+            phase = "decode" if args.past_length else "prefill"
+            print(f"[architecture] running vLLM {phase} for {args.model!r}")
+        result = export_vllm_architecture(
+            args.model,
+            args.output,
+            sequence_length=args.sequence_length,
+            past_length=args.past_length,
+            dtype=args.dtype,
+            attention_backend=args.attention_backend,
+            gpu_memory_utilization=args.gpu_memory_utilization,
+            kv_cache_memory_bytes=args.kv_cache_memory_mb * 1024 * 1024,
+        )
+        if args.verbose:
+            print(
+                f"[architecture] captured {result['phase']}, "
+                f"generated token ids {result['generated_token_ids']}"
+            )
+            _print_architecture_summary(args.output, time.perf_counter() - begin)
+        return
 
     import torch
     from transformers import AutoConfig, AutoModelForCausalLM
     from .torch import register_flattening_functions, to_arch_onnx
 
+    begin = time.perf_counter()
+    if args.verbose:
+        print(f"[architecture] loading configuration {args.model!r}")
     config = AutoConfig.from_pretrained(args.model)
     if config.is_encoder_decoder:
         parser.error("architecture requires a decoder-only causal language model")
     use_cache = args.use_cache or args.past_length > 0
+    if args.verbose:
+        print(f"[architecture] creating {config.architectures} with random weights")
     model = AutoModelForCausalLM.from_config(config).eval()
     kwargs: Dict[str, Any] = {
         "input_ids": torch.zeros((1, args.sequence_length), dtype=torch.long),
@@ -778,6 +880,8 @@ def _cmd_architecture(argv: List[Any]):
     }
     with torch.no_grad():
         if args.past_length:
+            if args.verbose:
+                print(f"[architecture] prefilling {args.past_length} tokens")
             prefill = model(
                 input_ids=torch.zeros((1, args.past_length), dtype=torch.long),
                 use_cache=True,
@@ -787,9 +891,17 @@ def _cmd_architecture(argv: List[Any]):
             if cache is None:
                 parser.error("the model did not return a KV cache during prefill")
             kwargs["cache"] = cache
+        tracing = cast(Literal["export", "compile", "execution"], args.tracing or "export")
+        if args.verbose:
+            print(
+                f"[architecture] tracing {args.sequence_length} tokens with "
+                f"tracing={tracing!r}, use_cache={use_cache}"
+            )
         with register_flattening_functions(patch_transformers=use_cache):
-            artifact = to_arch_onnx(model, kwargs=kwargs, tracing=args.tracing)
+            artifact = to_arch_onnx(model, kwargs=kwargs, tracing=tracing)
     artifact.save(args.output)
+    if args.verbose:
+        _print_architecture_summary(args.output, time.perf_counter() - begin)
 
 
 def get_parser_validate() -> ArgumentParser:
