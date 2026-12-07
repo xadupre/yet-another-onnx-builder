@@ -113,8 +113,8 @@ class ArchitectureObserver:
         self.count = 0
         self.active = False
         self.in_leaf = False
-        self.mode = None
-        self.profiler = None
+        self.mode: Optional[_ExecutionMode] = None
+        self.profiler: Optional[torch.profiler.profile] = None
         self.triton_observer: Optional[TritonLaunchObserver] = None
         self.tracked: dict[int, tuple[torch.Tensor, _Value]] = {}
         self.storages: dict[int, set[int]] = {}

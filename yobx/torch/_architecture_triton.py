@@ -7,6 +7,7 @@ import sys
 import threading
 import warnings
 from collections.abc import Callable, Mapping
+from types import FrameType
 from typing import Any
 
 _MISSING = object()
@@ -102,7 +103,7 @@ class TritonLaunchObserver:
         data = data if isinstance(data, dict) else {}
         function = data.get("function")
         name = data.get("name")
-        frame = sys._getframe(1)
+        frame: FrameType | None = sys._getframe(1)
         kernel = None
         args: tuple[Any, ...] = ()
         while frame is not None:

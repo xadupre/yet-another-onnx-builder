@@ -4,7 +4,7 @@ import re
 import sys
 import textwrap
 from yobx._onnx_shim import onnx
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional, cast
 from argparse import ArgumentParser, RawTextHelpFormatter, BooleanOptionalAction
 from .convert import DEFAULT_TARGET_OPSET
 
@@ -891,7 +891,7 @@ def _cmd_architecture(argv: List[Any]):
             if cache is None:
                 parser.error("the model did not return a KV cache during prefill")
             kwargs["cache"] = cache
-        tracing = args.tracing or "export"
+        tracing = cast(Literal["export", "compile", "execution"], args.tracing or "export")
         if args.verbose:
             print(
                 f"[architecture] tracing {args.sequence_length} tokens with "
