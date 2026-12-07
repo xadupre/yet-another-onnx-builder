@@ -35,6 +35,9 @@ a nonzero exit code. Run ``python -m yobx architecture --help`` for all options.
 vLLM and actual GPU kernels
 ++++++++++++++++++++++++++
 
+.. automodule:: yobx.torch.vllm_architecture
+    :members: export_vllm_architecture
+
 Select ``--backend vllm`` to observe the model **inside the vLLM worker**,
 including vLLM replacements of Transformers layers. The command initializes
 dummy weights from the configuration, skips tokenizer loading, and runs an

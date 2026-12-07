@@ -8,6 +8,7 @@ from typing import Any, Optional, Self
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
+from ..container import ExportArtifact
 from ._architecture_tracing import _type_name
 from ._architecture_triton import TritonLaunchObserver
 from .architecture import (
@@ -102,7 +103,7 @@ class ArchitectureObserver:
         self.weights = weights
         self.output = output
         self.metadata = metadata or {}
-        self.artifact = None
+        self.artifact: Optional[ExportArtifact] = None
         self.handles: list[Any] = []
         self.stack: list[tuple[str, str, str]] = []
         self.frames: list[dict[str, Any]] = []
