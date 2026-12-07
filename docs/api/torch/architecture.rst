@@ -4,6 +4,31 @@ yobx.torch.to\_arch\_onnx
 .. automodule:: yobx.torch.architecture
     :members: to_arch_onnx
 
+Command line
+++++++++++++
+
+Use ``python -m yobx architecture`` to describe a Transformers decoder-only
+causal language model. ``--model`` accepts a Hugging Face model ID or a local
+directory containing its configuration. The command creates a randomly
+initialized model, so it does not need a tokenizer or checkpoint weights.
+It saves a descriptive, non-executable ONNX graph for the sampled inputs.
+
+.. code-block:: bash
+
+    # Trace without a cache.
+    python -m yobx architecture -m ./llama-config -o architecture.onnx
+
+    # Trace prefill, with cache outputs but no cache inputs.
+    python -m yobx architecture -m ./llama-config -o prefill.onnx --use-cache
+
+    # Trace one decode token after prefilling three tokens.
+    python -m yobx architecture -m ./llama-config -o decode.onnx \
+        --sequence-length 1 --past-length 3
+
+``--past-length`` produces KV-cache inputs and outputs by feeding a cache
+from a preliminary forward pass back into the model. Run
+``python -m yobx architecture --help`` for all options.
+
 Example
 +++++++
 
