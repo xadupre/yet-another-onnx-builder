@@ -55,6 +55,9 @@ contain only model weights (rather than a complete model object) cannot be
 converted without first recreating the corresponding model architecture and
 loading the weights into it.
 
+The :doc:`export command </cmds/export>` also exports trusted pickle and
+PyTorch model files from a terminal.
+
 .. warning::
 
     ``guess_export`` is not thread-safe. Its use of ``runpy.run_path``
