@@ -18,6 +18,7 @@ The library implements a couple of command lines.
 
     agg
     dot
+    export
     find
     mermaid
     partition

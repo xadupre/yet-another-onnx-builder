@@ -104,6 +104,17 @@ sess = onnxruntime.InferenceSession(
 (result,) = sess.run(None, {"X": X_train})
 ```
 
+Export a trusted scikit-learn pickle or a complete PyTorch model from a terminal:
+
+```bash
+python -m yobx export model.pkl -o model.onnx --shape batch,4 --opset 18
+python -m yobx export model.pt -o model.onnx --shape batch,4 --opset 18
+```
+
+Adjust the shape and dtype to the model's inputs. Run `python -m yobx export
+--help` for example-input files and other options. Loading pickle and PyTorch
+files can execute arbitrary code; only use trusted files.
+
 ## Native onnx-light backend
 
 `onnx-light` is mandatory; the reference `onnx` package is not a dependency.

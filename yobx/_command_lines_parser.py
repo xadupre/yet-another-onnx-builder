@@ -7,6 +7,7 @@ from yobx._onnx_shim import onnx
 from typing import Any, Dict, List, Literal, Optional, cast
 from argparse import ArgumentParser, RawTextHelpFormatter, BooleanOptionalAction
 from .convert import DEFAULT_TARGET_OPSET
+from ._command_lines_export import get_parser_export, _cmd_export
 
 
 def process_outputname(output_name: str, input_name: str) -> str:
@@ -1205,6 +1206,7 @@ def get_main_parser() -> ArgumentParser:
             agg               - aggregates statistics from multiple files
             architecture      - describes a Transformers model's architecture in ONNX
             dot               - converts an onnx model into dot format
+            export            - exports a model into ONNX
             find              - find node consuming or producing a result
             mermaid           - converts an onnx model into Mermaid flowchart format
             partition         - partition a model, each partition appears as local function
@@ -1221,6 +1223,7 @@ def get_main_parser() -> ArgumentParser:
             "agg",
             "architecture",
             "dot",
+            "export",
             "find",
             "mermaid",
             "partition",
@@ -1240,6 +1243,7 @@ def main(argv: Optional[List[Any]] = None):
         agg=_cmd_agg,
         architecture=_cmd_architecture,
         dot=_cmd_dot,
+        export=_cmd_export,
         find=_cmd_find,
         mermaid=_cmd_mermaid,
         partition=_cmd_partition,
@@ -1261,6 +1265,7 @@ def main(argv: Optional[List[Any]] = None):
                 agg=get_parser_agg,
                 architecture=get_parser_architecture,
                 dot=get_parser_dot,
+                export=get_parser_export,
                 find=get_parser_find,
                 mermaid=get_parser_mermaid,
                 partition=get_parser_partition,
