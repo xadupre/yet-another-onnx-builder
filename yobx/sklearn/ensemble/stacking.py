@@ -7,6 +7,7 @@ from sklearn.ensemble import StackingClassifier, StackingRegressor
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ..sklearn_helper import get_n_expected_outputs
+from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 
 
 @register_sklearn_converter(StackingRegressor)
@@ -82,6 +83,8 @@ def sklearn_stacking_classifier(
       multiclass: all probability columns are kept.
     * ``predict`` — the 1-D label output is reshaped to ``(N, 1)`` and cast to
       the input float dtype.
+    * ``decision_function`` — binary scores are reshaped to ``(N, 1)``;
+      multiclass scores retain their columns.
 
     Graph structure (binary example)::
 
@@ -102,7 +105,7 @@ def sklearn_stacking_classifier(
     :param name: prefix used for names of nodes added by this converter
     :return: label tensor name, or tuple ``(label, probabilities)``
     :raises NotImplementedError: when a ``stack_method_`` entry other than
-        ``'predict_proba'`` or ``'predict'`` is encountered
+        ``'predict_proba'``, ``'decision_function'``, or ``'predict'`` is encountered
     """
     assert isinstance(estimator, StackingClassifier)
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
@@ -204,6 +207,18 @@ def _collect_meta_features_classifier(
 
             per_estimator_preds.append(meta)
 
+        elif method == "decision_function":
+            from ..calibration.decision_function import emit_decision_function
+
+            decision = emit_decision_function(
+                g, sts, est, X, tensor_dtype_to_np_dtype(itype), f"{est_name}_decision"
+            )
+            if binary:
+                decision = g.op.Reshape(
+                    decision, np.array([-1, 1], dtype=np.int64), name=f"{est_name}_reshape"
+                )
+            per_estimator_preds.append(decision)
+
         elif method == "predict":
             # Use the label / scalar prediction output from the converter.
             n_outputs = get_n_expected_outputs(est)
@@ -233,7 +248,8 @@ def _collect_meta_features_classifier(
         else:
             raise NotImplementedError(
                 f"stack_method {method!r} for estimator {type(est).__name__!r} is not "
-                "supported. Supported methods are: 'predict_proba' and 'predict'."
+                "supported. Supported methods are: 'predict_proba', 'decision_function', "
+                "and 'predict'."
             )
 
     if len(per_estimator_preds) == 1:

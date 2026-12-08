@@ -13,7 +13,16 @@ _LEAF = -1  # sklearn's TREE_LEAF constant
 _NODE_MODE_LEQ = np.uint8(0)
 
 
-def _extract_tree_attributes(tree, n_classes: int, is_classifier: bool):
+def _tree_thresholds(tree, dtype):
+    """Preserves sklearn's float32 split boundaries when rounding thresholds."""
+    thresholds = tree.threshold.astype(dtype)
+    if np.dtype(dtype) == np.dtype(np.float32):
+        rounded_up = thresholds.astype(np.float64) > tree.threshold
+        thresholds[rounded_up] = np.nextafter(thresholds[rounded_up], np.float32(-np.inf))
+    return thresholds
+
+
+def _extract_tree_attributes(tree, n_classes: int, is_classifier: bool, allow_multioutput=False):
     """
     Extracts the attributes needed by the legacy ONNX ``TreeEnsembleClassifier``
     / ``TreeEnsembleRegressor`` operators (``ai.onnx.ml`` opset <= 4).
@@ -28,11 +37,12 @@ def _extract_tree_attributes(tree, n_classes: int, is_classifier: bool):
         Multi-output trees would require multiple TreeEnsemble nodes.
     """
     assert (
-        tree.n_outputs == 1
+        tree.n_outputs == 1 or allow_multioutput
     ), f"Only single-output decision trees are supported, got n_outputs={tree.n_outputs}."
     n_nodes = tree.node_count
     feature = tree.feature
-    threshold = tree.threshold.astype(np.float32)
+    threshold = _tree_thresholds(tree, np.float32)
+    missing_go_to_left = getattr(tree, "missing_go_to_left", np.zeros(n_nodes, dtype=np.uint8))
     children_left = tree.children_left
     children_right = tree.children_right
     value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
@@ -56,7 +66,7 @@ def _extract_tree_attributes(tree, n_classes: int, is_classifier: bool):
         nodes_nodeids.append(node_id)
         nodes_treeids.append(0)
         nodes_hitrates.append(1.0)
-        nodes_missing_value_tracks_true.append(0)
+        nodes_missing_value_tracks_true.append(int(missing_go_to_left[node_id]))
 
         left = children_left[node_id]
         right = children_right[node_id]
@@ -127,7 +137,9 @@ def _extract_tree_attributes(tree, n_classes: int, is_classifier: bool):
     )
 
 
-def _extract_tree_attributes_v5(tree, n_classes: int, is_classifier: bool, itype: int):
+def _extract_tree_attributes_v5(
+    tree, n_classes: int, is_classifier: bool, itype: int, allow_multioutput=False
+):
     """
     Extracts the attributes needed by the unified ``TreeEnsemble`` operator
     introduced in ``ai.onnx.ml`` opset 5.
@@ -150,16 +162,17 @@ def _extract_tree_attributes_v5(tree, n_classes: int, is_classifier: bool, itype
         Only single-output trees are supported (``tree.n_outputs == 1``).
     """
     assert (
-        tree.n_outputs == 1
+        tree.n_outputs == 1 or allow_multioutput
     ), f"Only single-output decision trees are supported, got n_outputs={tree.n_outputs}."
 
     dtype = tensor_dtype_to_np_dtype(itype)
     children_left = tree.children_left
     children_right = tree.children_right
     feature = tree.feature
-    threshold = tree.threshold.astype(dtype)
+    threshold = _tree_thresholds(tree, dtype)
     value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
     n_nodes = tree.node_count
+    missing_go_to_left = getattr(tree, "missing_go_to_left", np.zeros(n_nodes, dtype=np.uint8))
 
     # Partition nodes into internal (has children) vs leaf (no children).
     internal_nodes: List[int] = []
@@ -191,6 +204,7 @@ def _extract_tree_attributes_v5(tree, n_classes: int, is_classifier: bool, itype
     nodes_trueleafs_: List[int] = []
     nodes_falsenodeids_: List[int] = []
     nodes_falseleafs_: List[int] = []
+    nodes_missing_value_tracks_true_: List[int] = []
 
     for tree_idx in range(n_trees):
         node_offset = tree_idx * n_internal
@@ -209,6 +223,7 @@ def _extract_tree_attributes_v5(tree, n_classes: int, is_classifier: bool, itype
             nodes_trueleafs_.append(1)
             nodes_falsenodeids_.append(leaf_offset)
             nodes_falseleafs_.append(1)
+            nodes_missing_value_tracks_true_.append(0)
         else:
             for nid in internal_nodes:
                 left = int(children_left[nid])
@@ -217,6 +232,7 @@ def _extract_tree_attributes_v5(tree, n_classes: int, is_classifier: bool, itype
                 nodes_featureids_.append(int(feature[nid]))
                 nodes_splits_.append(float(threshold[nid]))
                 nodes_modes_.append(int(_NODE_MODE_LEQ))
+                nodes_missing_value_tracks_true_.append(int(missing_go_to_left[nid]))
 
                 # True branch → left child (sklearn: feature <= threshold)
                 left_is_leaf = children_left[left] == _LEAF
@@ -296,6 +312,7 @@ def _extract_tree_attributes_v5(tree, n_classes: int, is_classifier: bool, itype
         nodes_trueleafs=nodes_trueleafs_,
         nodes_falsenodeids=nodes_falsenodeids_,
         nodes_falseleafs=nodes_falseleafs_,
+        nodes_missing_value_tracks_true=nodes_missing_value_tracks_true_,
         leaf_targetids=leaf_targetids_,
         leaf_weights=leaf_weights_tensor,
     )
@@ -338,7 +355,7 @@ def _build_path_map(tree) -> Dict[int, str]:
 
 
 def _make_leaf_id_node(g: GraphBuilderExtendedProtocol, tree, X: str, name: str) -> str:
-    """Emit a tree ensemble node that outputs the leaf node id for each sample.
+    """Emits a tree ensemble node that outputs the leaf node id for each sample.
 
     Chooses between ``TreeEnsemble`` (``ai.onnx.ml`` opset >= 5) and the
     legacy ``TreeEnsembleRegressor`` (opset <= 4) based on the graph's
@@ -352,10 +369,15 @@ def _make_leaf_id_node(g: GraphBuilderExtendedProtocol, tree, X: str, name: str)
     """
     ml_opset = g.get_opset("ai.onnx.ml")
     itype = g.get_type(X)
+    if itype != onnx.TensorProto.FLOAT:
+        X = g.op.Cast(X, to=onnx.TensorProto.FLOAT, name=f"{name}_cast_input")
+        itype = onnx.TensorProto.FLOAT
 
     if ml_opset >= 5:
         # Build v5 attributes and override leaf_weights with leaf node IDs.
-        attrs = _extract_tree_attributes_v5(tree, n_classes=1, is_classifier=False, itype=itype)
+        attrs = _extract_tree_attributes_v5(
+            tree, n_classes=1, is_classifier=False, itype=itype, allow_multioutput=True
+        )
         dtype = tensor_dtype_to_np_dtype(itype)
         leaf_nodes = [nid for nid in range(tree.node_count) if tree.children_left[nid] == _LEAF]
         # Any valid fitted tree has at least one leaf, so leaf_nodes is always non-empty.
@@ -373,7 +395,9 @@ def _make_leaf_id_node(g: GraphBuilderExtendedProtocol, tree, X: str, name: str)
         )
 
     # Legacy path: TreeEnsembleRegressor (ai.onnx.ml opset <= 4).
-    attrs = _extract_tree_attributes(tree, n_classes=1, is_classifier=False)
+    attrs = _extract_tree_attributes(
+        tree, n_classes=1, is_classifier=False, allow_multioutput=True
+    )
     attrs["target_weights"] = [float(nid) for nid in attrs["target_nodeids"]]
     return g.make_node(
         "TreeEnsembleRegressor",
@@ -385,6 +409,71 @@ def _make_leaf_id_node(g: GraphBuilderExtendedProtocol, tree, X: str, name: str)
         post_transform="NONE",
         **attrs,  # type: ignore
     )
+
+
+def _emit_multioutput_classifier(
+    g: GraphBuilderExtendedProtocol,
+    outputs: List[str],
+    trees: list,
+    classes: list,
+    X: str,
+    name: str,
+) -> Tuple[str, ...]:
+    """Emits labels and padded per-target probabilities for multi-output trees."""
+    itype = g.get_type(X)
+    if itype not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
+        X = g.op.Cast(X, to=onnx.TensorProto.FLOAT, name=f"{name}_cast_input")
+        itype = onnx.TensorProto.FLOAT
+    dtype = tensor_dtype_to_np_dtype(itype)
+    n_classes = [len(c) for c in classes]
+    max_classes = max(n_classes)
+    total = None
+    for i, tree in enumerate(trees):
+        leaf = _make_leaf_id_node(g, tree, X, f"{name}_tree{i}")
+        leaf = g.op.Cast(leaf, to=onnx.TensorProto.INT64, name=f"{name}_leaf{i}")
+        leaf = g.op.Reshape(leaf, np.array([-1], dtype=np.int64), name=f"{name}_flat{i}")
+        values = np.asarray(tree.value, dtype=np.float64)
+        sums = values.sum(axis=2, keepdims=True)
+        probabilities = np.divide(values, sums, out=np.zeros_like(values), where=sums != 0)
+        if probabilities.shape[2] < max_classes:
+            probabilities = np.pad(
+                probabilities, ((0, 0), (0, 0), (0, max_classes - probabilities.shape[2]))
+            )
+        probabilities = (probabilities / len(trees)).astype(dtype)
+        tree_probs = g.op.Gather(probabilities, leaf, axis=0, name=f"{name}_probs{i}")
+        total = (
+            tree_probs if total is None else g.op.Add(total, tree_probs, name=f"{name}_sum{i}")
+        )
+
+    labels = []
+    for i, class_values in enumerate(classes):
+        scores = g.op.Gather(
+            total, np.array([i], dtype=np.int64), axis=1, name=f"{name}_target{i}"
+        )
+        indices = g.op.ArgMax(scores, axis=2, keepdims=0, name=f"{name}_argmax{i}")
+        if np.issubdtype(class_values.dtype, np.integer) or class_values.dtype == np.bool_:
+            label = g.op.Gather(
+                class_values.astype(np.int64), indices, axis=0, name=f"{name}_label{i}"
+            )
+        elif np.issubdtype(class_values.dtype, np.floating):
+            label = g.op.Gather(
+                class_values.astype(np.float64), indices, axis=0, name=f"{name}_label{i}"
+            )
+        else:
+            label = g.make_node(
+                "LabelEncoder",
+                [indices],
+                domain="ai.onnx.ml",
+                name=f"{name}_label{i}",
+                keys_int64s=list(range(len(class_values))),
+                values_strings=class_values.astype(str).tolist(),
+                default_string="",
+            )
+        labels.append(label)
+    g.op.Concat(*labels, axis=1, name=f"{name}_labels", outputs=outputs[:1])
+    if len(outputs) > 1:
+        g.op.Transpose(total, perm=[1, 0, 2], name=f"{name}_probabilities", outputs=outputs[1:2])
+    return tuple(outputs[:2])
 
 
 def _emit_decision_path_for_tree(
@@ -492,6 +581,16 @@ def sklearn_decision_tree_classifier(
     tree = estimator.tree_
     itype = g.get_type(X)
     dtype = tensor_dtype_to_np_dtype(itype)
+
+    if estimator.n_outputs_ > 1:
+        _emit_multioutput_classifier(g, outputs, [tree], classes, X, name)
+        extra_idx = 2
+        if g.convert_options.has("decision_path", estimator, name):
+            _emit_decision_path_for_tree(g, tree, X, outputs[extra_idx], f"{name}_dp")
+            extra_idx += 1
+        if g.convert_options.has("decision_leaf", estimator, name):
+            _emit_decision_leaf_for_tree(g, tree, X, outputs[extra_idx], f"{name}_dl")
+        return outputs[0] if len(outputs) == 1 else tuple(outputs)
 
     if ml_opset >= 5:
         return _sklearn_decision_tree_classifier_v5(

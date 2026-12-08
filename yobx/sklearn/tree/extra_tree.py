@@ -10,6 +10,7 @@ from .decision_tree import (
     _sklearn_decision_tree_classifier_v5,
     _emit_decision_path_for_tree,
     _emit_decision_leaf_for_tree,
+    _emit_multioutput_classifier,
 )
 
 
@@ -53,6 +54,16 @@ def sklearn_extra_tree_classifier(
     tree = estimator.tree_
     itype = g.get_type(X)
     dtype = tensor_dtype_to_np_dtype(itype)
+
+    if estimator.n_outputs_ > 1:
+        _emit_multioutput_classifier(g, outputs, [tree], classes, X, name)
+        extra_idx = 2
+        if g.convert_options.has("decision_path", estimator, name):
+            _emit_decision_path_for_tree(g, tree, X, outputs[extra_idx], f"{name}_dp")
+            extra_idx += 1
+        if g.convert_options.has("decision_leaf", estimator, name):
+            _emit_decision_leaf_for_tree(g, tree, X, outputs[extra_idx], f"{name}_dl")
+        return outputs[0] if len(outputs) == 1 else tuple(outputs)
 
     if ml_opset >= 5:
         return _sklearn_decision_tree_classifier_v5(

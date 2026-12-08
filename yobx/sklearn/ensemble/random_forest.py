@@ -16,6 +16,8 @@ from ..tree.decision_tree import (
     _NODE_MODE_LEQ,
     _emit_decision_path_for_tree,
     _emit_decision_leaf_for_tree,
+    _emit_multioutput_classifier,
+    _tree_thresholds,
 )
 
 
@@ -58,7 +60,7 @@ def _extract_forest_attributes_legacy(
         tree = base_estimator.tree_
         n_nodes = tree.node_count
         feature = tree.feature
-        threshold = tree.threshold.astype(np.float32)
+        threshold = _tree_thresholds(tree, np.float32)
         children_left = tree.children_left
         children_right = tree.children_right
         value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
@@ -212,7 +214,7 @@ def _extract_forest_attributes_v5(
         children_left = tree.children_left
         children_right = tree.children_right
         feature = tree.feature
-        threshold = tree.threshold.astype(dtype)
+        threshold = _tree_thresholds(tree, dtype)
         value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
         n_nodes = tree.node_count
 
@@ -400,6 +402,21 @@ def _emit_decision_leaf_for_estimators(
     return output_name
 
 
+def _emit_multioutput_forest(g, outputs, estimator, X, name):
+    """Emits multi-output predictions and requested forest traversal outputs."""
+    estimators = estimator.estimators_
+    _emit_multioutput_classifier(
+        g, outputs, [est.tree_ for est in estimators], estimator.classes_, X, name
+    )
+    extra_idx = 2
+    if g.convert_options.has("decision_path", estimator, name):
+        _emit_decision_path_for_estimators(g, estimators, X, outputs[extra_idx], f"{name}_dp")
+        extra_idx += 1
+    if g.convert_options.has("decision_leaf", estimator, name):
+        _emit_decision_leaf_for_estimators(g, estimators, X, outputs[extra_idx], f"{name}_dl")
+    return outputs[0] if len(outputs) == 1 else tuple(outputs)
+
+
 @register_sklearn_converter((RandomForestClassifier,))
 def sklearn_random_forest_classifier(
     g: GraphBuilderExtendedProtocol,
@@ -438,6 +455,9 @@ def sklearn_random_forest_classifier(
     n_classes = len(classes)
     n_estimators = estimator.n_estimators
     estimators = estimator.estimators_
+
+    if estimator.n_outputs_ > 1:
+        return _emit_multioutput_forest(g, outputs, estimator, X, name)
 
     if ml_opset >= 5:
         return _sklearn_random_forest_classifier_v5(
@@ -723,6 +743,9 @@ def sklearn_extra_trees_classifier(
     n_classes = len(classes)
     n_estimators = estimator.n_estimators
     estimators = estimator.estimators_
+
+    if estimator.n_outputs_ > 1:
+        return _emit_multioutput_forest(g, outputs, estimator, X, name)
 
     if ml_opset >= 5:
         return _sklearn_random_forest_classifier_v5(

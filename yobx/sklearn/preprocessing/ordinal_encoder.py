@@ -32,8 +32,8 @@ def sklearn_ordinal_encoder(
     category shares the same ordinal.  Unknown categories and missing
     (``NaN``) inputs are handled via ``Where`` overrides.
 
-    The conversion for a single feature *i* with categories
-    ``[c_0, c_1, …, c_{K-1}]`` is:
+    Numeric double categories use a per-row binary search. Other numeric
+    inputs use an element-wise comparison against the category vector:
 
     .. code-block:: text
 
@@ -138,8 +138,10 @@ def sklearn_ordinal_encoder(
         if handle_unknown == "use_encoded_value":
             ordinal = g.op.Where(any_match_bool, ordinal, unk_val, name=f"{name}_unk{i}")
 
-        # Overrides NaN inputs with encoded_missing_value (float inputs only).
-        if col_i is not None:
+        # A NaN category is missing only when it was observed during fitting.
+        # Otherwise sklearn treats it as an unknown category.
+        has_missing_category = np.issubdtype(cats.dtype, np.number) and np.isnan(cats).any()
+        if col_i is not None and has_missing_category:
             is_nan = g.op.IsNaN(col_i, name=f"{name}_isnan{i}")
             ordinal = g.op.Where(is_nan, nan_val, ordinal, name=f"{name}_nan{i}")
 
@@ -166,16 +168,60 @@ def _numeric_feature_code(
         telling whether the value is a known category, and column *i*
     """
     col_i = g.op.Gather(X, np.array([i], dtype=np.int64), axis=1, name=f"{name}_col{i}")
+    if dtype == np.float64:
+        keys = cats.astype(dtype)
+        keys = keys[~np.isnan(keys)]
+        return (*_double_feature_code(g, col_i, i, keys, name), col_i)
     # Unknown values (including NaN) produce an all-False row.
     cats_row = cats.astype(dtype).reshape(1, -1)
     eq = g.op.Equal(col_i, cats_row, name=f"{name}_eq{i}")
     eq_int = g.op.Cast(eq, to=onnx.TensorProto.INT64, name=f"{name}_cast_int{i}")
     ordinal_i64 = g.op.ArgMax(eq_int, axis=1, keepdims=1, name=f"{name}_argmax{i}")
-    any_match_i64 = g.op.ReduceMax(
+    any_match_i64 = g.op.ReduceMaxAnyOpset(
         eq_int, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_any{i}"
     )
     any_match_bool = g.op.Cast(any_match_i64, to=onnx.TensorProto.BOOL, name=f"{name}_match{i}")
     return ordinal_i64, any_match_bool, col_i
+
+
+def _double_feature_code(
+    g: GraphBuilderExtendedProtocol, col: str, i: int, keys: np.ndarray, name: str
+) -> Tuple[str, str]:
+    """Finds sorted double categories without allocating a row-by-category matrix."""
+    false = g.op.Less(col, col, name=f"{name}_false{i}")
+    zero = g.op.Cast(false, to=onnx.TensorProto.INT64, name=f"{name}_zero{i}")
+    if len(keys) == 0:
+        return zero, false
+
+    low = zero
+    high = g.op.Add(zero, np.array(len(keys), dtype=np.int64), name=f"{name}_high{i}")
+    limit = np.array(len(keys), dtype=np.int64)
+    last = np.array(len(keys) - 1, dtype=np.int64)
+    one = np.array(1, dtype=np.int64)
+    for step in range(len(keys).bit_length()):
+        mid = g.op.Div(
+            g.op.Add(low, high, name=f"{name}_sum{i}_{step}"),
+            np.array(2, dtype=np.int64),
+            name=f"{name}_mid{i}_{step}",
+        )
+        valid = g.op.Less(mid, limit, name=f"{name}_mid_valid{i}_{step}")
+        safe_mid = g.op.Where(valid, mid, last, name=f"{name}_safe_mid{i}_{step}")
+        candidate = g.op.Gather(keys, safe_mid, axis=0, name=f"{name}_key{i}_{step}")
+        below = g.op.Less(candidate, col, name=f"{name}_below{i}_{step}")
+        low = g.op.Where(
+            below,
+            g.op.Add(mid, one, name=f"{name}_next{i}_{step}"),
+            low,
+            name=f"{name}_lo{i}_{step}",
+        )
+        high = g.op.Where(below, high, mid, name=f"{name}_hi{i}_{step}")
+
+    valid = g.op.Less(low, limit, name=f"{name}_valid{i}")
+    safe_low = g.op.Where(valid, low, last, name=f"{name}_safe_lo{i}")
+    candidate = g.op.Gather(keys, safe_low, axis=0, name=f"{name}_candidate{i}")
+    equal = g.op.Equal(candidate, col, name=f"{name}_equal{i}")
+    matched = g.op.And(valid, equal, name=f"{name}_match{i}")
+    return g.op.Where(matched, low, zero, name=f"{name}_ordinal{i}"), matched
 
 
 def _string_feature_code(

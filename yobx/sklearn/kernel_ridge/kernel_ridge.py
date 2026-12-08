@@ -68,7 +68,7 @@ def _emit_kernel_ridge_matrix(
             # expand-trick:  ||x-y||^2 = ||x||^2 + ||y||^2 - 2*x·y^T
             c_sq = np.sum(X_fit**2, axis=1)[np.newaxis, :].astype(dtype)  # (1, M)
             x_sq = g.op.Mul(X, X, name=f"{name}_xsq")
-            x_sq_sum = g.op.ReduceSum(
+            x_sq_sum = g.op.ReduceSumAnyOpset(
                 x_sq, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_xsqsum"
             )  # (N, 1)
             cross = g.op.MatMul(X, X_fit.T.astype(dtype), name=f"{name}_cross")
@@ -98,7 +98,7 @@ def _emit_kernel_ridge_matrix(
         cross = g.op.MatMul(X, X_fit.T.astype(dtype), name=f"{name}_cross")
         # row norms of X at runtime: (N, 1)
         x_sq = g.op.Mul(X, X, name=f"{name}_xsq")
-        x_sq_sum = g.op.ReduceSum(
+        x_sq_sum = g.op.ReduceSumAnyOpset(
             x_sq, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_xsqsum"
         )
         x_norm = g.op.Sqrt(
@@ -115,11 +115,13 @@ def _emit_kernel_ridge_matrix(
     elif kernel == "laplacian":
         # K(X, Y) = exp(-gamma * ||X-Y||_1)
         # Broadcast: (N, 1, F) - (1, M, F) → (N, M, F), then ReduceSum abs over F
-        X_exp = g.op.Unsqueeze(X, np.array([1], dtype=np.int64), name=f"{name}_Xexp")  # (N,1,F)
+        X_exp = g.op.UnsqueezeAnyOpset(
+            X, np.array([1], dtype=np.int64), name=f"{name}_Xexp"
+        )  # (N,1,F)
         X_fit_3d = X_fit.astype(dtype)[np.newaxis, :, :]  # (1, M, F)
         diff = g.op.Sub(X_exp, X_fit_3d, name=f"{name}_diff")  # (N, M, F)
         abs_diff = g.op.Abs(diff, name=f"{name}_absdiff")  # (N, M, F)
-        l1_dist = g.op.ReduceSum(
+        l1_dist = g.op.ReduceSumAnyOpset(
             abs_diff, np.array([2], dtype=np.int64), keepdims=0, name=f"{name}_l1dist"
         )  # (N, M)
         neg_gamma_D = g.op.Mul(np.array(-gamma, dtype=dtype), l1_dist, name=f"{name}_ngD")
@@ -127,14 +129,16 @@ def _emit_kernel_ridge_matrix(
 
     elif kernel == "chi2":
         # K(x, y) = exp(-gamma * sum_i (x_i - y_i)^2 / (x_i + y_i))
-        X_exp = g.op.Unsqueeze(X, np.array([1], dtype=np.int64), name=f"{name}_Xexp")  # (N,1,F)
+        X_exp = g.op.UnsqueezeAnyOpset(
+            X, np.array([1], dtype=np.int64), name=f"{name}_Xexp"
+        )  # (N,1,F)
         X_fit_3d = X_fit.astype(dtype)[np.newaxis, :, :]  # (1, M, F)
         diff = g.op.Sub(X_exp, X_fit_3d, name=f"{name}_diff")  # (N, M, F)
         diff_sq = g.op.Mul(diff, diff, name=f"{name}_diffsq")  # (N, M, F)
         denom = g.op.Add(X_exp, X_fit_3d, name=f"{name}_denom")  # (N, M, F)
         denom_safe = g.op.Max(denom, np.array(1e-30, dtype=dtype), name=f"{name}_denom_safe")
         ratio = g.op.Div(diff_sq, denom_safe, name=f"{name}_ratio")  # (N, M, F)
-        chi2_sum = g.op.ReduceSum(
+        chi2_sum = g.op.ReduceSumAnyOpset(
             ratio, np.array([2], dtype=np.int64), keepdims=0, name=f"{name}_chi2sum"
         )  # (N, M)
         neg_gamma_D = g.op.Mul(np.array(-gamma, dtype=dtype), chi2_sum, name=f"{name}_ngD")

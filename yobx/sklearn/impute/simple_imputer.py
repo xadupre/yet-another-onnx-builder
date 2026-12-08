@@ -2,6 +2,7 @@ import numpy as np
 from typing import Dict, List
 
 from sklearn.impute import SimpleImputer
+from yobx._onnx_shim import onnx
 
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
@@ -114,7 +115,10 @@ def sklearn_simple_imputer(
     if drop_columns:
         # scikit-learn drops the features without any observed value
         indices = np.flatnonzero(valid_mask).astype(np.int64)
-        X = _select_columns(g, X, indices, name)
+        if itype == onnx.TensorProto.STRING:
+            X = g.op.Compress(X, valid_mask, axis=1, name=f"{name}_drop_empty")
+        else:
+            X = _select_columns(g, X, indices, name)
         statistics = statistics[valid_mask]
 
     # statistics_ has shape (n_features,); reshape to (1, n_features) for

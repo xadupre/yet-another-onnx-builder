@@ -6,7 +6,7 @@ from sklearn.preprocessing import KBinsDiscretizer
 
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
-from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ...helpers.onnx_helper import np_dtype_to_tensor_dtype
 
 
 @register_sklearn_converter(KBinsDiscretizer)
@@ -24,7 +24,7 @@ def sklearn_kbins_discretizer(
     Supported values of the *encode* hyperparameter:
 
     * ``'ordinal'`` — each feature is replaced by its 0-based integer bin
-      index, cast to the input floating-point dtype.  Output shape: ``(N, F)``.
+      index, cast to the estimator's output dtype.  Output shape: ``(N, F)``.
     * ``'onehot-dense'`` and ``'onehot'`` — each feature is one-hot encoded
       into ``n_bins_[j]`` columns.  The one-hot blocks are concatenated along
       axis 1.  Output shape: ``(N, sum(n_bins_))``.
@@ -69,8 +69,23 @@ def sklearn_kbins_discretizer(
     ), f"Unexpected type {type(estimator)} for estimator."
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
 
+    X_input = X
     itype = g.get_type(X)
-    dtype = tensor_dtype_to_np_dtype(itype)
+    if estimator.dtype is None:
+        out_type = (
+            itype
+            if itype in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE)
+            else onnx.TensorProto.DOUBLE
+        )
+    else:
+        out_type = np_dtype_to_tensor_dtype(np.dtype(estimator.dtype))
+    if itype != out_type:
+        X = g.op.Cast(X, to=out_type, name=f"{name}_input_cast")
+    X_compare = (
+        X
+        if out_type == onnx.TensorProto.DOUBLE
+        else g.op.Cast(X, to=onnx.TensorProto.DOUBLE, name=f"{name}_compare_cast")
+    )
 
     encode = estimator.encode
     n_bins = (
@@ -83,23 +98,26 @@ def sklearn_kbins_discretizer(
     # Build padded thresholds matrix (F, T) where T = max(n_bins - 1).
     # Features with fewer bins are padded with +inf so comparisons contribute 0.
     max_thresholds = int((n_bins - 1).max())
-    thresholds = np.full((n_features, max_thresholds), np.inf, dtype=dtype)
+    thresholds = np.full((n_features, max_thresholds), np.inf, dtype=np.float64)
     for j, edges in enumerate(estimator.bin_edges_):
-        inner = edges[1:-1].astype(dtype)
+        inner = edges[1:-1].astype(np.float64)
         thresholds[j, : len(inner)] = inner
 
     # X_exp: (N, F, 1) — needed for broadcasting against thresholds (1, F, T).
-    X_exp = g.op.Unsqueeze(
-        X, np.array([2], dtype=np.int64), name=f"{name}_unsqueeze"
+    X_exp = g.op.UnsqueezeAnyOpset(
+        X_compare, np.array([2], dtype=np.int64), name=f"{name}_unsqueeze"
     )  # (N, F, 1)
 
     # Broadcast comparison: (N, F, T)
     thresholds_3d = thresholds[np.newaxis]  # (1, F, T)
-    cmp = g.op.GreaterOrEqual(X_exp, thresholds_3d, name=f"{name}_cmp")
+    if g.get_opset("") >= 12:
+        cmp = g.op.GreaterOrEqual(X_exp, thresholds_3d, name=f"{name}_cmp")
+    else:
+        cmp = g.op.Not(g.op.Less(X_exp, thresholds_3d), name=f"{name}_cmp")
 
     # Sum True values along the threshold axis → bin_indices (N, F) int64
     cmp_int = g.op.Cast(cmp, to=onnx.TensorProto.INT64, name=f"{name}_cast_cmp")
-    bin_indices = g.op.ReduceSum(
+    bin_indices = g.op.ReduceSumAnyOpset(
         cmp_int, np.array([2], dtype=np.int64), keepdims=0, name=f"{name}_sum"
     )  # (N, F)
 
@@ -110,8 +128,8 @@ def sklearn_kbins_discretizer(
     bin_indices = g.op.Min(bin_indices, max_idx, name=f"{name}_clip_hi")
 
     if encode == "ordinal":
-        res = g.op.Cast(bin_indices, to=itype, name=f"{name}_cast_out", outputs=outputs)
-        g.set_type_shape_unary_op(res, X)
+        res = g.op.Cast(bin_indices, to=out_type, name=f"{name}_cast_out", outputs=outputs)
+        g.set_type_shape_unary_op(res, X_input, itype=out_type)
         return res
 
     # onehot / onehot-dense — one-hot encode each feature then concatenate.
@@ -120,7 +138,7 @@ def sklearn_kbins_discretizer(
     #   indices : shape (N,)  or any shape
     #   depth   : scalar int64
     #   values  : [off_value, on_value]
-    one_hot_values = np.array([0.0, 1.0], dtype=dtype)
+    one_hot_values = np.array([0.0, 1.0], dtype=np.float32)
 
     one_hot_cols: List[str] = []
     for j in range(n_features):
@@ -135,14 +153,15 @@ def sklearn_kbins_discretizer(
         one_hot_cols.append(oh_j)
 
     if len(one_hot_cols) == 1:
-        res = g.op.Identity(one_hot_cols[0], name=f"{name}_identity", outputs=outputs)
+        encoded = one_hot_cols[0]
     else:
-        res = g.op.Concat(*one_hot_cols, axis=1, name=f"{name}_concat", outputs=outputs)
-    g.set_type(res, itype)
+        encoded = g.op.Concat(*one_hot_cols, axis=1, name=f"{name}_concat")
+    res = g.op.Cast(encoded, to=out_type, name=f"{name}_cast_out", outputs=outputs)
+    g.set_type(res, out_type)
     total_bins = int(n_bins.sum())
-    if g.has_shape(X):
-        shape = g.get_shape(X)
+    if g.has_shape(X_input):
+        shape = g.get_shape(X_input)
         g.set_shape(res, (shape[0], total_bins))
-    elif g.has_rank(X):
+    elif g.has_rank(X_input):
         g.set_rank(res, 2)
     return res

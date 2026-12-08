@@ -153,10 +153,9 @@ def sklearn_mlp_regressor(
     """
     Converts a :class:`sklearn.neural_network.MLPRegressor` into ONNX.
 
-    All hidden layers use the activation stored in ``estimator.activation``
-    (``'identity'``, ``'logistic'``, ``'tanh'``, or ``'relu'``); the output
-    layer always uses the ``'identity'`` activation (i.e., the linear output
-    is returned as-is).
+    All hidden layers use the activation stored in ``estimator.activation``.
+    The output activation is identity for squared error and exponential for
+    Poisson loss.
 
     .. code-block:: text
 
@@ -191,9 +190,14 @@ def sklearn_mlp_regressor(
         z = g.op.Add(z, bias, name=f"{name}_add{i}")
         h = _apply_activation(g, z, hidden_activation, name=f"{name}_act{i}")
 
-    # Output layer: linear (identity activation).
     coef_out = coefs[-1].astype(dtype)
     bias_out = intercepts[-1].astype(dtype)
     z_out = g.op.MatMul(h, coef_out, name=f"{name}_mm_out")
-    result = g.op.Add(z_out, bias_out, name=f"{name}_add_out", outputs=outputs)
-    return result
+    if estimator.out_activation_ == "identity":
+        return g.op.Add(z_out, bias_out, name=f"{name}_add_out", outputs=outputs)
+    if estimator.out_activation_ == "exp":
+        linear = g.op.Add(z_out, bias_out, name=f"{name}_add_out")
+        return g.op.Exp(linear, name=f"{name}_exp", outputs=outputs)
+    raise NotImplementedError(
+        f"Output activation {estimator.out_activation_!r} is not supported for MLPRegressor."
+    )
