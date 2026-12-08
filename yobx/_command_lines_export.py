@@ -177,7 +177,11 @@ def _cmd_export(argv: List[Any]) -> None:
                 example.close()
                 parser.error("--example must contain a single NumPy array")
             examples.append(example)
-    shapes = options.shape or [tuple(example.shape) for example in examples]
+    if options.shape is not None:
+        shapes = options.shape
+    else:
+        assert examples is not None
+        shapes = [tuple(example.shape) for example in examples]
     count = len(shapes)
     names = options.input_name or (["X"] if count == 1 else [f"X{i}" for i in range(count)])
     if len(names) != count or len(set(names)) != count or not all(names):
