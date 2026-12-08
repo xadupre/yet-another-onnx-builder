@@ -1,6 +1,5 @@
 import unittest
 import numpy as np
-import onnxruntime
 from onnx_light.onnx import TensorProto, helper, shape_inference
 from sklearn.datasets import load_breast_cancer, load_digits, load_iris
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
@@ -27,7 +26,7 @@ from sklearn.preprocessing import (
 )
 from sklearn.svm import LinearSVC, NuSVC, OneClassSVM, SVC
 from sklearn.tree import DecisionTreeClassifier, ExtraTreeClassifier
-from yobx.ext_test_case import ExtTestCase
+from yobx.ext_test_case import ExtTestCase, has_onnxruntime
 from yobx.reference import ExtendedReferenceEvaluator
 from yobx.sklearn import (
     ConvertOptions,
@@ -48,18 +47,31 @@ class TestSklearnDecember2026(ExtTestCase):
         return graph, self._run_graph(graph, feeds)
 
     def _run_graph(self, graph, feeds):
-        session_options = onnxruntime.SessionOptions()
-        session_options.intra_op_num_threads = 1
-        session_options.inter_op_num_threads = 1
-        session = onnxruntime.InferenceSession(
-            graph.SerializeToString(),
-            sess_options=session_options,
-            providers=["CPUExecutionProvider"],
-        )
-        return (
-            ("onnx-light", ExtendedReferenceEvaluator(graph).run(None, feeds)),
-            ("onnxruntime", session.run(None, feeds)),
-        )
+        reference_outputs = ExtendedReferenceEvaluator(graph).run(None, feeds)
+        results = [("onnx-light", reference_outputs)]
+        if has_onnxruntime():
+            import onnxruntime
+
+            session_options = onnxruntime.SessionOptions()
+            session_options.intra_op_num_threads = 1
+            session_options.inter_op_num_threads = 1
+            session = onnxruntime.InferenceSession(
+                graph.SerializeToString(),
+                sess_options=session_options,
+                providers=["CPUExecutionProvider"],
+            )
+            runtime_outputs = session.run(None, feeds)
+            self.assertEqual(len(reference_outputs), len(runtime_outputs))
+            for reference, runtime in zip(reference_outputs, runtime_outputs):
+                self.assertEqual(reference.shape, runtime.shape)
+                if np.issubdtype(reference.dtype, np.number):
+                    np.testing.assert_allclose(
+                        reference, runtime, rtol=1e-5, atol=1e-6, equal_nan=True
+                    )
+                else:
+                    np.testing.assert_array_equal(reference, runtime)
+            results.append(("onnxruntime", runtime_outputs))
+        return results
 
     def _check_transform(self, estimator, example, query, **kwargs):
         graph, results = self._run_model(estimator, example, query, **kwargs)
@@ -352,16 +364,14 @@ class TestSklearnDecember2026(ExtTestCase):
             model.transform(query)
         with self.assertRaises(ValueError):
             ExtendedReferenceEvaluator(graph).run(None, {graph.graph.input[0].name: query})
-        session_options = onnxruntime.SessionOptions()
-        session_options.intra_op_num_threads = 1
-        session_options.inter_op_num_threads = 1
-        session = onnxruntime.InferenceSession(
-            graph.SerializeToString(),
-            sess_options=session_options,
-            providers=["CPUExecutionProvider"],
-        )
-        with self.assertRaises(onnxruntime.capi.onnxruntime_pybind11_state.InvalidArgument):
-            session.run(None, {graph.graph.input[0].name: query})
+        if has_onnxruntime():
+            import onnxruntime
+
+            session = onnxruntime.InferenceSession(
+                graph.SerializeToString(), providers=["CPUExecutionProvider"]
+            )
+            with self.assertRaises(onnxruntime.capi.onnxruntime_pybind11_state.InvalidArgument):
+                session.run(None, {graph.graph.input[0].name: query})
 
     def test_mlp_regressor_poisson(self):
         # onnx/sklearn-onnx#1335
