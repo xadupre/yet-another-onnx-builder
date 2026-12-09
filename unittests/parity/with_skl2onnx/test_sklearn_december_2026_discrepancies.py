@@ -15,9 +15,7 @@ class TestSklearnDecember2026Discrepancies(ExtTestCase):
 
     def _run_model(self, estimator, example, query, target_opset=TARGET_OPSET):
         graph = to_onnx(estimator, (example,), target_opset=target_opset)
-        outputs = ExtendedReferenceEvaluator(graph).run(
-            None, {graph.graph.input[0].name: query}
-        )
+        outputs = ExtendedReferenceEvaluator(graph).run(None, {graph.graph.input[0].name: query})
         return outputs
 
     def test_kbins_values_next_to_double_edge(self):

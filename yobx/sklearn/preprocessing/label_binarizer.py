@@ -63,8 +63,8 @@ def sklearn_label_binarizer(
                 raise NotImplementedError(
                     "LabelBinarizer cannot represent neg_label in the input integer dtype."
                 )
-        # ORT does not support Unique(uint64), and onnx-light cannot cast uint64.
-        if itype == onnx.TensorProto.UINT64:
+        # ORT does not support Unique(uint64), and onnx-light cannot cast uint32/uint64.
+        if itype in (onnx.TensorProto.UINT32, onnx.TensorProto.UINT64):
             values = g.op.Reshape(X, np.array([-1], dtype=np.int64), name=f"{name}_flat")
             first = g.op.Gather(values, np.array(0, dtype=np.int64), name=f"{name}_first")
             different = g.op.Not(g.op.Equal(values, first), name=f"{name}_different")
@@ -91,7 +91,6 @@ def sklearn_label_binarizer(
                 onnx.TensorProto.INT32,
                 onnx.TensorProto.UINT8,
                 onnx.TensorProto.UINT16,
-                onnx.TensorProto.UINT32,
             }:
                 unique_input = g.op.Cast(X, to=onnx.TensorProto.INT64, name=f"{name}_unique_cast")
             unique, _, _, _ = g.op.Unique(
