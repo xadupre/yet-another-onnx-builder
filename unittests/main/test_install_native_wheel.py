@@ -6,7 +6,6 @@ import runpy
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
 from pip._vendor.packaging.requirements import Requirement
 from pip._vendor.packaging.tags import Tag
@@ -28,9 +27,10 @@ class TestNativeWheelSelection(unittest.TestCase):
         return {"name": filename, "browser_download_url": f"https://example.com/{filename}"}
 
     def test_default_version(self):
-        """Keeps the wheel installer aligned with the minimum release."""
+        """Keeps the wheel installer aligned with the pinned release."""
         requirement = self.read_requirement()
-        self.assertIn(self.release_version(requirement), requirement.specifier)
+        self.assertEqual(str(requirement), "onnx-light==0.2.13")
+        self.assertEqual(self.release_version(requirement), "0.2.13")
         with tempfile.TemporaryDirectory() as directory:
             project_path = pathlib.Path(directory) / "pyproject.toml"
             for constraint in (">=1.2.3", "==2.3.4", ">=3.4.5,<4"):
@@ -73,12 +73,7 @@ class TestNativeWheelSelection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             metadata = pathlib.Path(directory) / "onnx_light-1.0.dist-info"
             metadata.mkdir()
-            for version, succeeds in (
-                ("999.0", True),
-                ("0.2.7", True),
-                ("0.2.6", False),
-                ("0.0.1", False),
-            ):
+            for version, succeeds in (("0.2.13", True), ("0.2.12", False), ("0.2.14", False)):
                 with self.subTest(version=version):
                     (metadata / "METADATA").write_text(
                         f"Metadata-Version: 2.1\nName: onnx-light\nVersion: {version}\n",
@@ -94,35 +89,6 @@ class TestNativeWheelSelection(unittest.TestCase):
                     self.assertEqual(result.returncode == 0, succeeds, result.stderr)
                     if not succeeds:
                         self.assertIn("does not satisfy", result.stderr)
-
-    def test_supported_versions(self):
-        """Accepts the minimum release and newer versions."""
-        root = pathlib.Path(__file__).resolve().parents[2]
-        project = tomllib.loads((root / "pyproject.toml").read_text())
-        requirements = [
-            Requirement(dependency)
-            for dependency in project["project"]["dependencies"]
-            if Requirement(dependency).name == "onnx-light"
-        ]
-        self.assertEqual(len(requirements), 1)
-        for version in ("0.2.7", "0.2.7.1", "0.2.8", "0.3.0"):
-            with self.subTest(version=version):
-                self.assertIn(version, requirements[0].specifier)
-        for version in (
-            "0.1.34",
-            "0.2.0",
-            "0.2.1",
-            "0.2.2",
-            "0.2.3",
-            "0.2.4",
-            "0.2.4.1",
-            "0.2.4.2",
-            "0.2.5",
-            "0.2.5.1",
-            "0.2.6",
-        ):
-            with self.subTest(version=version):
-                self.assertNotIn(version, requirements[0].specifier)
 
     def test_full_wheel_only(self):
         """Excludes reduced builds and source archives."""

@@ -10,7 +10,7 @@ Requirements
 following core dependencies (installed automatically):
 
 * `numpy <https://numpy.org/>`_ ≥ 2.5.4
-* `onnx-light <https://github.com/xadupre/onnx-light>`_ ≥ 0.2.7
+* `onnx-light <https://github.com/xadupre/onnx-light>`_ == 0.2.13
 * `onnxruntime <https://onnxruntime.ai/>`_ ≥ 1.31.1 (use 1.32 or later for the default opset 28)
 * `ml_dtypes <https://github.com/jax-ml/ml_dtypes>`_
 * `scipy <https://scipy.org/>`_
@@ -37,7 +37,7 @@ from the repository root on Linux x86-64 with CPython 3.12:
 
     python3.12 -m venv .venv
     .venv/bin/python -m pip install \
-      https://github.com/xadupre/onnx-light/releases/download/0.2.7/onnx_light-0.2.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl \
+      https://github.com/xadupre/onnx-light/releases/download/0.2.13/onnx_light-0.2.13-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl \
       ".[tensorflow]" "onnxruntime>=1.32"
 
 Release artifacts

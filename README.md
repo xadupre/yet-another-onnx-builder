@@ -132,13 +132,13 @@ build. For example, from this repository on Linux x86-64 with CPython 3.12:
 ```bash
 python3.12 -m venv .venv
 .venv/bin/python -m pip install --only-binary=:all: \
-  https://github.com/xadupre/onnx-light/releases/download/0.2.7/onnx_light-0.2.7-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl \
+  https://github.com/xadupre/onnx-light/releases/download/0.2.13/onnx_light-0.2.13-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl \
   numpy ml_dtypes scipy onnxruntime scikit-learn
 export PYTHONPATH="$PWD"
 ```
 
 For another Python version or platform, select the matching full wheel from
-the [onnx-light release](https://github.com/xadupre/onnx-light/releases/tag/0.2.7).
+the [onnx-light release](https://github.com/xadupre/onnx-light/releases/tag/0.2.13).
 The native backend requires Python 3.12 or newer. Restricting `PYTHONPATH`
 to this repository prevents another onnx-light source checkout from shadowing
 the installed wheel.

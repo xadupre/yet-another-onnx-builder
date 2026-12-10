@@ -6,4 +6,4 @@ runs:
     - shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
-      run: python .github/scripts/install_onnx_light.py --version 0.2.8
+      run: python .github/scripts/install_onnx_light.py --version 0.2.13
