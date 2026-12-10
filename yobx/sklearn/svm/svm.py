@@ -1,5 +1,6 @@
 from typing import Dict, List, Tuple, Union
 import numpy as np
+from yobx._onnx_shim import onnx
 from sklearn.svm import NuSVC, NuSVR, SVC, SVR
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
@@ -44,10 +45,10 @@ def sklearn_svc(
     estimator: Union[SVC, NuSVC],
     X: str,
     name: str = "svc",
-) -> Union[str, Tuple[str, str]]:
+) -> Union[str, Tuple[str, ...]]:
     """
     Converts a :class:`sklearn.svm.SVC` or :class:`sklearn.svm.NuSVC` into ONNX
-    using the ``SVMClassifier`` operator from the ``ai.onnx.ml`` domain.
+    using ``SVMClassifier`` or standard ONNX operators for multiclass scores.
 
     **Supported kernels**: ``'linear'``, ``'poly'``, ``'rbf'``, ``'sigmoid'``.
     Callable kernels are not supported.
@@ -57,7 +58,8 @@ def sklearn_svc(
     parameters ``prob_a`` / ``prob_b`` in the ``SVMClassifier`` node, which
     causes the ONNX runtime to output calibrated probabilities automatically.
     The output is then the tuple ``(label, probabilities)``.  Without
-    ``probability=True``, only the predicted label is returned.
+    ``probability=True``, only the predicted label is returned by default.
+    :class:`~yobx.sklearn.ConvertOptions` can additionally request decision scores.
 
     **Coefficient layout** for the ``SVMClassifier`` node:
 
@@ -68,11 +70,11 @@ def sklearn_svc(
 
     :param g: the graph builder to add nodes to
     :param sts: shapes defined by :epkg:`scikit-learn`
-    :param outputs: desired output names (label only, or label + probabilities)
+    :param outputs: desired output names (label, optional probabilities and scores)
     :param estimator: a fitted ``SVC`` or ``NuSVC``
     :param X: input tensor name
     :param name: prefix for added node names
-    :return: label tensor name, or tuple ``(label, probabilities)``
+    :return: label tensor name, or tuple including requested probabilities and scores
     """
     assert isinstance(estimator, _SVC_TYPES), f"Unexpected type {type(estimator)} for estimator."
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
@@ -81,7 +83,87 @@ def sklearn_svc(
     n_classes = len(classes)
     is_binary = n_classes == 2
     has_proba = hasattr(estimator, "predict_proba") and estimator.probability
-    emit_proba = len(outputs) > 1
+    emit_proba = has_proba and len(outputs) > 1
+    emit_decision = g.convert_options.has("decision_function", estimator, name) and len(
+        outputs
+    ) > (2 if emit_proba else 1)
+    if estimator.break_ties and estimator.decision_function_shape == "ovo":
+        raise ValueError("break_ties=True requires decision_function_shape='ovr'.")
+    if n_classes > 2 and (estimator.break_ties or emit_decision):
+        from ..calibration.decision_function import (
+            _emit_svc_ovr,
+            _emit_svc_pairwise,
+            _emit_svc_votes,
+        )
+        from ._multiclass_probability import emit_multiclass_probabilities
+
+        ovo = _emit_svc_pairwise(g, estimator, X, np.float64, f"{name}_pairwise")
+        scores = (
+            _emit_svc_ovr(g, ovo, n_classes, np.float64, f"{name}_decision")
+            if estimator.decision_function_shape == "ovr"
+            else ovo
+        )
+        votes = (
+            scores
+            if estimator.break_ties
+            else _emit_svc_votes(
+                g, ovo, n_classes, np.float64, f"{name}_prediction", zero_votes_first=False
+            )
+        )
+        winner = g.op.ArgMax(votes, axis=1, keepdims=0, name=f"{name}_winner")
+        if np.issubdtype(classes.dtype, np.integer) or classes.dtype == np.bool_:
+            label = g.op.Gather(
+                classes.astype(np.int64),
+                winner,
+                axis=0,
+                name=f"{name}_label",
+                outputs=outputs[:1],
+            )
+        elif np.issubdtype(classes.dtype, np.floating):
+            label = g.op.Gather(
+                classes.astype(np.float64),
+                winner,
+                axis=0,
+                name=f"{name}_label",
+                outputs=outputs[:1],
+            )
+        else:
+            label = g.make_node(
+                "LabelEncoder",
+                [winner],
+                outputs=outputs[:1],
+                domain="ai.onnx.ml",
+                name=f"{name}_label",
+                keys_int64s=list(range(n_classes)),
+                values_strings=classes.astype(str).tolist(),
+                default_string="",
+            )
+            g.set_type(label, onnx.TensorProto.STRING)
+        results = [label]
+        if emit_proba:
+            proba = g.unique_name(f"{name}_proba_double")
+            emit_multiclass_probabilities(g, estimator, ovo, proba, f"{name}_probabilities")
+            proba_type = (
+                onnx.TensorProto.DOUBLE
+                if g.get_type(X) == onnx.TensorProto.DOUBLE
+                else onnx.TensorProto.FLOAT
+            )
+            result = g.op.Cast(proba, to=proba_type, name=f"{name}_proba", outputs=outputs[1:2])
+            results.append(result)
+        if emit_decision:
+            score_type = (
+                onnx.TensorProto.DOUBLE
+                if g.get_type(X) == onnx.TensorProto.DOUBLE
+                else onnx.TensorProto.FLOAT
+            )
+            decision = g.op.Cast(
+                scores,
+                to=score_type,
+                name=f"{name}_scores",
+                outputs=outputs[len(results) : len(results) + 1],
+            )
+            results.append(decision)
+        return results[0] if len(results) == 1 else tuple(results)
 
     kernel_type, kernel_params = _get_kernel_params(estimator)
 
@@ -146,9 +228,24 @@ def sklearn_svc(
         label = result
         proba = node_outputs[1]
 
-    if emit_proba:
-        return label, proba
-    return label
+    results = [label, proba] if emit_proba else [label]
+    if emit_decision:
+        from ..calibration.decision_function import emit_decision_function
+
+        decision = emit_decision_function(g, sts, estimator, X, np.float64, f"{name}_decision")
+        score_type = (
+            onnx.TensorProto.DOUBLE
+            if g.get_type(X) == onnx.TensorProto.DOUBLE
+            else onnx.TensorProto.FLOAT
+        )
+        decision = g.op.Cast(
+            decision,
+            to=score_type,
+            name=f"{name}_scores",
+            outputs=outputs[len(results) : len(results) + 1],
+        )
+        results.append(decision)
+    return results[0] if len(results) == 1 else tuple(results)
 
 
 @register_sklearn_converter(_SVR_TYPES)

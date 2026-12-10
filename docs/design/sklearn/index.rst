@@ -90,6 +90,20 @@ to float64 while ONNX was keeping float32.
 If followed by a tree, a small difference could make the model
 choose a different decision path and produce a very different output.
 
+The regression tests in
+``unittests/parity/with_skl2onnx/test_sklearn_december_2026.py`` compare
+converted-model outputs with scikit-learn. They always run the model through
+the native onnx-light evaluator and additionally compare the onnx-light and
+ONNX Runtime outputs when ONNX Runtime is installed. This detects both
+converter discrepancies and differences between execution backends. A
+separate set of discrepancy-focused checks runs only with the native evaluator
+and does not require ONNX Runtime:
+
+.. code-block:: console
+
+    python -m pytest unittests/parity/with_skl2onnx/test_sklearn_december_2026.py
+    python -m pytest unittests/parity/with_skl2onnx/test_sklearn_december_2026_discrepancies.py
+
 Finally, the example given at the top of the page would be converted
 into the mode which follows.
 

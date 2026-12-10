@@ -28,7 +28,6 @@ class TestSklearnImputerConverters(ExtTestCase):
                 self.assertTrue(width.HasField("dim_value"))
                 self.assertEqual(width.dim_value, model.transform(query).shape[1])
 
-    @unittest.skip("onnx-light does not support Slice on strings")
     def test_empty_string_training_column(self):
         # skl2onnx#1329
         train = np.array([["a", "?", "b"], ["c", "?", "b"]], dtype=object)

@@ -1,5 +1,7 @@
 from typing import Callable, Optional, Set, Sequence, Union
 from sklearn.base import BaseEstimator
+from sklearn.multiclass import OneVsOneClassifier
+from sklearn.svm import NuSVC, OneClassSVM, SVC
 from ..typing import ConvertOptionsProtocol
 
 
@@ -23,6 +25,10 @@ class ConvertOptions(ConvertOptionsProtocol):
         ``(N, 1)`` for single trees and ``(N, n_estimators)`` for ensembles.
         The option triggers for every estimator which implements
         `decision_path` method.
+    :param score_samples: when ``True``, appends the scores returned by
+        :meth:`sklearn.svm.OneClassSVM.score_samples` for OneClassSVM estimators.
+    :param decision_function: when ``True``, appends decision scores for SVC,
+        NuSVC, and OneVsOneClassifier estimators.
 
     **Class attributes**
 
@@ -31,8 +37,8 @@ class ConvertOptions(ConvertOptionsProtocol):
 
         :type: list[str]
 
-        Sorted list of all recognised option names.  Currently
-        ``["decision_leaf", "decision_path"]``.
+        Recognised option names in output order:
+        ``["decision_path", "decision_leaf", "score_samples", "decision_function"]``.
 
     **Example**::
 
@@ -58,17 +64,23 @@ class ConvertOptions(ConvertOptionsProtocol):
     """
 
     OPTIONS = {
-        "decision_leaf": lambda est: hasattr(est, "decision_path"),
         "decision_path": lambda est: hasattr(est, "decision_path"),
+        "decision_leaf": lambda est: hasattr(est, "decision_path"),
+        "score_samples": lambda est: isinstance(est, OneClassSVM),
+        "decision_function": lambda est: isinstance(est, (SVC, NuSVC, OneVsOneClassifier)),
     }
 
     def __init__(
         self,
         decision_leaf: Union[bool, Set[Union[str, type, int, Callable]]] = False,
         decision_path: Union[bool, Set[Union[str, type, int, Callable]]] = False,
+        score_samples: Union[bool, Set[Union[str, type, int, Callable]]] = False,
+        decision_function: Union[bool, Set[Union[str, type, int, Callable]]] = False,
     ):
         self.decision_leaf = decision_leaf
         self.decision_path = decision_path
+        self.score_samples = score_samples
+        self.decision_function = decision_function
 
     def available_options(self) -> Sequence[str]:
         """Returns the list of available options."""

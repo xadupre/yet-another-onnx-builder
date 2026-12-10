@@ -17,7 +17,7 @@ def sklearn_one_class_svm(
     estimator: OneClassSVM,
     X: str,
     name: str = "one_class_svm",
-) -> Union[str, Tuple[str, str]]:
+) -> Union[str, Tuple[str, str], Tuple[str, str, str]]:
     """
     Converts a :class:`sklearn.svm.OneClassSVM` into ONNX using the
     ``SVMRegressor`` operator from the ``ai.onnx.ml`` domain.
@@ -31,6 +31,8 @@ def sklearn_one_class_svm(
       equivalent to :meth:`~sklearn.svm.OneClassSVM.predict`.
     * ``scores``: the decision function values, equivalent to
       :meth:`~sklearn.svm.OneClassSVM.decision_function`.
+    * ``score_samples``: the unshifted scores, when requested by
+      :class:`~yobx.sklearn.ConvertOptions`.
 
     .. note::
 
@@ -146,5 +148,19 @@ def sklearn_one_class_svm(
     )
 
     if emit_scores:
+        if g.convert_options.has("score_samples", estimator, name):
+            dtype = np.float64 if is_double else np.float32
+            samples = g.op.Add(
+                scores,
+                np.asarray(estimator.offset_, dtype=dtype),
+                name=f"{name}_samples_unshaped",
+            )
+            samples = g.op.Reshape(
+                samples,
+                np.array([-1, 1], dtype=np.int64),
+                name=f"{name}_samples",
+                outputs=outputs[2:3],
+            )
+            return label, scores, samples
         return label, scores
     return label

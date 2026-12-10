@@ -64,20 +64,20 @@ def sklearn_normalizer(
     use_reduce_ln = itype == onnx.TensorProto.FLOAT
     if norm == "l2":
         if use_reduce_ln:
-            norms = g.op.ReduceL2(X, axes, keepdims=1, name=f"{name}_l2norm")
+            norms = g.op.ReduceL2AnyOpset(X, axes, keepdims=1, name=f"{name}_l2norm")
         else:
             sq_X = g.op.Mul(X, X, name=f"{name}_sq")
-            sum_sq = g.op.ReduceSum(sq_X, axes, keepdims=1, name=f"{name}_sumsq")
+            sum_sq = g.op.ReduceSumAnyOpset(sq_X, axes, keepdims=1, name=f"{name}_sumsq")
             norms = g.op.Sqrt(sum_sq, name=f"{name}_l2norm")
     elif norm == "l1":
         if use_reduce_ln:
-            norms = g.op.ReduceL1(X, axes, keepdims=1, name=f"{name}_l1norm")
+            norms = g.op.ReduceL1AnyOpset(X, axes, keepdims=1, name=f"{name}_l1norm")
         else:
             abs_X = g.op.Abs(X, name=f"{name}_abs")
-            norms = g.op.ReduceSum(abs_X, axes, keepdims=1, name=f"{name}_l1norm")
+            norms = g.op.ReduceSumAnyOpset(abs_X, axes, keepdims=1, name=f"{name}_l1norm")
     elif norm == "max":
         abs_X = g.op.Abs(X, name=f"{name}_abs")
-        norms = g.op.ReduceMax(abs_X, axes, keepdims=1, name=f"{name}_maxnorm")
+        norms = g.op.ReduceMaxAnyOpset(abs_X, axes, keepdims=1, name=f"{name}_maxnorm")
     else:
         raise ValueError(f"Unknown norm={norm!r} for Normalizer, expected 'l1', 'l2', or 'max'.")
 
@@ -86,7 +86,14 @@ def sklearn_normalizer(
     threshold = np.array([10 * np.finfo(dtype).eps], dtype=dtype)
     one = np.array([1], dtype=dtype)
     is_zero = g.op.Less(norms, threshold, name=f"{name}_is_zero")
-    safe_norms = g.op.Where(is_zero, one, norms, name=f"{name}_safe_norm")
+    if g.get_opset("") >= 9:
+        safe_norms = g.op.Where(is_zero, one, norms, name=f"{name}_safe_norm")
+    else:
+        mask = g.op.Cast(is_zero, to=itype, name=f"{name}_zero_mask")
+        keep = g.op.Sub(one, mask, name=f"{name}_keep_norm")
+        safe_norms = g.op.Add(
+            g.op.Mul(norms, keep, name=f"{name}_kept_norm"), mask, name=f"{name}_safe_norm"
+        )
 
     res = g.op.Div(X, safe_norms, name=name, outputs=outputs)
 

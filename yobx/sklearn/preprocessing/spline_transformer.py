@@ -8,9 +8,9 @@ from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 
 
-def _bspline_poly_coefficients(t: np.ndarray, degree: int):
+def _bspline_poly_coefficients(t: np.ndarray, degree: int, basis_weights: np.ndarray):
     """
-    Precompute polynomial piece coefficients for the B-spline design matrix.
+    Precomputes polynomial piece coefficients for the B-spline design matrix.
 
     For a B-spline with knot vector *t* and *degree* this returns the
     piecewise-polynomial representation of every basis function: for each
@@ -22,6 +22,7 @@ def _bspline_poly_coefficients(t: np.ndarray, degree: int):
 
     :param t: full knot vector (sorted, may have repeated values)
     :param degree: degree of the B-spline
+    :param basis_weights: fitted coefficients for each output basis function
     :return: tuple ``(bp, coeff)`` where
 
         * ``bp`` — unique breakpoints, shape ``(n_bp,)``
@@ -29,15 +30,13 @@ def _bspline_poly_coefficients(t: np.ndarray, degree: int):
     """
     from scipy.interpolate import PPoly
 
-    n_splines = len(t) - degree - 1
+    n_splines = basis_weights.shape[1]
     bp = np.unique(t)
     n_intervals = len(bp) - 1
 
     coeff = np.zeros((n_intervals, n_splines, degree + 1))
     for j in range(n_splines):
-        c_j = np.zeros(n_splines)
-        c_j[j] = 1.0
-        pp = PPoly.from_spline((t, c_j, degree))
+        pp = PPoly.from_spline((t, basis_weights[:, j], degree))
         # pp.c shape: (degree+1, n_intervals), high-degree first → flip to low-degree first.
         coeff[:, j, :] = pp.c[::-1, :].T
 
@@ -89,9 +88,10 @@ def sklearn_spline_transformer(
       outside the range receive the boundary basis-function values.
     * ``'continue'`` — continue the polynomial of the boundary interval; no
       clamping is applied.
+    * ``'periodic'`` — wrap inputs into the knot range.
+    * ``'error'`` — reject inputs outside the knot range at runtime.
 
-    Other modes (``'error'``, ``'linear'``, ``'periodic'``) are not yet
-    supported.
+    ``'linear'`` extrapolation is not yet supported.
 
     :param g: the graph builder to add nodes to
     :param sts: shapes defined by :epkg:`scikit-learn`
@@ -108,11 +108,11 @@ def sklearn_spline_transformer(
     ), f"Unexpected type {type(estimator)} for estimator."
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
 
-    if estimator.extrapolation not in ("constant", "continue"):
+    if estimator.extrapolation not in ("constant", "continue", "error", "periodic"):
         raise NotImplementedError(
             f"SplineTransformer converter does not yet support "
             f"extrapolation={estimator.extrapolation!r}. "
-            f"Supported modes: 'constant', 'continue'."
+            f"Supported modes: 'constant', 'continue', 'error', 'periodic'."
         )
 
     if getattr(estimator, "interaction_only", False):
@@ -125,7 +125,7 @@ def sklearn_spline_transformer(
 
     n_features = estimator.n_features_in_
     degree = estimator.degree
-    n_splines = estimator.bsplines_[0].c.shape[0]  # basis functions per feature
+    n_splines = estimator.bsplines_[0].c.shape[1]  # basis functions per feature
 
     powers_const = np.arange(degree + 1, dtype=dtype)  # [0, 1, ..., degree]
 
@@ -137,7 +137,7 @@ def sklearn_spline_transformer(
         feat_degree = spl.k
 
         # Precompute polynomial coefficient matrix for this feature's B-splines.
-        bp, coeff = _bspline_poly_coefficients(t, feat_degree)
+        bp, coeff = _bspline_poly_coefficients(t, feat_degree, spl.c)
         bp = bp.astype(dtype)
         coeff = coeff.astype(dtype)
         n_intervals = len(bp) - 1
@@ -161,6 +161,22 @@ def sklearn_spline_transformer(
                 np.array(xmax, dtype=dtype),
                 name=f"{feat_name}_clip",
             )
+        elif estimator.extrapolation == "periodic":
+            start = np.array(xmin, dtype=dtype)
+            period = np.array(xmax - xmin, dtype=dtype)
+            remainder = g.op.Mod(
+                g.op.Sub(x_col, start, name=f"{feat_name}_shift"),
+                period,
+                fmod=1,
+                name=f"{feat_name}_remainder",
+            )
+            wrapped = g.op.Where(
+                g.op.Less(remainder, np.array(0, dtype=dtype), name=f"{feat_name}_negative"),
+                g.op.Add(remainder, period, name=f"{feat_name}_positive"),
+                remainder,
+                name=f"{feat_name}_wrapped",
+            )
+            x_eff = g.op.Add(wrapped, start, name=f"{feat_name}_periodic")
         else:
             x_eff = x_col
 
@@ -183,6 +199,16 @@ def sklearn_spline_transformer(
             np.array(n_intervals - 1, dtype=np.int64),
             name=f"{feat_name}_seg",
         )  # (N,)
+        if estimator.extrapolation == "error":
+            outside = g.op.Or(
+                g.op.Less(x_col, np.array(xmin, dtype=dtype), name=f"{feat_name}_below"),
+                g.op.Greater(x_col, np.array(xmax, dtype=dtype), name=f"{feat_name}_above"),
+                name=f"{feat_name}_outside",
+            )
+            # An out-of-range Gather index makes invalid inputs fail in ONNX runtimes.
+            seg = g.op.Where(
+                outside, np.array(n_intervals, dtype=np.int64), seg, name=f"{feat_name}_checked"
+            )
 
         # ── Step 4: compute x_rel = x_eff - bp[seg] ───────────────────────────
         bp_for_seg = g.op.Gather(bp, seg, axis=0, name=f"{feat_name}_bp_seg")  # (N,)

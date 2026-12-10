@@ -1,4 +1,4 @@
-from typing import Dict, List, Union
+from typing import Dict, List, Tuple, Union
 
 import numpy as np
 from yobx._onnx_shim import onnx
@@ -18,19 +18,19 @@ def sklearn_one_vs_one_classifier(
     estimator: OneVsOneClassifier,
     X: str,
     name: str = "one_vs_one",
-) -> str:
+) -> Union[str, Tuple[str, str]]:
     """
     Converts a :class:`sklearn.multiclass.OneVsOneClassifier` into ONNX.
 
-    The converter replicates :meth:`~sklearn.multiclass.OneVsOneClassifier.predict`,
-    which is equivalent to :meth:`~sklearn.multiclass.OneVsOneClassifier.decision_function`
-    followed by ``argmax``.  For K classes there are K*(K-1)/2 binary
+    The converter replicates :meth:`~sklearn.multiclass.OneVsOneClassifier.predict`
+    from its decision scores.  For K classes there are K*(K-1)/2 binary
     sub-estimators, one for each pair (i, j) with i < j.
 
     For each pair k = (i, j):
 
-    * ``confidence_k = predict_proba_k[:, 1]``  — probability that class *j* wins.
-    * ``binary_pred_k = (confidence_k >= 0.5)``  — 1 if class j wins, 0 if class i wins.
+    * ``confidence_k`` is the sub-estimator's decision function, or its
+      positive-class probability when no decision function is available.
+    * ``binary_pred_k`` is the sub-estimator's predicted class (0 or 1).
 
     The vote and confidence accumulators for class *c* are:
 
@@ -51,15 +51,16 @@ def sklearn_one_vs_one_classifier(
 
         score_c = vote_c + transformed_conf_c
 
-    The predicted label is ``classes_[argmax(score)]``.
+    The predicted label is ``classes_[argmax(score)]`` for multiclass
+    estimators, or is obtained by thresholding the binary score.
 
     :param g: the graph builder to add nodes to
     :param sts: shapes and types defined by :epkg:`scikit-learn`
-    :param outputs: desired output tensor names (label only; OvO has no predict_proba)
+    :param outputs: desired output names (label, optionally decision scores)
     :param estimator: a fitted :class:`~sklearn.multiclass.OneVsOneClassifier`
     :param X: name of the input tensor
     :param name: prefix used for names of nodes added by this converter
-    :return: label tensor name
+    :return: label tensor name, optionally followed by decision scores
     :raises NotImplementedError: when ``estimator.pairwise_indices_`` is not ``None``
         or when a sub-estimator does not expose :meth:`predict_proba`
     """
@@ -74,6 +75,9 @@ def sklearn_one_vs_one_classifier(
         )
 
     itype = g.get_type(X)
+    if itype not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
+        X = g.op.Cast(X, to=onnx.TensorProto.DOUBLE, name=f"{name}_cast_input")
+        itype = onnx.TensorProto.DOUBLE
     dtype = tensor_dtype_to_np_dtype(itype)
     classes = estimator.classes_
     K = len(classes)
@@ -86,7 +90,7 @@ def sklearn_one_vs_one_classifier(
     ), f"Expected {len(pairs)} estimators, got {len(estimator.estimators_)}"
 
     # ------------------------------------------------------------------
-    # Step 1: obtain per-pair confidence (proba[:, 1]) and binary prediction
+    # Step 1: obtain per-pair confidence and binary prediction
     # ------------------------------------------------------------------
     pair_confs: List[str] = []  # [N, 1] tensors matching the input dtype
     pair_preds: List[str] = []  # [N, 1] tensors (0.0 or 1.0) matching the input dtype
@@ -111,20 +115,28 @@ def sklearn_one_vs_one_classifier(
         if not g.has_type(sub_proba):
             g.set_type(sub_proba, onnx.TensorProto.FLOAT)
 
-        # Extract column 1 (positive-class probability): [N, 2] → [N, 1].
-        conf_k = g.op.Slice(
-            sub_proba,
-            np.array([1], dtype=np.int64),  # starts
-            np.array([2], dtype=np.int64),  # ends
-            np.array([1], dtype=np.int64),  # axes
-            name=f"{sub_name}_conf",
-        )
+        if hasattr(sub_est, "decision_function"):
+            from ..calibration.decision_function import emit_decision_function
+
+            decision = emit_decision_function(g, sts, sub_est, X, dtype, f"{sub_name}_decision")
+            conf_k = g.op.Reshape(
+                decision, np.array([-1, 1], dtype=np.int64), name=f"{sub_name}_conf"
+            )
+        else:
+            conf_k = g.op.Slice(
+                sub_proba,
+                np.array([1], dtype=np.int64),
+                np.array([2], dtype=np.int64),
+                np.array([1], dtype=np.int64),
+                name=f"{sub_name}_conf",
+            )
+            if g.get_type(sub_proba) != itype:
+                conf_k = g.op.Cast(conf_k, to=itype, name=f"{sub_name}_conf_cast")
         pair_confs.append(conf_k)
 
-        # Binary prediction: 1 if class j wins (conf >= 0.5), 0 if class i wins.
         pred_k = g.op.Cast(
-            g.op.GreaterOrEqual(
-                conf_k, np.array([[0.5]], dtype=dtype), name=f"{sub_name}_pred_ge"
+            g.op.Reshape(
+                sub_label, np.array([-1, 1], dtype=np.int64), name=f"{sub_name}_pred_reshape"
             ),
             to=itype,
             name=f"{sub_name}_pred",
@@ -186,15 +198,35 @@ def sklearn_one_vs_one_classifier(
     # ------------------------------------------------------------------
     # Step 4: argmax → class label
     # ------------------------------------------------------------------
-    label_idx_raw = g.op.ArgMax(final_scores, axis=1, keepdims=0, name=f"{name}_argmax")
-    label_idx = g.op.Cast(label_idx_raw, to=onnx.TensorProto.INT64, name=f"{name}_cast")
+    if K == 2:
+        scores = g.op.Gather(
+            final_scores, np.array(1, dtype=np.int64), axis=1, name=f"{name}_binary_scores"
+        )
+        threshold = 0.0 if hasattr(estimator.estimators_[0], "decision_function") else 0.5
+        label_idx = g.op.Cast(
+            g.op.Greater(scores, np.array(threshold, dtype=dtype), name=f"{name}_threshold"),
+            to=onnx.TensorProto.INT64,
+            name=f"{name}_cast",
+        )
+    else:
+        scores = final_scores
+        label_idx = g.op.ArgMax(final_scores, axis=1, keepdims=0, name=f"{name}_argmax")
 
-    if np.issubdtype(classes.dtype, np.integer):
+    if np.issubdtype(classes.dtype, np.integer) or classes.dtype == np.bool_:
         classes_arr = classes.astype(np.int64)
         label = g.op.Gather(
             classes_arr, label_idx, axis=0, name=f"{name}_label", outputs=outputs[:1]
         )
         g.set_type(label, onnx.TensorProto.INT64)
+    elif np.issubdtype(classes.dtype, np.floating):
+        label = g.op.Gather(
+            classes.astype(np.float64),
+            label_idx,
+            axis=0,
+            name=f"{name}_label",
+            outputs=outputs[:1],
+        )
+        g.set_type(label, onnx.TensorProto.DOUBLE)
     else:
         # LabelEncoder is supported by more runtimes than Gather on strings.
         label = g.make_node(
@@ -210,4 +242,7 @@ def sklearn_one_vs_one_classifier(
         if g.has_shape(label_idx):
             g.set_shape(label, g.get_shape(label_idx))
 
+    if len(outputs) > 1:
+        scores = g.op.Identity(scores, name=f"{name}_decision_output", outputs=outputs[1:2])
+        return label, scores
     return label

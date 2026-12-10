@@ -77,18 +77,10 @@ def _emit_linear_decision(
     return decision
 
 
-def _emit_svc_decision(
+def _emit_svc_pairwise(
     g: GraphBuilderExtendedProtocol, estimator, X: str, dtype: np.dtype, name: str
 ) -> str:
-    """
-    Emits :meth:`sklearn.svm.SVC.decision_function` (also valid for
-    :class:`sklearn.svm.NuSVC`).
-
-    The one-vs-one scores are computed as ``K(X, support_vectors_) @ W +
-    intercept_`` where ``W`` rearranges ``dual_coef_`` following libsvm's
-    layout. With ``decision_function_shape='ovr'`` the scores are then
-    transformed by ``sklearn.multiclass._ovr_decision_function``.
-    """
+    """Emits the pairwise SVC decision scores in libsvm class order."""
     if not isinstance(estimator.kernel, str):
         raise NotImplementedError(
             f"Callable kernels are not supported for {type(estimator).__name__!r}."
@@ -100,9 +92,6 @@ def _emit_svc_decision(
     n_pairs = n_classes * (n_classes - 1) // 2
 
     weights = np.zeros((support_vectors.shape[0], n_pairs), dtype=np.float64)
-    vote_pos = np.zeros((n_pairs, n_classes), dtype=dtype)
-    vote_neg = np.zeros((n_pairs, n_classes), dtype=dtype)
-    conf = np.zeros((n_pairs, n_classes), dtype=dtype)
     p = 0
     for i in range(n_classes):
         for j in range(i + 1, n_classes):
@@ -110,10 +99,6 @@ def _emit_svc_decision(
             sj = slice(start[j], start[j + 1])
             weights[si, p] = dual_coef[j - 1, si]
             weights[sj, p] = dual_coef[i, sj]
-            vote_pos[p, i] = 1
-            vote_neg[p, j] = 1
-            conf[p, i] = 1
-            conf[p, j] = -1
             p += 1
 
     Xc = _cast(g, X, dtype, f"{name}_cast_x")
@@ -128,33 +113,66 @@ def _emit_svc_decision(
         f"{name}_kernel",
         dtype,
     )
-    ovo = g.op.Add(
+    return g.op.Add(
         g.op.MatMul(kernel, weights.astype(dtype), name=f"{name}_kw"),
         np.asarray(estimator.intercept_).astype(dtype),
         name=f"{name}_ovo",
     )
-    if n_classes == 2:
-        return _flatten_binary(g, ovo, f"{name}_ovo_flat")
-    if estimator.decision_function_shape != "ovr":
-        return ovo
 
-    # sklearn.multiclass._ovr_decision_function(ovo < 0, -ovo, n_classes)
+
+def _emit_svc_votes(
+    g: GraphBuilderExtendedProtocol,
+    ovo: str,
+    n_classes: int,
+    dtype: np.dtype,
+    name: str,
+    zero_votes_first: bool,
+) -> str:
+    """Counts pairwise SVC votes with the requested zero-score convention."""
+    n_pairs = n_classes * (n_classes - 1) // 2
+    vote_pos = np.zeros((n_pairs, n_classes), dtype=dtype)
+    vote_neg = np.zeros((n_pairs, n_classes), dtype=dtype)
+    p = 0
+    for i in range(n_classes):
+        for j in range(i + 1, n_classes):
+            vote_pos[p, i] = 1
+            vote_neg[p, j] = 1
+            p += 1
+
     zero = np.array(0, dtype=dtype)
+    if zero_votes_first:
+        is_negative = g.op.Less(ovo, zero, name=f"{name}_lt0")
+        is_positive = g.op.Not(is_negative, name=f"{name}_ge0")
+    else:
+        is_positive = g.op.Greater(ovo, zero, name=f"{name}_gt0")
+        is_negative = g.op.Not(is_positive, name=f"{name}_le0")
     positive = g.op.Cast(
-        g.op.GreaterOrEqual(ovo, zero, name=f"{name}_ge0"),
-        to=np_dtype_to_tensor_dtype(np.dtype(dtype)),
-        name=f"{name}_pos",
+        is_positive, to=np_dtype_to_tensor_dtype(np.dtype(dtype)), name=f"{name}_pos"
     )
     negative = g.op.Cast(
-        g.op.Less(ovo, zero, name=f"{name}_lt0"),
-        to=np_dtype_to_tensor_dtype(np.dtype(dtype)),
-        name=f"{name}_neg",
+        is_negative, to=np_dtype_to_tensor_dtype(np.dtype(dtype)), name=f"{name}_neg"
     )
-    votes = g.op.Add(
+    return g.op.Add(
         g.op.MatMul(positive, vote_pos, name=f"{name}_votes_pos"),
         g.op.MatMul(negative, vote_neg, name=f"{name}_votes_neg"),
         name=f"{name}_votes",
     )
+
+
+def _emit_svc_ovr(
+    g: GraphBuilderExtendedProtocol, ovo: str, n_classes: int, dtype: np.dtype, name: str
+) -> str:
+    """Combines pairwise votes and confidence scores into sklearn OvR scores."""
+    n_pairs = n_classes * (n_classes - 1) // 2
+    conf = np.zeros((n_pairs, n_classes), dtype=dtype)
+    p = 0
+    for i in range(n_classes):
+        for j in range(i + 1, n_classes):
+            conf[p, i] = 1
+            conf[p, j] = -1
+            p += 1
+
+    votes = _emit_svc_votes(g, ovo, n_classes, dtype, name, zero_votes_first=True)
     sum_conf = g.op.MatMul(ovo, conf, name=f"{name}_sum_conf")
     denominator = g.op.Mul(
         g.op.Add(
@@ -167,6 +185,19 @@ def _emit_svc_decision(
     )
     transformed = g.op.Div(sum_conf, denominator, name=f"{name}_transformed")
     return g.op.Add(votes, transformed, name=f"{name}_ovr")
+
+
+def _emit_svc_decision(
+    g: GraphBuilderExtendedProtocol, estimator, X: str, dtype: np.dtype, name: str
+) -> str:
+    """Emits the SVC decision function for binary, OvO, or OvR outputs."""
+    ovo = _emit_svc_pairwise(g, estimator, X, dtype, name)
+    n_classes = len(estimator.classes_)
+    if n_classes == 2:
+        return _flatten_binary(g, ovo, f"{name}_ovo_flat")
+    if estimator.decision_function_shape != "ovr":
+        return ovo
+    return _emit_svc_ovr(g, ovo, n_classes, dtype, name)
 
 
 def _emit_gb_decision(
