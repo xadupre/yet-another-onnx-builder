@@ -172,7 +172,7 @@ class TestExportReport(ExtTestCase):
         self.assertEqual(r.node_stats, [])
 
     def test_node_stats_init(self):
-        rows = [{"op_type": "Relu", "count": 2, "flops": 16}]
+        rows = [{"op_type": "Relu", "count": 2}]
         r = ExportReport(node_stats=rows)
         self.assertEqual(len(r.node_stats), 1)
         self.assertEqual(r.node_stats[0]["op_type"], "Relu")
@@ -188,17 +188,16 @@ class TestExportReport(ExtTestCase):
         self.assertEqual(identity_row["count"], 1)
 
     def test_compute_node_stats_relu_static(self):
-        """Relu on a fully static shape should give a non-None flops estimate."""
+        """Counts Relu nodes in a model with static shapes."""
         r = ExportReport()
         r.compute_node_stats(_make_relu_model())
         relu_rows = [row for row in r.node_stats if row["op_type"] == "Relu"]
         self.assertEqual(len(relu_rows), 1)
         self.assertEqual(relu_rows[0]["count"], 1)
-        # Relu is elementwise: 4*8 = 32 elements
-        self.assertEqual(relu_rows[0]["flops"], 32)
+        self.assertEqual(relu_rows[0], {"op_type": "Relu", "count": 1})
 
     def test_compute_node_stats_matmul(self):
-        """MatMul and Add should both appear with correct counts and FLOPs."""
+        """Counts MatMul and Add nodes."""
         r = ExportReport()
         r.compute_node_stats(_make_matmul_model())
         op_types = {row["op_type"] for row in r.node_stats}
@@ -208,9 +207,6 @@ class TestExportReport(ExtTestCase):
         add_row = next(row for row in r.node_stats if row["op_type"] == "Add")
         self.assertEqual(mm_row["count"], 1)
         self.assertEqual(add_row["count"], 1)
-        # FLOPs should be positive integers for static shapes
-        self.assertIsNotNone(mm_row["flops"])
-        self.assertIsNotNone(add_row["flops"])
 
     def test_compute_node_stats_chained(self):
         """compute_node_stats returns self (method chaining)."""
@@ -219,13 +215,13 @@ class TestExportReport(ExtTestCase):
         self.assertIs(result, r)
 
     def test_repr_includes_n_node_stats(self):
-        rows = [{"op_type": "Relu", "count": 1, "flops": 32}]
+        rows = [{"op_type": "Relu", "count": 1}]
         r = ExportReport(node_stats=rows)
         text = repr(r)
         self.assertIn("n_node_stats=1", text)
 
     def test_to_dict_includes_node_stats(self):
-        rows = [{"op_type": "Add", "count": 3, "flops": 96}]
+        rows = [{"op_type": "Add", "count": 3}]
         r = ExportReport(node_stats=rows)
         d = r.to_dict()
         self.assertIn("node_stats", d)
@@ -239,8 +235,8 @@ class TestExportReport(ExtTestCase):
         self.assertIn("Relu", text)
 
     def test_update_merges_node_stats(self):
-        r1 = ExportReport(node_stats=[{"op_type": "Relu", "count": 1, "flops": 32}])
-        r2 = ExportReport(node_stats=[{"op_type": "Add", "count": 2, "flops": 64}])
+        r1 = ExportReport(node_stats=[{"op_type": "Relu", "count": 1}])
+        r2 = ExportReport(node_stats=[{"op_type": "Add", "count": 2}])
         r1.update(r2)
         self.assertEqual(len(r1.node_stats), 2)
 
@@ -263,121 +259,8 @@ class TestExportReport(ExtTestCase):
             df_ns = pandas.read_excel(path, sheet_name="node_stats")
             self.assertIn("op_type", df_ns.columns)
             self.assertIn("count", df_ns.columns)
-            self.assertIn("flops", df_ns.columns)
+            self.assertEqual(list(df_ns.columns), ["op_type", "count"])
             op_types = set(df_ns["op_type"].tolist())
-            self.assertIn("MatMul", op_types)
-            self.assertIn("Add", op_types)
-
-    # ------------------------------------------------------------------
-    # symbolic_flops tests
-    # ------------------------------------------------------------------
-
-    def test_symbolic_flops_empty_by_default(self):
-        r = ExportReport()
-        self.assertEqual(r.symbolic_flops, [])
-
-    def test_symbolic_flops_init(self):
-        rows = [{"op_type": "Relu", "node_name": "relu_0", "symbolic_flops": "batch*d"}]
-        r = ExportReport(symbolic_flops=rows)
-        self.assertEqual(len(r.symbolic_flops), 1)
-        self.assertEqual(r.symbolic_flops[0]["op_type"], "Relu")
-
-    def test_compute_symbolic_flops_static(self):
-        """Relu on a fully static shape should give an integer flops estimate."""
-        r = ExportReport()
-        r.compute_symbolic_flops(_make_relu_model())
-        self.assertEqual(len(r.symbolic_flops), 1)
-        row = r.symbolic_flops[0]
-        self.assertEqual(row["op_type"], "Relu")
-        # Relu is elementwise: 4*8 = 32 elements
-        self.assertEqual(row["symbolic_flops"], 32)
-
-    def test_compute_symbolic_flops_symbolic(self):
-        """Relu on a symbolic shape should give a non-None symbolic expression."""
-        X = oh.make_tensor_value_info("X", onnx.TensorProto.FLOAT, ["batch", "d"])
-        Y = oh.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, ["batch", "d"])
-        node = oh.make_node("Relu", ["X"], ["Y"])
-        graph = oh.make_graph([node], "g", [X], [Y])
-        model = oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)])
-
-        r = ExportReport()
-        r.compute_symbolic_flops(model)
-        self.assertEqual(len(r.symbolic_flops), 1)
-        row = r.symbolic_flops[0]
-        self.assertEqual(row["op_type"], "Relu")
-        # Should be a non-trivial string expression involving the symbolic dims
-        self.assertIsNotNone(row["symbolic_flops"])
-        self.assertIsInstance(row["symbolic_flops"], str)
-
-    def test_compute_symbolic_flops_matmul(self):
-        """MatMul and Add nodes should each appear with flops entries."""
-        r = ExportReport()
-        r.compute_symbolic_flops(_make_matmul_model())
-        self.assertEqual(len(r.symbolic_flops), 2)
-        op_types = [row["op_type"] for row in r.symbolic_flops]
-        self.assertIn("MatMul", op_types)
-        self.assertIn("Add", op_types)
-        for row in r.symbolic_flops:
-            self.assertIn("node_name", row)
-            self.assertIn("symbolic_flops", row)
-
-    def test_compute_symbolic_flops_chained(self):
-        """compute_symbolic_flops returns self (method chaining)."""
-        r = ExportReport()
-        result = r.compute_symbolic_flops(_make_relu_model())
-        self.assertIs(result, r)
-
-    def test_repr_includes_n_symbolic_flops(self):
-        rows = [{"op_type": "Relu", "node_name": "", "symbolic_flops": 32}]
-        r = ExportReport(symbolic_flops=rows)
-        text = repr(r)
-        self.assertIn("n_symbolic_flops=1", text)
-
-    def test_to_dict_includes_symbolic_flops(self):
-        rows = [{"op_type": "Add", "node_name": "", "symbolic_flops": "a*b"}]
-        r = ExportReport(symbolic_flops=rows)
-        d = r.to_dict()
-        self.assertIn("symbolic_flops", d)
-        self.assertEqual(len(d["symbolic_flops"]), 1)
-
-    def test_to_string_includes_symbolic_flops(self):
-        r = ExportReport()
-        r.compute_symbolic_flops(_make_relu_model())
-        text = r.to_string()
-        self.assertIn("symbolic_flops", text)
-        self.assertIn("Relu", text)
-
-    def test_update_merges_symbolic_flops(self):
-        r1 = ExportReport(
-            symbolic_flops=[{"op_type": "Relu", "node_name": "", "symbolic_flops": 32}]
-        )
-        r2 = ExportReport(
-            symbolic_flops=[{"op_type": "Add", "node_name": "", "symbolic_flops": 64}]
-        )
-        r1.update(r2)
-        self.assertEqual(len(r1.symbolic_flops), 2)
-
-    @skipif_ci_windows("issue with excel")
-    def test_to_excel_with_symbolic_flops(self):
-        try:
-            import openpyxl  # noqa: F401
-        except ImportError:
-            return
-        import pandas
-
-        r = ExportReport()
-        r.compute_symbolic_flops(_make_matmul_model())
-        with tempfile.TemporaryDirectory(dir=".") as tmp:
-            path = os.path.join(tmp, "report_sf.xlsx")
-            r.to_excel(path)
-            self.assertTrue(os.path.exists(path))
-            sheets = pandas.ExcelFile(path).sheet_names
-            self.assertIn("symbolic_flops", sheets)
-            df_sf = pandas.read_excel(path, sheet_name="symbolic_flops")
-            self.assertIn("op_type", df_sf.columns)
-            self.assertIn("node_name", df_sf.columns)
-            self.assertIn("symbolic_flops", df_sf.columns)
-            op_types = set(df_sf["op_type"].tolist())
             self.assertIn("MatMul", op_types)
             self.assertIn("Add", op_types)
 
@@ -533,7 +416,6 @@ class TestExportReport(ExtTestCase):
                 assert isinstance(loaded.proto, onnx.ModelProto)
                 assert loaded.proto.SerializeToString() == model.SerializeToString()
             assert not report.node_stats
-            assert not report.symbolic_flops
             """)
         for dependency in ("openpyxl", "pandas"):
             with self.subTest(dependency=dependency):
@@ -689,29 +571,9 @@ class TestExportReport(ExtTestCase):
         if artifact.report is not None:
             self.assertEqual(artifact.report.node_stats, [])
 
-    def test_compute_symbolic_flops_on_artifact(self):
-        """ExportArtifact.compute_symbolic_flops populates report.symbolic_flops."""
-        artifact = ExportArtifact(proto=_make_matmul_model())
-        result = artifact.compute_symbolic_flops()
-        self.assertIs(result, artifact)
-        self.assertIsNotNone(artifact.report)
-        self.assertIsInstance(artifact.report, ExportReport)
-        self.assertGreater(len(artifact.report.symbolic_flops), 0)
-        op_types = [row["op_type"] for row in artifact.report.symbolic_flops]
-        self.assertIn("MatMul", op_types)
-        self.assertIn("Add", op_types)
-
-    def test_compute_symbolic_flops_no_op_on_function_proto(self):
-        """compute_symbolic_flops on a FunctionProto artifact does nothing."""
-        artifact = ExportArtifact(proto=onnx.FunctionProto())
-        artifact.compute_symbolic_flops()
-        if artifact.report is not None:
-            self.assertEqual(artifact.report.symbolic_flops, [])
-
     @skipif_ci_windows("issue with excel")
     def test_save_includes_node_stats_in_excel(self):
-        """save() should produce an Excel file with both node_stats
-        and symbolic_flops sheets populated automatically."""
+        """Saves an Excel file with node counts populated automatically."""
         try:
             import openpyxl  # noqa: F401
         except ImportError:
@@ -734,10 +596,8 @@ class TestExportReport(ExtTestCase):
             op_types = set(df_ns["op_type"].tolist())
             self.assertIn("MatMul", op_types)
             self.assertIn("Add", op_types)
-            self.assertIn("symbolic_flops", sheets)
-            df_sf = pandas.read_excel(excel_path, sheet_name="symbolic_flops")
-            self.assertIn("op_type", df_sf.columns)
-            self.assertIn("symbolic_flops", df_sf.columns)
+            self.assertEqual(list(df_ns.columns), ["op_type", "count"])
+            self.assertEqual(set(sheets), {"extra", "node_stats"})
 
 
 if __name__ == "__main__":

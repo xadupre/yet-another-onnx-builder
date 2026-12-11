@@ -13,7 +13,7 @@ The adapter normalizes native names to Python strings and dimensions to tuples.
 Read-only ``_known_types``, ``_known_shapes``, and ``_known_ranks`` snapshots
 support diagnostic callers; they are not independent inference caches.
 Anonymous dimensions remain unknown. The wheel currently cannot distinguish an
-unknown rank from a scalar descriptor, so shape/cost mode rejects graph inputs
+unknown rank from a scalar descriptor, so shape mode rejects graph inputs
 without a declared rank.
 
 Constraints and shape-tensor arithmetic stay in the native context.
@@ -30,8 +30,7 @@ legacy Torch builder consumers. Their Python shape implementations are not
 used by ``NativeShapeInference``; inherited convenience methods only support
 formatting and comparison of already inferred descriptors.
 
-For usage, see :ref:`l-howto-shape-inference`. For arithmetic cost formulas,
-see :ref:`l-design-cost`.
+For usage, see :ref:`l-howto-shape-inference`.
 
 .. _l-design-xshape-debugging:
 

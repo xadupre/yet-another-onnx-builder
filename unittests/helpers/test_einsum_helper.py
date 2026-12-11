@@ -225,25 +225,6 @@ class TestDecomposeEinsum2Inputs(ExtTestCase):
     def test_decompose_einsum_symbolic_2(self):
         decompose_einsum_2inputs("abij,abjk->abik", ("A", "B", "I", "K"), ("A", "B", "K", "N"))
 
-    def test_multi_batch_matmul_4d_cost_inference(self):
-        """Cost inference for ``abij,abjk->abik`` with symbolic dims
-        ('A', 'B', 'I', 'K') x ('A', 'B', 'K', 'N') and concrete feeds
-        (2, 3, 16, 32) x (2, 3, 32, 8)."""
-        from yobx.xshape import NativeShapeInference, InferenceMode
-
-        model = decompose_einsum_2inputs(
-            "abij,abjk->abik", ("A", "B", "I", "K"), ("A", "B", "K", "N")
-        )
-        feeds = {
-            "X0": np.ones((2, 3, 16, 32), dtype=np.float32),
-            "X1": np.ones((2, 3, 32, 8), dtype=np.float32),
-        }
-        builder = NativeShapeInference()
-        cost_sym = builder.run_model(model, inference=InferenceMode.COST)
-        cost_conc = builder.evaluate_cost_with_true_inputs(feeds, cost_sym)
-        total = sum(f or 0 for _, f, _ in cost_conc)
-        self.assertGreater(total, 0)
-
     # ------------------------------------------------------------------
     # Higher-rank contractions
     # ------------------------------------------------------------------
@@ -315,90 +296,6 @@ class TestDecomposeEinsum2Inputs(ExtTestCase):
         op_types = {n.op_type for n in model.graph.node}
         self.assertNotIn("Einsum", op_types)
         self.assertIn("MatMul", op_types)
-
-    # ------------------------------------------------------------------
-    # Cost inference for 4-D multi-batch equations
-    # ------------------------------------------------------------------
-
-    def test_cost_inference_4d_multi_batch_decompose_einsum(self):
-        """NativeShapeInference.run_model with InferenceMode.COST must succeed for
-        a 4-D multi-batch equation using decompose_einsum (strategy A)."""
-        from yobx.xshape import NativeShapeInference, InferenceMode
-
-        model = decompose_einsum("abij,abjk->abik", (2, 3, 8, 4), (2, 3, 4, 6))
-        feeds = {
-            "X0": np.ones((2, 3, 8, 4), dtype=np.float32),
-            "X1": np.ones((2, 3, 4, 6), dtype=np.float32),
-        }
-        builder = NativeShapeInference()
-        cost_sym = builder.run_model(model, inference=InferenceMode.COST)
-        cost_conc = builder.evaluate_cost_with_true_inputs(feeds, cost_sym)
-        total = sum(f or 0 for _, f, _ in cost_conc)
-        self.assertGreater(total, 0)
-
-    def test_cost_inference_symbolic_shapes_decompose_einsum(self):
-        """NativeShapeInference.run_model with InferenceMode.COST must succeed for
-        a 4-D multi-batch equation using decompose_einsum (strategy A) with
-        fully symbolic (string) dimension names."""
-        from yobx.xshape import NativeShapeInference, InferenceMode
-
-        # abij,abjk->abik: dims (a,b,i,j) and (a,b,j,k); j is contracting.
-        model = decompose_einsum("abij,abjk->abik", ("A", "B", "I", "J"), ("A", "B", "J", "K"))
-        # Verify symbolic dims are preserved in the ONNX model inputs.
-        dim_params_x0 = [d.dim_param for d in model.graph.input[0].type.tensor_type.shape.dim]
-        self.assertEqual(dim_params_x0[0], "A")
-        self.assertEqual(dim_params_x0[1], "B")
-        feeds = {
-            "X0": np.ones((2, 3, 8, 4), dtype=np.float32),
-            "X1": np.ones((2, 3, 4, 6), dtype=np.float32),
-        }
-        builder = NativeShapeInference()
-        cost_sym = builder.run_model(model, inference=InferenceMode.COST)
-        cost_conc = builder.evaluate_cost_with_true_inputs(feeds, cost_sym)
-        total = sum(f or 0 for _, f, _ in cost_conc)
-        self.assertGreater(total, 0)
-
-    def test_cost_inference_4d_multi_batch_decompose_einsum_2inputs(self):
-        """NativeShapeInference.run_model with InferenceMode.COST must succeed for
-        a 4-D multi-batch equation using decompose_einsum_2inputs (strategy B).
-
-        Symbolic (string) dims are used so the shape builder can propagate
-        expressions through the graph; concrete values are substituted at
-        evaluation time via ``evaluate_cost_with_true_inputs``."""
-        from yobx.xshape import NativeShapeInference, InferenceMode
-
-        model = decompose_einsum_2inputs(
-            "abij,abjk->abik", ("A", "B", "I", "K"), ("A", "B", "K", "L")
-        )
-        feeds = {
-            "X0": np.ones((2, 3, 8, 4), dtype=np.float32),
-            "X1": np.ones((2, 3, 4, 6), dtype=np.float32),
-        }
-        builder = NativeShapeInference()
-        cost_sym = builder.run_model(model, inference=InferenceMode.COST)
-        cost_conc = builder.evaluate_cost_with_true_inputs(feeds, cost_sym)
-        total = sum(f or 0 for _, f, _ in cost_conc)
-        self.assertGreater(total, 0)
-
-    def test_cost_inference_4d_reduction(self):
-        """NativeShapeInference.run_model with InferenceMode.COST must succeed for
-        a 4-D reduction equation using decompose_einsum_2inputs (strategy B).
-
-        Symbolic (string) dims are used so the shape builder can propagate
-        expressions through the graph; concrete values are substituted at
-        evaluation time via ``evaluate_cost_with_true_inputs``."""
-        from yobx.xshape import NativeShapeInference, InferenceMode
-
-        model = decompose_einsum_2inputs("abij,ij->ab", ("A", "B", "I", "J"), ("I", "J"))
-        feeds = {
-            "X0": np.ones((2, 3, 8, 4), dtype=np.float32),
-            "X1": np.ones((8, 4), dtype=np.float32),
-        }
-        builder = NativeShapeInference()
-        cost_sym = builder.run_model(model, inference=InferenceMode.COST)
-        cost_conc = builder.evaluate_cost_with_true_inputs(feeds, cost_sym)
-        total = sum(f or 0 for _, f, _ in cost_conc)
-        self.assertGreater(total, 0)
 
     # ------------------------------------------------------------------
     # Symbolic shapes

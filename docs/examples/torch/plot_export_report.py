@@ -31,12 +31,9 @@ The six sheets are:
     container (written only for *large_model* exports).
 ``node_stats``
     Per-op-type breakdown: how many nodes of each type are in the exported
-    model and the estimated FLOPs for each type.
-``symbolic_flops``
-    Per-node symbolic FLOPs expressions computed by
-    :class:`~yobx.xshape.NativeShapeInference` with ``InferenceMode.COST``.
-    When the model's input shapes contain symbolic dimensions the values are
-    symbolic arithmetic strings; for fully static shapes they are integers.
+    model.
+``discrepancies``
+    Per-input-set comparison results, when recorded in the report.
 """
 
 # %%
@@ -106,7 +103,7 @@ for name, df in sheets.items():
 # the output.  Sheets that are absent (e.g. ``build_stats`` for a
 # standard-size model) are silently skipped.
 
-ordered_sheets = ["extra", "stats", "stats_agg", "node_stats", "symbolic_flops", "build_stats"]
+ordered_sheets = ["extra", "stats", "stats_agg", "node_stats", "build_stats"]
 present = [s for s in ordered_sheets if s in sheets]
 n = len(present)
 

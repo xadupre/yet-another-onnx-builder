@@ -227,8 +227,8 @@ class NativeShapeInference(ShapeBuilder):
             return None
         return tuple(d if d != "" else None for d in tensor.value_as_shape().dims())
 
-    def run_node(self, node, exc=False, cost=True):
-        """Infers a node natively and optionally estimates its arithmetic cost."""
+    def run_node(self, node, exc=False):
+        """Infers a node natively."""
         unknown_rank = [str(name) for name in node.input if str(name) in self._unshaped]
         if unknown_rank:
             raise ValueError(
@@ -236,10 +236,9 @@ class NativeShapeInference(ShapeBuilder):
                 f"scalar; provide input ranks for {unknown_rank}."
             )
         self.context.compute_shape_node(node)
-        return self.estimate_node_flops(node) if cost else None
 
     def run_model(self, model, functions=None, exc=False, inference=InferenceMode.SHAPE):
-        """Runs native inference and optionally returns per-node cost statistics."""
+        """Runs native shape and type inference."""
         if isinstance(inference, str):
             if inference.upper() not in InferenceMode.__members__:
                 raise ValueError(f"Unsupported inference mode {inference!r}.")
@@ -275,17 +274,6 @@ class NativeShapeInference(ShapeBuilder):
                 )
         self.context.compute_shape_model(model)
         self._unshaped.clear()
-        if self._inference == InferenceMode.COST:
-            return [
-                (
-                    str(node.op_type),
-                    self.estimate_node_flops(node),
-                    tuple(
-                        self.get_shape(i) if i and self.has_shape(i) else "?" for i in node.input
-                    ),
-                )
-                for node in model.graph.node
-            ]
         return None
 
     def update_shapes(self, model):
@@ -330,41 +318,6 @@ class NativeShapeInference(ShapeBuilder):
     def get_shape_renamed(self, name):
         """Returns dimensions as resolved by the native engine."""
         return self.get_shape(name)
-
-    def estimate_node_flops(self, node):
-        """Estimates arithmetic cost using only native descriptors and values."""
-        from .cost_inference import estimate_node_flops
-
-        def shape(name: str) -> ONNX_SHAPE | None:
-            if not name or not self.has_shape(name):
-                return None
-            return self.get_shape(name)
-
-        return estimate_node_flops(node, shape, self.value_as_shape)
-
-    def evaluate_cost_with_true_inputs(self, feeds, cost, exc=False):
-        """Evaluates symbolic costs against actual input dimensions."""
-        from onnx_light.onnx_core.expressions import evaluate_expression
-
-        context = {}
-        for name, array in feeds.items():
-            if self.has_shape(name):
-                context.update(
-                    (dim, int(value))
-                    for dim, value in zip(self.get_shape(name), array.shape)
-                    if isinstance(dim, str)
-                )
-        result = []
-        for op, flops, shapes in cost:
-            if isinstance(flops, str):
-                try:
-                    flops = evaluate_expression(flops, context)
-                except RuntimeError:
-                    if exc:
-                        raise
-                    flops = None
-            result.append((op, flops, shapes))
-        return result
 
     def evaluate_shape(self, name: str, context: dict[str, int]) -> tuple[int | None, ...]:
         """Evaluates native expressions and preserves anonymous unknown dimensions."""

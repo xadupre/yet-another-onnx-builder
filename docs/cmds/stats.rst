@@ -2,8 +2,8 @@
 ======================================================
 
 The command analyses an ONNX model and reports the number of nodes per
-operator type together with an estimation of the computational cost (FLOPs).
-Results can be printed to the terminal or saved to a CSV or Excel file.
+operator type. Node counts are printed to the terminal; per-node details,
+including inferred input/output shapes, can be saved to a CSV or Excel file.
 
 Description
 +++++++++++
