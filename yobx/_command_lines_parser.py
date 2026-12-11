@@ -1156,7 +1156,9 @@ def _cmd_stats(argv: List[Any]):
         ), f"Unexpected extension for outname={outname!r}"
         import pandas
 
-        df = pandas.DataFrame(stats["node_stats"])
+        df = pandas.DataFrame(
+            stats["node_stats"], columns=["op_type", "name", "inputs", "outputs"]
+        )
         if outname.endswith(".csv"):
             df.to_csv(outname, index=False)
         else:
