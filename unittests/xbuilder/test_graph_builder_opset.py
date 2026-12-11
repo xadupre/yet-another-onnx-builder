@@ -11,7 +11,7 @@ import numpy as np
 from onnx_light.onnx import TensorProto
 from yobx.ext_test_case import ExtTestCase, has_onnxruntime
 from yobx.reference import ExtendedReferenceEvaluator
-from yobx.xbuilder.graph_builder import GraphBuilder
+from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 TFLOAT = TensorProto.FLOAT
 TINT64 = TensorProto.INT64

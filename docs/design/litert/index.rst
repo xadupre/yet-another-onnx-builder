@@ -49,19 +49,19 @@ The steps in detail:
    object containing a list of
    :class:`~yobx.litert.litert_helper.TFLiteSubgraph` objects, each with its
    tensors and operators.
-3. A fresh :class:`~yobx.xbuilder.GraphBuilder` is created and
+3. A fresh :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` is created and
    :func:`~yobx.litert.convert._convert_subgraph` walks the operator list:
 
    a. **Weight tensors** (tensors that carry buffer data and are not graph
       inputs) are registered as ONNX initializers.
    b. **Input tensors** are registered via
-      :meth:`~yobx.xbuilder.GraphBuilder.make_tensor_input`.
+      :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_input`.
    c. Every operator is dispatched to a registered converter (or to an entry
       in ``extra_converters``).
 
 4. The ONNX outputs are declared with
-   :meth:`~yobx.xbuilder.GraphBuilder.make_tensor_output`.
-5. :meth:`GraphBuilder.to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>` finalises
+   :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_output`.
+5. :meth:`GraphBuilder.to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>` finalises
    and returns the :class:`onnx.ModelProto`.
 
 
@@ -144,7 +144,7 @@ Every op converter follows the same contract:
 =============  =====================================================
 Parameter      Description
 =============  =====================================================
-``g``          :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`
+``g``          :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`
                — call ``g.op.<OpType>(…)`` to emit ONNX nodes.
 ``sts``        ``Dict`` of metadata (currently always ``{}``).
 ``outputs``    ``List[str]`` of pre-allocated output tensor names
@@ -214,7 +214,7 @@ Adding a new built-in converter
     from onnx_light.onnx import TensorProto
     from ..register import register_litert_op_converter
     from ..litert_helper import BuiltinOperator
-    from ...xbuilder import GraphBuilder
+    from ...builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     @register_litert_op_converter(BuiltinOperator.CAST)
     def convert_cast(g: GraphBuilder, sts: dict, outputs: list, op) -> str:

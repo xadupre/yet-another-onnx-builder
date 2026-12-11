@@ -16,7 +16,11 @@ from yobx.ext_test_case import (
     requires_onnxscript,
 )
 from yobx.reference import ExtendedReferenceEvaluator
-from yobx.xbuilder import GraphBuilder, FunctionOptions, OptimizationOptions
+from yobx.builder.onnxlight import (
+    OnnxLightGraphBuilder as GraphBuilder,
+    FunctionOptions,
+    OnnxLightOptimizationOptions as OptimizationOptions,
+)
 from yobx.container import ExtendedModelContainer, ExportArtifact
 
 TFLOAT = TensorProto.FLOAT

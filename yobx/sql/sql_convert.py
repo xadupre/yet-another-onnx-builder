@@ -51,7 +51,7 @@ from .. import DEFAULT_TARGET_OPSET
 from ..container import ExportArtifact
 from ..helpers.to_onnx_helper import _dataframe_to_dtypes, _is_dataframe
 from ..typing import GraphBuilderExtendedProtocol
-from ..xbuilder import GraphBuilder
+from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ._expr import _ExprEmitter
 from .coverage import not_implemented_error
 from .ops import get_sql_op_converter
@@ -137,7 +137,7 @@ def sql_to_onnx_graph(
 
         import numpy as np
         from yobx.helpers.onnx_helper import pretty_onnx
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.sql import sql_to_onnx_graph
 
         g = GraphBuilder(18, ir_version=10)
@@ -188,9 +188,9 @@ def sql_to_onnx(
     the ``SELECT`` clause, in order.
 
     Internally this function creates a fresh
-    :class:`~yobx.xbuilder.GraphBuilder` (or the class supplied via
+    :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` (or the class supplied via
     *builder_cls*), delegates to :func:`sql_to_onnx_graph` to populate it,
-    and then calls :meth:`~yobx.xbuilder.GraphBuilder.to_onnx` to finalise
+    and then calls :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx` to finalise
     the model.
     Use :func:`sql_to_onnx_graph` directly when you need to embed the SQL
     subgraph inside a larger ONNX model you are already building.
@@ -235,8 +235,8 @@ def sql_to_onnx(
 
     :param builder_cls: the graph-builder class (or factory callable) to
         instantiate when creating the internal
-        :class:`~yobx.xbuilder.GraphBuilder`.  Defaults to
-        :class:`~yobx.xbuilder.GraphBuilder`.  Any class that implements
+        :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.  Defaults to
+        :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.  Any class that implements
         the :ref:`builder-api` can be supplied here, e.g. a custom subclass
         that adds extra optimisation passes.
     :param filename: if set, the exported ONNX model is saved to this path and
@@ -330,7 +330,7 @@ def parsed_query_to_onnx_graph(
         ``dtype``.
     :param _finalize: when ``True`` (default) the SELECT output tensors are
         registered as ONNX model outputs via
-        :meth:`~yobx.xbuilder.GraphBuilder.make_tensor_output`.  Pass
+        :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_output`.  Pass
         ``False`` when embedding the conversion in an outer graph (e.g.
         inside an sklearn converter) so that the caller can register the
         outputs itself.

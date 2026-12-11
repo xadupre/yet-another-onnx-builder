@@ -76,12 +76,12 @@ Core / Builder
 
 The core of the library lives in several tightly-coupled sub-packages:
 
-* ``yobx/xbuilder/`` — :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`,
+* ``yobx/xbuilder/`` — :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`,
   the main API for constructing and optimizing ONNX graphs.
   See :ref:`l-design-graph-builder` for a full description.
 * ``yobx/builder/onnxlight/`` — native graph builder bridge that exposes the
   published ``onnx-light`` ``GraphGraph`` optimizer through
-  :class:`~yobx.xbuilder.OptimizationOptions`.
+  :class:`~yobx.builder.onnxlight.OnnxLightOptimizationOptions`.
 * ``yobx/xshape/`` — symbolic shape-expression system used internally by
   ``GraphBuilder``.
   See :ref:`l-design-shape`.

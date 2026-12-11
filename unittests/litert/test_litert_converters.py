@@ -5,7 +5,7 @@ Tests are structured in three groups:
 
 1. Helper utilities (no external deps needed).
 2. Converter unit tests — exercises individual op converters via
-   :class:`~yobx.xbuilder.GraphBuilder` directly, without a real TFLite model.
+   :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` directly, without a real TFLite model.
 3. Integration tests — exercises :func:`~yobx.litert.to_onnx` end-to-end with
    a hand-crafted TFLite FlatBuffer.
 """
@@ -17,7 +17,10 @@ from onnx_light.onnx import TensorProto
 
 from yobx.ext_test_case import ExtTestCase
 from yobx.litert.litert_helper import _make_sample_tflite_model
-from yobx.xbuilder import GraphBuilder, OptimizationOptions
+from yobx.builder.onnxlight import (
+    OnnxLightGraphBuilder as GraphBuilder,
+    OnnxLightOptimizationOptions as OptimizationOptions,
+)
 
 # ---------------------------------------------------------------------------
 # 1. Helper utilities — no external deps

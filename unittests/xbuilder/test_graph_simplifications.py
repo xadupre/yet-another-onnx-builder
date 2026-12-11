@@ -6,7 +6,7 @@ import onnx_light.onnx.numpy_helper as onh
 import onnx_light.onnx.checker as oc
 from onnx_light.onnx import TensorProto
 from yobx.ext_test_case import ExtTestCase
-from yobx.xbuilder.graph_builder import GraphBuilder
+from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from yobx.reference import ExtendedReferenceEvaluator
 
 

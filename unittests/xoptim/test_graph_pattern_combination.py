@@ -6,7 +6,10 @@ from onnx_light.onnx import checker, helper, numpy_helper
 from onnx_light.onnx.reference import ReferenceEvaluator
 
 from yobx.ext_test_case import ExtTestCase
-from yobx.xbuilder.graph_builder import GraphBuilder, OptimizationOptions
+from yobx.builder.onnxlight import (
+    OnnxLightGraphBuilder as GraphBuilder,
+    OnnxLightOptimizationOptions as OptimizationOptions,
+)
 
 
 class TestGraphPatternCombination(ExtTestCase):

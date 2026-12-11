@@ -10,7 +10,8 @@ import numpy as np
 from onnx_light.onnx import TensorProto
 from ...container.model_container import _get_type
 from ...helpers import string_type, make_hash, flatten_object
-from ...xbuilder import FunctionOptions, GraphBuilderTorchProtocol
+from ...builder.onnxlight import FunctionOptions
+from ...typing import GraphBuilderTorchProtocol
 from ...xbuilder._virtual_tensor import VirtualTensor
 from ...xshape._shape_helper import DYNAMIC_SHAPE
 from ...helpers.onnx_helper import onnx_dtype_name
@@ -77,7 +78,7 @@ class FxGraphInterpreter:
         exe_path: str = "",
     ):
         import torch
-        from ...xbuilder import FunctionOptions
+        from ...builder.onnxlight import FunctionOptions
 
         self.torch = torch
         self.builder = graph_builder

@@ -81,7 +81,7 @@ Parameter             Description
 ``target_opset``      ONNX opset version to target.
 ``custom_functions``  Optional dict mapping SQL function names to Python
                       callables for use inside ``select``-level expressions.
-``builder_cls``       :class:`~yobx.xbuilder.GraphBuilder` subclass to use.
+``builder_cls``       :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` subclass to use.
 ``filename``          Optional path to write the model file.
 ``verbose``           Verbosity level (0 = silent).
 ====================  ================================================================

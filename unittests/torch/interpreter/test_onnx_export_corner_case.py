@@ -18,7 +18,7 @@ from yobx.ext_test_case import (
     requires_torch,
     hide_stdout,
 )
-from yobx.xbuilder import OptimizationOptions
+from yobx.builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
 from yobx.torch import ExportOptions
 from yobx.torch.interpreter import to_onnx, Dispatcher, check_model_weights
 from yobx.helpers.onnx_helper import pretty_onnx

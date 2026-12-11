@@ -7,7 +7,10 @@ from onnx_light.onnx import ValueInfoProto
 from .. import DEFAULT_TARGET_OPSET
 from ..container import ExportArtifact
 from ..helpers.onnx_helper import np_dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
-from ..xbuilder import GraphBuilder, OptimizationOptions
+from ..builder.onnxlight import (
+    OnnxLightGraphBuilder as GraphBuilder,
+    OnnxLightOptimizationOptions as OptimizationOptions,
+)
 from .register import get_tf_op_converter
 from .tensorflow_helper import tf_dtype_to_np_dtype
 
@@ -89,7 +92,7 @@ def to_onnx(
         If it includes ``{'com.microsoft': 1}``, the converted model
         may include optimized kernels specific to :epkg:`onnxruntime`.
     :param builder_cls: by default the graph builder is a
-        :class:`yobx.xbuilder.GraphBuilder` but any builder can
+        :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` but any builder can
         be used as long it implements the apis :ref:`builder-api`
         and :ref:`builder-api-make`
     :param verbose: verbosity level (0 = silent)
@@ -306,7 +309,7 @@ def _convert_concrete_function(
     Walks the concrete-function graph and emits equivalent ONNX operations.
 
     :param cf: a :class:`tensorflow.ConcreteFunction`
-    :param g: the :class:`~yobx.xbuilder.GraphBuilder` to populate
+    :param g: the :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` to populate
     :param args: original dummy inputs (used for dtype / shape information)
     :param input_specs: TensorSpec objects used for tracing
     :param verbose: verbosity level

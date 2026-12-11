@@ -5,7 +5,7 @@
 GraphBuilder
 ============
 
-:class:`yobx.xbuilder.GraphBuilder` simplifies the programmatic construction
+:class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` simplifies the programmatic construction
 and optimization of ONNX graphs.  It is the primary tool used to convert a
 :class:`torch.fx.Graph` into a :class:`onnx.ModelProto`, but it can equally
 be used standalone to build or transform any ONNX graph from scratch.
@@ -13,8 +13,7 @@ be used standalone to build or transform any ONNX graph from scratch.
 Class Hierarchy
 ===============
 
-:class:`GraphBuilder <yobx.xbuilder.GraphBuilder>` is an alias for
-:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`. It delegates graph
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` delegates graph
 storage and construction to onnx-light's native ``GraphBuilder``, pattern
 optimization to ``GraphGraph``, and symbolic shape inference to
 ``ShapesContext``. The former Python graph and shape engines are not used
@@ -28,16 +27,16 @@ the reference ``onnx`` package.
 
 Two helper classes round out the public API:
 
-* :class:`FunctionOptions <yobx.xbuilder.FunctionOptions>` — controls whether
+* :class:`FunctionOptions <yobx.builder.onnxlight.FunctionOptions>` — controls whether
   (and how) a sub-graph is exported as a reusable ONNX local function.
-* :class:`OptimizationOptions <yobx.xbuilder.OptimizationOptions>` — selects
+* :class:`OptimizationOptions <yobx.builder.onnxlight.OnnxLightOptimizationOptions>` — selects
   which optimization passes run inside :meth:`to_onnx
-  <yobx.xbuilder.GraphBuilder.to_onnx>`.
+  <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>`.
 
 Protocol API
 ============
 
-:class:`GraphBuilder <yobx.xbuilder.GraphBuilder>` satisfies a hierarchy of
+:class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>` satisfies a hierarchy of
 protocols defined in :mod:`yobx.typing`.  Callers that do not need the
 full concrete class should type-annotate against the narrowest protocol that
 covers the methods they actually use:
@@ -78,13 +77,13 @@ Building a graph from scratch
 The simplest workflow is:
 
 1. Construct a :class:`GraphBuilder` with an opset version.
-2. Call :meth:`make_tensor_input <yobx.xbuilder.GraphBuilder.make_tensor_input>`
+2. Call :meth:`make_tensor_input <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_input>`
    to declare each graph input.
-3. Call :meth:`make_node <yobx.xbuilder.GraphBuilder.make_node>` (or the
+3. Call :meth:`make_node <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_node>` (or the
    short-hand ``g.op.<OpType>(…)`` syntax) to add operators.
-4. Call :meth:`make_tensor_output <yobx.xbuilder.GraphBuilder.make_tensor_output>`
+4. Call :meth:`make_tensor_output <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_output>`
    to declare each graph output.
-5. Call :meth:`to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>` to obtain a
+5. Call :meth:`to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>` to obtain a
    :class:`onnx.ModelProto`.
 
 .. runpython::
@@ -93,7 +92,7 @@ The simplest workflow is:
     import numpy as np
     from yobx._onnx_shim import onnx
     from yobx.helpers.onnx_helper import pretty_onnx
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     TFLOAT = onnx.TensorProto.FLOAT
 
@@ -128,7 +127,7 @@ re-optimized.
 
     from yobx._onnx_shim import onnx
     import onnx_light.onnx.helper as oh
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     TFLOAT = onnx.TensorProto.FLOAT
 
@@ -157,7 +156,7 @@ Initializers
 ============
 
 Initializers (model weights and constants) are added with
-:meth:`make_initializer <yobx.xbuilder.GraphBuilder.make_initializer>`.
+:meth:`make_initializer <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_initializer>`.
 The builder deduplicates small integer arrays automatically: if the same
 value is added twice it returns the name of the first occurrence rather than
 creating a duplicate node.
@@ -167,7 +166,7 @@ creating a duplicate node.
 
     import numpy as np
     from yobx._onnx_shim import onnx
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     TFLOAT = onnx.TensorProto.FLOAT
 
@@ -202,7 +201,7 @@ Native optimization
 .. _l-design-graph-builder-optimization:
 
 ``GraphBuilder`` delegates optimization to the native ``onnx-light``
-``GraphGraph`` engine through :class:`~yobx.xbuilder.OptimizationOptions`
+``GraphGraph`` engine through :class:`~yobx.builder.onnxlight.OnnxLightOptimizationOptions`
 (published as :class:`~yobx.builder.onnxlight.OnnxLightOptimizationOptions`
 in the native bridge).  ``patterns=None`` or ``"default"`` selects the
 wheel's registered standard patterns, an empty sequence disables pattern
@@ -245,10 +244,10 @@ represented as strings (e.g. ``"batch"``, ``"seq"``).  For graphs that are
 later exported for dynamic-shape inference with ``torch.export``, the builder
 accepts a ``dynamic_shapes`` dictionary that maps input names to per-axis
 dimension objects (:class:`torch.export.Dim` or :class:`WrapDim
-<yobx.xbuilder.GraphBuilder.WrapDim>`).
+<yobx.builder.onnxlight.OnnxLightGraphBuilder.WrapDim>`).
 
 :meth:`register_dynamic_objects_from_shape
-<yobx.xbuilder.GraphBuilder.register_dynamic_objects_from_shape>`
+<yobx.builder.onnxlight.OnnxLightGraphBuilder.register_dynamic_objects_from_shape>`
 registers any string dimension names encountered in a shape so that they are
 tracked as symbolic dimensions.
 
@@ -256,7 +255,7 @@ tracked as symbolic dimensions.
     :showcode:
 
     from yobx._onnx_shim import onnx
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     TFLOAT = onnx.TensorProto.FLOAT
 
@@ -280,9 +279,9 @@ tracked as symbolic dimensions.
 Optimizations
 =============
 
-:meth:`to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>` delegates optimization to
+:meth:`to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>` delegates optimization to
 the native ``onnx-light`` ``GraphGraph`` engine through
-:class:`OptimizationOptions <yobx.xbuilder.OptimizationOptions>`.
+:class:`OptimizationOptions <yobx.builder.onnxlight.OnnxLightOptimizationOptions>`.
 
 Only the native pattern selection knobs are exposed here:
 
@@ -340,7 +339,7 @@ Optimization report
 ===================
 
 Passing ``return_optimize_report=True`` to
-:meth:`to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>` returns an
+:meth:`to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>` returns an
 :class:`~yobx.container.ExportArtifact` whose ``report.stats`` list contains one
 entry per native rewrite.  Each entry records the rewrite name, the number of
 nodes added or removed, and the time spent in that rewrite.
@@ -441,14 +440,14 @@ Local functions
 
 A sub-graph can be exported as a reusable ONNX local function (a
 ``FunctionProto``) by passing a :class:`FunctionOptions
-<yobx.xbuilder.FunctionOptions>` instance to
-:meth:`to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>`.
+<yobx.builder.onnxlight.FunctionOptions>` instance to
+:meth:`to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>`.
 
 .. runpython::
     :showcode:
 
     from yobx._onnx_shim import onnx
-    from yobx.xbuilder import GraphBuilder, FunctionOptions
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder, FunctionOptions
 
     TFLOAT = onnx.TensorProto.FLOAT
 
@@ -475,7 +474,7 @@ A sub-graph can be exported as a reusable ONNX local function (a
 Debugging GraphBuilder with Environment Variables
 =================================================
 
-:class:`GraphBuilder <yobx.xbuilder.GraphBuilder>` respects several
+:class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>` respects several
 environment variables that help narrow down construction or optimization
 problems:
 
@@ -516,7 +515,7 @@ returns a detailed text dump of the builder's internal state (known shapes,
 types, ranks, constants, and node list) which can be printed or logged whenever
 an assertion fails.
 
-:meth:`pretty_text <yobx.xbuilder.GraphBuilder.pretty_text>` returns a
+:meth:`pretty_text <yobx.builder.onnxlight.OnnxLightGraphBuilder.pretty_text>` returns a
 human-readable representation of the whole graph (inputs, initializers, nodes,
 outputs) and is useful for quick visual inspection:
 
@@ -525,7 +524,7 @@ outputs) and is useful for quick visual inspection:
 
     from yobx._onnx_shim import onnx
     import onnx_light.onnx.helper as oh
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     TFLOAT = onnx.TensorProto.FLOAT
 
@@ -556,10 +555,10 @@ outputs) and is useful for quick visual inspection:
     :class:`GraphBuilderTorchProtocol <yobx.typing.GraphBuilderTorchProtocol>`,
     :class:`OpsetProtocol <yobx.typing.OpsetProtocol>` —
     formal protocol interfaces satisfied by
-    :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`.
+    :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`.
 
     :ref:`l-design-expected-api` — the full list of methods and attributes
     every graph builder must expose for use with :func:`~yobx.sklearn.to_onnx`.
 
     :ref:`l-design-graph-builder-optimization` — how native optimization
-    selects registered pattern names through :class:`~yobx.xbuilder.OptimizationOptions`.
+    selects registered pattern names through :class:`~yobx.builder.onnxlight.OnnxLightOptimizationOptions`.

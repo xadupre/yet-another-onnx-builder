@@ -223,7 +223,7 @@ Or embedded into a larger graph using
 
     import numpy as np
     from onnx_light.onnx import TensorProto
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
     from yobx.xtracing import trace_numpy_function
     from yobx.helpers.onnx_helper import pretty_onnx
 

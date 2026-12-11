@@ -27,7 +27,7 @@ from yobx.torch import ExportOptions
 from yobx.torch.torch_helper import torch_dtype_to_onnx_dtype
 from yobx.torch.interpreter import to_onnx
 from yobx.torch.interpreter._torch_helper import _tune_thresholds_histc
-from yobx.xbuilder import OptimizationOptions
+from yobx.builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
 from yobx.helpers import string_type
 
 

@@ -18,7 +18,7 @@ class ExportReport:
     Holds statistics and metadata gathered during an ONNX export.
 
     The :attr:`_stats` attribute stores the per-pattern optimization statistics
-    returned by :meth:`~yobx.xbuilder.GraphBuilder.to_onnx` when called
+    returned by :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx` when called
     with ``return_optimize_report=True``.  Each element of the list is a
     dict with at least the keys ``"pattern"``, ``"added"``, ``"removed"``,
     and ``"time_in"``.
@@ -411,10 +411,10 @@ class ExportReport:
 class FunctionPieces:
     """
     Holds the function-specific data produced by
-    :meth:`~yobx.xbuilder.GraphBuilder._to_onnx_function`.
+    :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder._to_onnx_function`.
 
     An instance of this class is stored as :attr:`ExportArtifact.function`
-    when :meth:`~yobx.xbuilder.GraphBuilder.to_onnx` is called with
+    when :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx` is called with
     ``function_options.export_as_function=True``.  It is ``None`` for regular
     model exports.
 
@@ -422,7 +422,7 @@ class FunctionPieces:
         initializers_name : list[str] | None
             Ordered list of extra input names that were promoted from
             initializers into function inputs when ``return_initializer=True``
-            was set in :class:`~yobx.xbuilder.FunctionOptions`.  ``None``
+            was set in :class:`~yobx.builder.onnxlight.FunctionOptions`.  ``None``
             when no initializers were promoted.
         initializers_dict : dict[str, Any] | None
             Mapping from (possibly renamed) initializer name to tensor value

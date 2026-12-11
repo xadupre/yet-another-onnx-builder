@@ -21,7 +21,7 @@ class TestGraphBackendSelection(unittest.TestCase):
     def test_numpy_builder_factory(self):
         """Uses a supplied builder factory for NumPy tracing."""
         from yobx.sql import to_onnx as sql_to_onnx
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         x = np.array([1, 2], dtype=np.float32)
         factory = Mock(wraps=GraphBuilder)

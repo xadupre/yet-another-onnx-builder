@@ -161,7 +161,7 @@ a :class:`onnx.GraphProto` in this mode:
 .. seealso::
 
     :ref:`l-design-graph-builder` — the :class:`GraphBuilder
-    <yobx.xbuilder.GraphBuilder>` API for building and optimizing ONNX graphs
+    <yobx.builder.onnxlight.OnnxLightGraphBuilder>` API for building and optimizing ONNX graphs
     programmatically, which is more feature-rich but lower-level.
 
     :ref:`l-design-translate` — translating an existing ``onnx.ModelProto``

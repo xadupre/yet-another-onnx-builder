@@ -47,19 +47,19 @@ The steps in detail:
 3. :func:`get_concrete_function` traces the model with those specs,
    yielding a :class:`tensorflow.ConcreteFunction` whose ``graph``
    exposes every individual TF operation in execution order.
-4. A fresh :class:`~yobx.xbuilder.GraphBuilder` is created and
+4. A fresh :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` is created and
    :func:`_convert_concrete_function` walks the op list:
 
    a. **Captured variables** (model weights) are seeded as ONNX
       initializers.
    b. **Placeholder ops** that correspond to real inputs are registered
       via :meth:`make_tensor_input
-      <yobx.xbuilder.GraphBuilder.make_tensor_input>`.
+      <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_input>`.
    c. Every other op is dispatched to a registered converter (or to an
       entry in ``extra_converters``).
 5. The ONNX outputs are declared with :meth:`make_tensor_output
-   <yobx.xbuilder.GraphBuilder.make_tensor_output>`.
-6. :meth:`GraphBuilder.to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>`
+   <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_output>`.
+6. :meth:`GraphBuilder.to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>`
    finalises and returns the :class:`onnx.ModelProto`.
 
 Quick example (Keras)
@@ -136,7 +136,7 @@ single op-type string or a tuple of strings:
 .. code-block:: python
 
     from yobx.tensorflow.register import register_tf_op_converter
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 
     @register_tf_op_converter(("MyOp", "MyOpV2"))
@@ -168,7 +168,7 @@ Every op converter follows the same contract:
 =============  =====================================================
 Parameter      Description
 =============  =====================================================
-``g``          :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`
+``g``          :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`
                — call ``g.op.<OpType>(…)`` to emit ONNX nodes.
 ``sts``        ``Dict`` of metadata (currently always ``{}``).
 ``outputs``    ``List[str]`` of pre-allocated output tensor names
@@ -254,7 +254,7 @@ To extend the built-in op coverage:
     import numpy as np
     from onnx_light.onnx import TensorProto
     from ..register import register_tf_op_converter
-    from ...xbuilder import GraphBuilder
+    from ...builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 
     @register_tf_op_converter("Sum")

@@ -53,7 +53,7 @@ class TestAdditiveChi2Sampler(ExtTestCase):
         from yobx.sklearn.kernel_approximation.additive_chi2_sampler import (
             sklearn_additive_chi2_sampler,
         )
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         X = self._make_data()
         estimator = AdditiveChi2Sampler(sample_steps=2).fit(X)

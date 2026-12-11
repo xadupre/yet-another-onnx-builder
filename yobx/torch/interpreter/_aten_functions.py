@@ -36,7 +36,7 @@ from ...xshape._shape_helper import (
     DYNAMIC_SHAPE,
 )
 from ..torch_helper import onnx_dtype_to_torch_dtype, torch_dtype_to_onnx_dtype
-from ...xbuilder.graph_builder import GraphBuilder
+from ...builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ._exceptions import FunctionNotFoundError
 
 _FLOAT8_TYPES = {

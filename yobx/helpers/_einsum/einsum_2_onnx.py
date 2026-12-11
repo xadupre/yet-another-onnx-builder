@@ -442,9 +442,9 @@ def decompose_einsum_2inputs(
     # Optimize: remove identity nodes, constant-fold shape arithmetic,
     # and apply pattern rewrites (e.g. Transpose+MatMul fusion).
     # Skip optimization for scalar output to avoid pattern-rewrite edge cases.
-    # Import deferred to avoid a circular import with yobx.xbuilder.
+    # Import deferred to avoid a circular import with yobx.builder.onnxlight.
     if rhs:
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         gb = GraphBuilder(model, verbose=0)
         artifact = gb.to_onnx(optimize=True)

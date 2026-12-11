@@ -9,7 +9,7 @@ from yobx.reference import ExtendedReferenceEvaluator
 from sklearn.pipeline import FeatureUnion, Pipeline
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
 from sklearn.linear_model import LogisticRegression
-from yobx.xbuilder import FunctionOptions
+from yobx.builder.onnxlight import FunctionOptions
 from yobx.sklearn import to_onnx
 
 

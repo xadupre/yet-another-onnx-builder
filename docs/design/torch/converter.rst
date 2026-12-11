@@ -30,7 +30,7 @@ different design priorities.
    * - **ATen → ONNX translation**
      - Custom :class:`~yobx.torch.interpreter.interpreter.FxGraphInterpreter`
        that walks the FX graph node-by-node and emits ONNX ops directly into a
-       :class:`~yobx.xbuilder.GraphBuilder`
+       :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`
      - Uses `onnxscript <https://microsoft.github.io/onnxscript/>`_ as the
        intermediate representation for ATen-to-ONNX mappings
    * - **Export strategy**
@@ -95,7 +95,7 @@ multi-stage pipeline:
 2. **Interpret** — walk every node of the FX graph and translate it into a
    sequence of ONNX operations via :class:`~yobx.torch.interpreter.interpreter.FxGraphInterpreter`.
 3. **Optimise** — run the ONNX graph through the optimiser shipped in
-   :class:`~yobx.xbuilder.GraphBuilder` to fold constants, remove redundant
+   :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` to fold constants, remove redundant
    casts, and simplify shapes.
 
 Pipeline overview
@@ -232,7 +232,7 @@ FxGraphInterpreter
 :class:`~yobx.torch.interpreter.interpreter.FxGraphInterpreter` is the heart
 of the converter.  It walks the :class:`torch.fx.Graph` node by node and
 translates each node into one or more ONNX operators appended to the
-:class:`~yobx.xbuilder.GraphBuilder`.
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 
 Node kinds and their handlers
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -306,7 +306,7 @@ conversion of a particular op should be replaced.
 .. code-block:: python
 
     from yobx.torch.interpreter import Dispatcher, to_onnx
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     def my_relu(g: GraphBuilder, sts, outputs, x):
         return g.op.Relu(x, outputs=outputs)
@@ -321,16 +321,16 @@ discover missing converters during development.
 GraphBuilder
 ------------
 
-The :class:`~yobx.xbuilder.GraphBuilder` accumulates ONNX ops and is
+The :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` accumulates ONNX ops and is
 responsible for:
 
 * **Type and shape propagation** — every result tensor is given an ONNX type
   and, when possible, a concrete or symbolic shape.
 * **Optimisation** — constant folding, cast elimination, identity removal,
   and other peephole passes controlled by
-  :class:`~yobx.xbuilder.OptimizationOptions`.
+  :class:`~yobx.builder.onnxlight.OnnxLightOptimizationOptions`.
 * **Serialisation** — once all nodes have been appended,
-  :meth:`~yobx.xbuilder.GraphBuilder.to_onnx` serialises the accumulated
+  :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx` serialises the accumulated
   state into an :class:`onnx.ModelProto`.
 
 Large models
@@ -375,7 +375,7 @@ module hierarchy in the ONNX graph and can reduce model size when the same
 submodule type is reused many times.
 
 The granularity is controlled by the ``function_options`` parameter (a
-:class:`~yobx.xbuilder.FunctionOptions` instance) which specifies, among
+:class:`~yobx.builder.onnxlight.FunctionOptions` instance) which specifies, among
 other things, how initializers inside local functions should be represented
 (as constants inlined into the function body or as additional function
 inputs).
@@ -420,6 +420,6 @@ See also
   and dynamic shapes.
 * :ref:`l-graphbuilder-debugging-env` — ``GraphBuilder`` debugging environment
   variables.
-* :class:`yobx.xbuilder.GraphBuilder` — the underlying ONNX graph builder.
+* :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` — the underlying ONNX graph builder.
 * :class:`yobx.torch.export_options.ExportOptions` — all export strategy options.
 * :func:`yobx.torch.interpreter.to_onnx` — the public conversion API.

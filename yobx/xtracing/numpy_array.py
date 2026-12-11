@@ -2,7 +2,7 @@
 Proxy class for tracing numpy operations and converting them to ONNX.
 
 Each :class:`NumpyArray` wraps an ONNX tensor name inside a
-:class:`~yobx.xbuilder.GraphBuilder`.  Arithmetic operators, numpy ufuncs and
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.  Arithmetic operators, numpy ufuncs and
 numpy array-functions performed on a :class:`NumpyArray` are recorded as ONNX
 nodes in the underlying graph so that the resulting computation graph can
 later be exported to an ONNX model.
@@ -110,7 +110,8 @@ def _get_g(*args: Any):
 
 def _to_onnx_arg(value: Any, g, ref_dtype=None) -> Any:
     """
-    Convert *value* to an argument accepted by :class:`~yobx.xbuilder.graph_builder_opset.Opset`.
+    Convert *value* to an argument accepted by
+    :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilderOpset`.
 
     * :class:`NumpyArray` → returned as-is (Opset extracts ``.name``)
     * :class:`numpy.ndarray` → returned as-is (Opset converts to initializer)
@@ -148,7 +149,7 @@ class NumpyArray:
     converter when the input array is replaced by a symbolic placeholder.
     Every arithmetic operation, ufunc call, or reduction performed on a
     :class:`NumpyArray` is recorded as an ONNX node in the underlying
-    :class:`~yobx.xbuilder.GraphBuilder`.
+    :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 
     The class follows the `Python Array API standard
     <https://data-apis.org/array-api/latest/>`_ and the numpy ``__array_ufunc__``
@@ -156,7 +157,7 @@ class NumpyArray:
     traced without modification.
 
     :param name: ONNX tensor name (a string handle in the graph).
-    :param graph_builder: the :class:`~yobx.xbuilder.GraphBuilder` that owns
+    :param graph_builder: the :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` that owns
         the graph being built.
     :param dtype: optional numpy dtype for the tensor; used when creating
         scalar constants from Python literals.

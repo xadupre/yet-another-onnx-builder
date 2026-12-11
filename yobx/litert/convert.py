@@ -6,7 +6,10 @@ import numpy as np
 from yobx._onnx_shim import onnx
 from .. import DEFAULT_TARGET_OPSET
 from ..container import ExportArtifact
-from ..xbuilder import GraphBuilder, OptimizationOptions
+from ..builder.onnxlight import (
+    OnnxLightGraphBuilder as GraphBuilder,
+    OnnxLightOptimizationOptions as OptimizationOptions,
+)
 from .litert_helper import BuiltinOperator, TFLiteOperator, TFLiteSubgraph, parse_tflite_model
 from .register import get_litert_op_converter
 
@@ -53,7 +56,7 @@ def to_onnx(
         domain (``""``) or a ``Dict[str, int]`` mapping domain names to
         versions.
     :param builder_cls: by default the graph builder is a
-        :class:`yobx.xbuilder.GraphBuilder` but any builder can be used
+        :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` but any builder can be used
         as long it implements the :ref:`builder-api`.
     :param verbose: verbosity level (0 = silent).
     :param extra_converters: optional mapping from

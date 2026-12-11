@@ -4,7 +4,7 @@ import numpy as np
 from sklearn.tree import DecisionTreeRegressor
 
 from yobx.sklearn import ConvertOptions, SklearnOnnxLightGraphBuilder, to_onnx
-from yobx.xbuilder import FunctionOptions
+from yobx.builder.onnxlight import FunctionOptions
 
 
 class TestSklearnOnnxLightGraphBuilder(unittest.TestCase):

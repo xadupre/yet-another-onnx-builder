@@ -11,7 +11,7 @@ from yobx.ext_test_case import (
     skipif_ci_windows,
     requires_onnxruntime,
 )
-from yobx.xbuilder import OptimizationOptions
+from yobx.builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
 from yobx.torch.interpreter import to_onnx
 from yobx.helpers.onnx_helper import pretty_onnx
 

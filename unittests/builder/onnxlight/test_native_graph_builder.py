@@ -190,7 +190,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 numpy.testing.assert_array_equal(actual, numpy.array([25, 26], dtype=dtype))
 
     def test_native_function_export_constants_and_parameters(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         builder = self.make_builder(18, as_function=True)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 4))
@@ -245,7 +245,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 numpy.testing.assert_allclose(actual, numpy.sin(x) + x)
 
     def test_native_local_function_division_by_constant(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         for reciprocal in (False, True):
             for inline in (False, True):
@@ -282,7 +282,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                     numpy.testing.assert_array_equal(actual, expected)
 
     def test_native_local_function_converter_registration(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         function = self.make_builder(18, as_function=True)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 4))
@@ -309,7 +309,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 numpy.testing.assert_array_equal(actual, feeds["A"] @ weights)
 
     def test_native_local_function_renames_exact_division(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         function = self.make_builder(18, as_function=True)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, ("n",))
@@ -330,7 +330,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 self.assertEqual(builder.get_shape("B"), (2, expected))
 
     def test_native_local_function_with_explicit_output_annotations(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         opsets = {"": 18, "custom": 1}
         function = self.make_builder(opsets, as_function=True)
@@ -376,7 +376,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
 
     def test_inlining_preserves_native_rotary_fusions(self):
         from yobx.builder.onnxlight import OnnxLightOptimizationOptions
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         values = numpy.arange(48, dtype=numpy.float32).reshape(1, 2, 3, 8) / 48
         cos_half = numpy.full((1, 1, 3, 4), 0.8, dtype=numpy.float32)
@@ -464,7 +464,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
 
     def test_inlining_preserves_native_attention_fusion(self):
         from yobx.builder.onnxlight import OnnxLightOptimizationOptions
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         builder = self.make_builder(
             24, optimization_options=OnnxLightOptimizationOptions(["FunctionAttention"])
@@ -514,7 +514,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         numpy.testing.assert_allclose(actual, expected, rtol=1e-6, atol=1e-6)
 
     def test_native_local_function_merge_and_rename(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         function = self.make_builder(18, as_function=True)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
@@ -540,7 +540,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(len(builder.functions), 2)
 
     def test_native_local_function_merge_requires_matching_descriptors(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         def make_function(rows):
             function = self.make_builder(18, as_function=True)
@@ -571,7 +571,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(builder.get_shape("Y5"), (5, 3))
 
     def test_native_nested_functions_and_imported_annotations(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         leaf = self.make_builder(18, as_function=True)
         leaf.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
@@ -623,7 +623,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_native_nested_function_name_collisions(self):
         """Renames generated functions and their callers without merging distinct constants."""
         from onnx_light.onnx import helper, numpy_helper
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         for domain in ("onnx.light.rewriting", "custom.nested"):
             with self.subTest(domain=domain):
@@ -762,7 +762,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 )
 
     def test_native_nested_function_merge_rejects_conflicting_body(self):
-        from yobx.xbuilder.function_options import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
 
         def make_wrapper(bias):
             leaf = self.make_builder(18, as_function=True)

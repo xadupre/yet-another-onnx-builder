@@ -22,7 +22,7 @@ from yobx.ext_test_case import (
     requires_transformers,
     skipif_ci_windows,
 )
-from yobx.xbuilder import OptimizationOptions
+from yobx.builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
 
 
 class TestOptimizationUntrainedTorchModel(ExtTestCase):

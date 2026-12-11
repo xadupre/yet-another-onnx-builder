@@ -26,19 +26,25 @@ class TestNativeOnly(unittest.TestCase):
             sys.meta_path.insert(0, NoReferenceOnnx())
             from onnx_light import onnx
             from onnx_light.onnx_core.graph_builder import GraphBuilder as NativeBuilder
-            from yobx.xbuilder import GraphBuilder, OptimizationOptions
-            from yobx.xbuilder.graph_builder_opset import Opset
+            from yobx.builder.onnxlight import (
+                OnnxLightGraphBuilder as GraphBuilder,
+                OnnxLightOptimizationOptions as OptimizationOptions,
+            )
+            from yobx.builder.onnxlight import OnnxLightGraphBuilderOpset as Opset
             from yobx.container import ExportArtifact
+            import yobx.xbuilder
             import yobx.xshape
 
             assert not hasattr(yobx.xshape, "Basic" + "ShapeBuilder")
+            assert not hasattr(yobx.xbuilder, "GraphBuilder")
+            assert not hasattr(yobx.xbuilder, "OptimizationOptions")
             builder = GraphBuilder(
                 18, ir_version=8,
                 optimization_options=OptimizationOptions(patterns=["TransposeTranspose"])
             )
             assert isinstance(builder.inner_builder, NativeBuilder)
             assert type(builder.op) is Opset
-            assert importlib.util.find_spec("yobx.xbuilder.order_optim") is None
+            assert importlib.util.find_spec("yobx.xbuilder.graph_builder") is None
             builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
             transposed = builder.op.Transpose("X", perm=[1, 0])
             output = builder.op.Transpose(transposed, perm=[1, 0])

@@ -3,7 +3,7 @@ Standalone tracing of numpy functions to ONNX models.
 
 :func:`trace_numpy_function` is the low-level converter-API function that
 records numpy operations as ONNX nodes in an existing
-:class:`~yobx.xbuilder.GraphBuilder`.
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 
 :func:`trace_numpy_to_onnx` is the high-level entry point that creates a new
 graph, calls :func:`trace_numpy_function`, and returns a self-contained
@@ -31,7 +31,7 @@ def trace_numpy_function(
     numpy operations as ONNX nodes in *g*.
 
     This function follows the same API convention as other converters in this
-    package: it takes an existing :class:`~yobx.xbuilder.GraphBuilder`, the
+    package: it takes an existing :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`, the
     scikit-learn shape/type dictionary *sts*, the desired output tensor names,
     and then the callable and input tensor names.
 
@@ -54,7 +54,7 @@ def trace_numpy_function(
         :showcode:
 
         from yobx.helpers.onnx_helper import pretty_onnx
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.xtracing import trace_numpy_function
         import numpy as np
         from onnx_light.onnx import TensorProto

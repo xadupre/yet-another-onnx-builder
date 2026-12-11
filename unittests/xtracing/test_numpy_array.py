@@ -18,7 +18,7 @@ class TestNumpyArray(ExtTestCase):
     def test_trace_numpy_function_basic(self):
         """trace_numpy_function should work with an existing GraphBuilder."""
         from onnx_light.onnx import TensorProto
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.xtracing import trace_numpy_function
 
         def f(X):
@@ -39,7 +39,7 @@ class TestNumpyArray(ExtTestCase):
     def test_trace_numpy_function_multiple_outputs(self):
         """trace_numpy_function raises when output count mismatches."""
         from onnx_light.onnx import TensorProto
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.xtracing import trace_numpy_function
 
         def f(X):
@@ -58,7 +58,7 @@ class TestNumpyArray(ExtTestCase):
     def test_expand_dims_method(self):
         """NumpyArray.expand_dims adds a size-1 dimension."""
         from onnx_light.onnx import TensorProto
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.xtracing.numpy_array import NumpyArray
 
         g = GraphBuilder({"": 21, "ai.onnx.ml": 1})
@@ -166,7 +166,7 @@ class TestNumpyArray(ExtTestCase):
     def test_trace_numpy_function_two_outputs(self):
         """trace_numpy_function should correctly handle functions returning tuples."""
         from onnx_light.onnx import TensorProto
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.xtracing import trace_numpy_function
 
         def f(X):

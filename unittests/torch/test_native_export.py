@@ -39,15 +39,27 @@ class TestNativeTorchExport(unittest.TestCase):
 
     def test_public_builder_imports_are_native(self):
         from yobx.builder.onnxlight import OnnxLightGraphBuilder, OnnxLightOptimizationOptions
-        from yobx.xbuilder import GraphBuilder
-        from yobx.xbuilder.graph_builder import GraphBuilder as DirectGraphBuilder
-        from yobx.xbuilder.optimization_options import OptimizationOptions
 
-        self.assertIs(GraphBuilder, OnnxLightGraphBuilder)
-        self.assertIs(DirectGraphBuilder, OnnxLightGraphBuilder)
-        self.assertIs(OptimizationOptions, OnnxLightOptimizationOptions)
-        options = OptimizationOptions(constant_folding=False)
+        self.assertIsNotNone(OnnxLightGraphBuilder)
+        self.assertIsNotNone(OnnxLightOptimizationOptions)
+        options = OnnxLightOptimizationOptions(constant_folding=False)
         self.assertFalse(options.constant_folding)
+        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.graph_builder"))
+        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.graph_builder_opset"))
+        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.optimization_options"))
+        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.infer_shapes_options"))
+        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.function_options"))
+        import yobx.xbuilder
+
+        for name in (
+            "TEMPLATE_TYPE",
+            "GraphBuilder",
+            "OptimizationOptions",
+            "FunctionOptions",
+            "InferShapesOptions",
+            "GraphBuilderTorchProtocol",
+        ):
+            self.assertFalse(hasattr(yobx.xbuilder, name))
 
     def test_linear_relu_dynamic_batch(self):
         import torch

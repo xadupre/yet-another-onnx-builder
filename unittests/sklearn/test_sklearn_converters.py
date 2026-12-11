@@ -892,7 +892,7 @@ class TestSklearnConvertersBasicInvocation(ExtTestCase):
         self._y_reg = np.abs(rng.standard_normal(20).astype(np.float32)) + 1
 
     def _make_graph_builder(self):
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         return GraphBuilder({"": 20, "ai.onnx.ml": 5})
 

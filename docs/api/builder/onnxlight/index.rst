@@ -12,3 +12,4 @@ Native graph-builder bridge built on the published ``onnx-light`` wheel.
     :caption: modules
 
     bridge_graph_builder
+    function_options

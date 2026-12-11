@@ -7,5 +7,5 @@ class OnnxScriptGraphBuilder:
     def __init__(self, *args, **kwargs):
         raise NotImplementedError(
             "The onnxscript builder requires the removed reference ONNX dependency. "
-            "Use yobx.xbuilder.GraphBuilder, backed by onnx-light."
+            "Use yobx.builder.onnxlight.OnnxLightGraphBuilder, backed by onnx-light."
         )

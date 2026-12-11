@@ -8,7 +8,7 @@ from onnx_light import onnx
 from yobx.ext_test_case import ExtTestCase, has_onnxruntime
 from yobx.torch.interpreter.graph_builder import TorchOnnxLightGraphBuilder
 from yobx.xbuilder._wrap_dim import WrapDim
-from yobx.xbuilder.function_options import FunctionOptions
+from yobx.builder.onnxlight import FunctionOptions
 
 
 class TestTorchOnnxLightGraphBuilder(ExtTestCase):

@@ -964,7 +964,7 @@ class TestPostProcessExportedProgram(ExtTestCase):
 
         from yobx.torch.interpreter._aten_functions import aten__scaled_mm_v2
         from yobx.torch.torch_helper import torch_dtype_to_onnx_dtype
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         inputs = self._scaled_mm_inputs()
         x, y, scale_a, scale_b = inputs

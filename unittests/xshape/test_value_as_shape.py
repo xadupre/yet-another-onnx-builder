@@ -5,7 +5,7 @@ import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
 from yobx.ext_test_case import ExtTestCase
 from yobx.xshape import NativeShapeInference
-from yobx.xbuilder import GraphBuilder
+from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 
 class TestValueAsShape(ExtTestCase):

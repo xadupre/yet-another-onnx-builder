@@ -1,5 +1,5 @@
 from typing import Any, Dict, List, Optional, Tuple
-from ...xbuilder.graph_builder import GraphBuilder
+from ...builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 T = str
 

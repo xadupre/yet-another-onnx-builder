@@ -1,7 +1,7 @@
 """
 Unit tests for the function_options feature of yobx.sklearn.to_onnx.
 
-When ``function_options`` (a :class:`~yobx.xbuilder.FunctionOptions`) is
+When ``function_options`` (a :class:`~yobx.builder.onnxlight.FunctionOptions`) is
 provided every non-container estimator is exported as a separate ONNX local
 function.  Pipeline and ColumnTransformer are treated as orchestrators —
 their individual steps/sub-transformers each become a local function.
@@ -15,7 +15,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import MinMaxScaler, StandardScaler
-from yobx.xbuilder import FunctionOptions
+from yobx.builder.onnxlight import FunctionOptions
 from yobx.sklearn import to_onnx
 
 
