@@ -19,6 +19,7 @@ yobx.torch
     input_observer
     patch
     patch_enum
+    shape_helper
     tiny_models
     torch_helper
     tracing
