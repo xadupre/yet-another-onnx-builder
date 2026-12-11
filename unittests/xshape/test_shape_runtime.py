@@ -29,7 +29,7 @@ class TestNativeShapeValues(unittest.TestCase):
         for op, x, y, expected in cases:
             with self.subTest(op=op, x=x, y=y):
                 inference = self.context({"X": x, "Y": y})
-                inference.run_node(helper.make_node(op, ["X", "Y"], ["Z"]), cost=False)
+                inference.run_node(helper.make_node(op, ["X", "Y"], ["Z"]))
                 self.assertEqual(inference.value_as_shape("Z"), expected)
                 self.assertEqual(inference.get_shape("Z"), (max(len(x), len(y)),))
 
@@ -37,7 +37,7 @@ class TestNativeShapeValues(unittest.TestCase):
         for op in ("Identity", "Abs"):
             with self.subTest(op=op):
                 inference = self.context({"X": [2, 3, 4]})
-                inference.run_node(helper.make_node(op, ["X"], ["Y"]), cost=False)
+                inference.run_node(helper.make_node(op, ["X"], ["Y"]))
                 # The wheel does not propagate shape values through these operators.
                 self.assertIsNone(inference.value_as_shape("Y"))
                 self.assertEqual(inference.get_shape("Y"), (3,))
@@ -48,8 +48,8 @@ class TestNativeShapeValues(unittest.TestCase):
         inference.set_shape("X", (2,))
         inference.set_value_shape("X", ("N", 3))
         inference.set_constant("one", numpy_helper.from_array(np.array([1], dtype=np.int64)))
-        inference.run_node(helper.make_node("Identity", ["X"], ["Y"]), cost=False)
-        inference.run_node(helper.make_node("Add", ["X", "one"], ["Z"]), cost=False)
+        inference.run_node(helper.make_node("Identity", ["X"], ["Y"]))
+        inference.run_node(helper.make_node("Add", ["X", "one"], ["Z"]))
         self.assertIsNone(inference.value_as_shape("Y"))
         self.assertEqual(inference.value_as_shape("Z"), ("N+1", 4))
 
@@ -62,14 +62,12 @@ class TestNativeShapeValues(unittest.TestCase):
         ):
             with self.subTest(indices=indices):
                 inference = self.context({"X": [2, 3, 4], "indices": indices})
-                inference.run_node(
-                    helper.make_node("Gather", ["X", "indices"], ["Y"]), cost=False
-                )
+                inference.run_node(helper.make_node("Gather", ["X", "indices"], ["Y"]))
                 self.assertEqual(inference.value_as_shape("Y"), expected)
 
     def test_concat(self):
         inference = self.context({"X": [2, 3], "Y": [4]})
-        inference.run_node(helper.make_node("Concat", ["X", "Y"], ["Z"], axis=0), cost=False)
+        inference.run_node(helper.make_node("Concat", ["X", "Y"], ["Z"], axis=0))
         self.assertEqual(inference.value_as_shape("Z"), (2, 3, 4))
 
     def test_slice_values(self):
@@ -89,16 +87,15 @@ class TestNativeShapeValues(unittest.TestCase):
                     }
                 )
                 inference.run_node(
-                    helper.make_node("Slice", ["X", "start", "end", "axes", "step"], ["Y"]),
-                    cost=False,
+                    helper.make_node("Slice", ["X", "start", "end", "axes", "step"], ["Y"])
                 )
                 self.assertEqual(inference.value_as_shape("Y"), expected)
                 self.assertEqual(inference.get_shape("Y"), (len(expected),))
 
     def test_squeeze_unsqueeze_scalar(self):
         inference = self.context({"X": [3], "axes": [0]})
-        inference.run_node(helper.make_node("Squeeze", ["X", "axes"], ["Y"]), cost=False)
-        inference.run_node(helper.make_node("Unsqueeze", ["Y", "axes"], ["Z"]), cost=False)
+        inference.run_node(helper.make_node("Squeeze", ["X", "axes"], ["Y"]))
+        inference.run_node(helper.make_node("Unsqueeze", ["Y", "axes"], ["Z"]))
         self.assertEqual(inference.get_shape("Y"), ())
         self.assertEqual(inference.get_shape("Z"), (1,))
         self.assertEqual(inference.value_as_shape("Y"), (3,))
@@ -108,9 +105,7 @@ class TestNativeShapeValues(unittest.TestCase):
         for step, expected in ((1, (0, 1, 2, 3)), (2, (0, 2))):
             with self.subTest(step=step):
                 inference = self.context({"start": 0, "end": 4, "step": step})
-                inference.run_node(
-                    helper.make_node("Range", ["start", "end", "step"], ["Y"]), cost=False
-                )
+                inference.run_node(helper.make_node("Range", ["start", "end", "step"], ["Y"]))
                 self.assertIsNone(inference.value_as_shape("Y"))
                 self.assertEqual(inference.get_shape("Y"), (len(expected),))
 
@@ -118,10 +113,10 @@ class TestNativeShapeValues(unittest.TestCase):
         inference = NativeShapeInference()
         inference.set_type("X", TensorProto.INT64)
         inference.set_shape("X", (3,))
-        inference.run_node(helper.make_node("Identity", ["X"], ["Y"]), cost=False)
+        inference.run_node(helper.make_node("Identity", ["X"], ["Y"]))
         self.assertIsNone(inference.value_as_shape("Y"))
         with self.assertRaises(ValueError):
-            inference.run_node(helper.make_node("Unknown", ["X"], ["Z"]), cost=False)
+            inference.run_node(helper.make_node("Unknown", ["X"], ["Z"]))
 
 
 if __name__ == "__main__":

@@ -198,8 +198,8 @@ selection raise explicit errors.
 native timing and rewrite counts in `artifact.report.extra`.
 
 `ExportArtifact` retains native protobufs through export, saving and loading;
-it does not convert them to reference ONNX objects. Model shape inference and
-symbolic-cost reports use `NativeShapeInference`, backed by `ShapesContext`.
+it does not convert them to reference ONNX objects. Model shape inference uses
+`NativeShapeInference`, backed by `ShapesContext`.
 There is no environment-variable switch back to reference ONNX.
 
 Native options and legacy Python optimization options are not interchangeable;
