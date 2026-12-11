@@ -16568,7 +16568,7 @@ def _aten_tensor_int1(
     sts: Optional[Dict[str, Any]],
     outputs: List[str],
     input_name: T,
-    indices: Tuple[Any, ...],
+    indices: Sequence[int],
     axes: List[int],
     expand_axes: List[int],
     name: str = "_aten_tensor_int1",
@@ -16577,40 +16577,17 @@ def _aten_tensor_int1(
     assert all_int(axes), f"Expected only integer axis but got {axes}"
     assert all_int(indices), f"Expected only integer axis but got {indices}"
     assert len(axes) == 1, f"Length mismatch {len(axes)} != 1"
+    if expand_axes:
+        raise RuntimeError(f"Not implemented when expand_axes={expand_axes}.")
 
-    # axes
     indices_name = g.unique_name(f"{outputs[0]}_indices")
     g.make_initializer(
         indices_name, np.array(indices, dtype=np.int64), source="_aten_tensor_int1.indices"
     )
 
-    res = g.make_node(
+    return g.make_node(
         "Gather", [input_name, indices_name], outputs=outputs, axis=axes[0], name=name
     )
-
-    if expand_axes:
-        raise RuntimeError(f"Not implemented when expand_axes={expand_axes}.")
-    if not sts:
-        dtype = g.get_type(input_name)
-        g.set_type(res, dtype)
-        if g.has_shape(input_name):
-            shape = g.get_shape(input_name)
-            new_shape = g._apply_slice_to_shape(
-                shape, indices, axes=axes, expand_axes=expand_axes
-            )
-            if g.has_shape(outputs[0]) and new_shape != g.get_shape(outputs[0]):
-                raise RuntimeError(
-                    f"Shape for node {res!r} is already set to "
-                    f"{g.get_shape(res)} with type "
-                    f"{g.get_type(res)} (expecting {dtype}) "
-                    f"new_shape={new_shape}, shape={shape}, index_slice={indices}, "
-                    f"axes={axes}, expand_axes={expand_axes}"
-                    f"{g.get_debug_msg()}"
-                )
-            g.set_shape(res, new_shape)
-        else:
-            g.set_rank(res, g.get_rank(input_name))
-    return res
 
 
 def aten_tensor(
@@ -16657,7 +16634,7 @@ def aten_tensor(
 
     if isinstance(indices, tuple) and len(indices) == 1:
         if isinstance(indices[0], list) and all_int(indices[0]):
-            return _aten_tensor_int1(g, sts, outputs, x, indices, [0], [])
+            return _aten_tensor_int1(g, sts, outputs, x, indices[0], [0], [])
     raise RuntimeError(f"Unable to handle getitem with indices={indices}{g.get_debug_msg()}")
 
 
