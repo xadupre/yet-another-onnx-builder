@@ -1,3 +1,5 @@
+"""Tests for Torch shape predicates and native shape annotation compatibility."""
+
 import unittest
 from yobx.ext_test_case import ExtTestCase, requires_torch
 from yobx.torch.shape_helper import (
