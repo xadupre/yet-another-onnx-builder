@@ -24,7 +24,6 @@ selection have been retired; shape-node ordering uses the native builder's
     :maxdepth: 1
     :caption: modules
 
-    builder_stats_helper
     function_options
     graph_builder
     graph_builder_opset
@@ -62,13 +61,6 @@ OptimizationOptions
 
 Intermediate Classes
 ++++++++++++++++++++
-
-InitializerInfo
----------------
-
-.. autoclass:: yobx.xbuilder._initializer_info.InitializerInfo
-    :members:
-    :no-undoc-members:
 
 VirtualTensor
 -------------

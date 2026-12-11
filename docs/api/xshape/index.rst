@@ -5,16 +5,12 @@ yobx.xshape
     :maxdepth: 1
     :caption: modules
 
-    _builder_runtime
-    _inference_runtime
-    _shape_runtime
     _shape_helper
     cost_inference
     shape_builder
     shape_builder_impl
     native_shape_inference
     shape_type_compute
-    type_inference
 
 NativeShapeInference
 ++++++++++++++++++++

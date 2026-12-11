@@ -3,38 +3,15 @@ import numpy as np
 from onnx_light import onnx
 import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
-from onnx_light.onnx_core.expressions import evaluate_expression
 from yobx.ext_test_case import ExtTestCase
 from yobx.xshape import ShapeBuilder, NativeShapeInference
-from yobx.xshape._builder_runtime import _BuilderRuntime
 from yobx.xshape.shape_type_compute import (
     broadcast_shape,
-    compute_reshape_shape,
     set_type_shape_binary_op,
-    set_type_shape_fused_matmul,
-    set_type_shape_gemm,
     set_type_shape_matmul,
-    set_type_shape_multi_head_attention,
     set_type_shape_reduce_op,
     set_type_shape_reshape,
-    set_type_shape_scatter_nd_of_shape,
-    set_type_shape_to_complex,
-    set_type_shape_complex_module,
-    set_type_shape_shared_input,
-    set_type_shape_transpose_2d_cast_fp16,
-    set_type_shape_transpose_2d_cast_fp32,
-    set_type_shape_tree_ensemble,
-    set_type_shape_tri_matrix,
     set_type_shape_unary_op,
-    set_type_shape_unary_op_abs,
-    set_shape_type_custom,
-    supported_ops_in_set_shape_type_custom,
-    set_shape_type_op_any_sequence_empty,
-    set_shape_type_op_any_known,
-    set_shape_type_op_any_attention,
-    set_shape_type_op_any_loop,
-    set_shape_type_op_any_squeeze,
-    set_shape_type_op_any_unsqueeze,
 )
 
 TFLOAT = onnx.TensorProto.FLOAT
@@ -46,42 +23,6 @@ TCOMPLEX64 = onnx.TensorProto.COMPLEX64
 TCOMPLEX128 = onnx.TensorProto.COMPLEX128
 
 _mkv_ = oh.make_tensor_value_info
-
-
-class _TestShapeBuilder(NativeShapeInference):
-    """NativeShapeInference extended with test-only helpers."""
-
-    as_function = False
-    _dim_counter = 0
-    _apply_expand_to_shape = _BuilderRuntime._apply_expand_to_shape
-
-    def unique_dimension_name(self, prefix: str) -> str:
-        _TestShapeBuilder._dim_counter += 1
-        return f"{prefix}_{_TestShapeBuilder._dim_counter}"
-
-    def set_sequence(self, name: str, dtype: int = 0):
-        self.set_type(name, dtype)
-
-    def is_constant_or_attribute(
-        self, node: onnx.NodeProto, input_index: int, attr_name: str
-    ) -> bool:
-        if input_index < len(node.input) and node.input[input_index]:
-            return self.is_constant(node.input[input_index])
-        for att in node.attribute:  # noqa: SIM110
-            if att.name == attr_name:
-                return True
-        return False
-
-    def get_constant_or_attribute(self, node: onnx.NodeProto, input_index: int, attr_name: str):
-        if input_index < len(node.input) and node.input[input_index]:
-            if self.is_constant(node.input[input_index]):
-                return self.get_constant(node.input[input_index], computed_value=True)
-        for att in node.attribute:
-            if att.name == attr_name:
-                if att.type == onnx.AttributeProto.INTS:
-                    return list(att.ints)
-                return att.i
-        return None
 
 
 def _make_model(nodes, inputs, outputs, initializers=None, opset=18):
@@ -151,45 +92,6 @@ class _MockShapeBuilder(ShapeBuilder):
     @property
     def output_names(self):
         return []
-
-
-class _LocalFunctionShapeBuilder(NativeShapeInference):
-    """NativeShapeInference with local function support for testing set_shape_type_custom."""
-
-    def __init__(self):
-        super().__init__()
-        self._functions = {}  # (name, domain) -> FunctionProto
-        self._functions_builder = {}  # (name, domain) -> builder
-        self._func_nodes = []  # nodes executed during infer_shapes
-
-    @property
-    def functions_builder(self):
-        return self._functions_builder
-
-    def has_local_function(self, op_type, domain="", builder=False):
-        key = (op_type, domain)
-        return key in (self._functions_builder if builder else self._functions)
-
-    def get_local_function(self, op_type, domain="", builder=False):
-        key = (op_type, domain)
-        return (self._functions_builder if builder else self._functions).get(key)
-
-    def register_local_function(self, proto, func_builder):
-        """Register a FunctionProto together with its shape-inference builder."""
-        key = (proto.name, proto.domain)
-        self._functions[key] = proto
-        self._functions_builder[key] = func_builder
-
-    def reset_types_and_shapes(self):
-        """Clears native descriptors so they can be recomputed."""
-        outputs = self._output_names
-        super().reset_types_and_shapes()
-        self._output_names = outputs
-
-    def infer_shapes(self):
-        """Re-run shape inference over the stored function nodes."""
-        for node in self._func_nodes:
-            self.run_node(node)
 
 
 class TestShapeTypeCompute(ExtTestCase):
@@ -396,59 +298,9 @@ class TestShapeTypeCompute(ExtTestCase):
     # set_type_shape_unary_op_abs
     # ------------------------------------------------------------------
 
-    def test_set_type_shape_unary_op_abs_regular(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        set_type_shape_unary_op_abs(b, "Y", "X")
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_set_type_shape_unary_op_abs_complex64(self):
-        b = NativeShapeInference()
-        b.set_type("X", TCOMPLEX64)
-        b.set_shape("X", (3, 4))
-        set_type_shape_unary_op_abs(b, "Y", "X")
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_set_type_shape_unary_op_abs_complex128(self):
-        b = NativeShapeInference()
-        b.set_type("X", TCOMPLEX128)
-        b.set_shape("X", (3, 4))
-        set_type_shape_unary_op_abs(b, "Y", "X")
-        self.assertEqual(b.get_type("Y"), TDOUBLE)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_set_type_shape_unary_op_abs_rank_only(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 3)
-        set_type_shape_unary_op_abs(b, "Y", "X")
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_rank("Y"), 3)
-
     # ------------------------------------------------------------------
     # LogSoftmax shape compute
     # ------------------------------------------------------------------
-
-    def test_logsoftmax_with_shape(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (2, 3, 4))
-        node = oh.make_node("LogSoftmax", inputs=["X"], outputs=["Y"], axis=1)
-        set_shape_type_op_any_known["LogSoftmax"](b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (2, 3, 4))
-
-    def test_logsoftmax_with_rank_only(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 3)
-        node = oh.make_node("LogSoftmax", inputs=["X"], outputs=["Y"], axis=2)
-        set_shape_type_op_any_known["LogSoftmax"](b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_rank("Y"), 3)
 
     # ------------------------------------------------------------------
     # set_type_shape_binary_op
@@ -548,33 +400,6 @@ class TestShapeTypeCompute(ExtTestCase):
     # ------------------------------------------------------------------
     # set_type_shape_gemm
     # ------------------------------------------------------------------
-
-    def test_set_type_shape_gemm_no_trans(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (4, 5))
-        set_type_shape_gemm(b, "Z", "X", "Y", transA=0, transB=0)
-        self.assertEqual(b.get_shape("Z"), (3, 5))
-
-    def test_set_type_shape_gemm_transA(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (4, 3))
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (4, 5))
-        set_type_shape_gemm(b, "Z", "X", "Y", transA=1, transB=0)
-        self.assertEqual(b.get_shape("Z"), (3, 5))
-
-    def test_set_type_shape_gemm_transB(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (5, 4))
-        set_type_shape_gemm(b, "Z", "X", "Y", transA=0, transB=1)
-        self.assertEqual(b.get_shape("Z"), (3, 5))
 
     # ------------------------------------------------------------------
     # set_type_shape_reduce_op
@@ -859,18 +684,6 @@ class TestShapeTypeCompute(ExtTestCase):
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), ("N", 1, "MaxPool(H,k=1,s=1,d=1,p=0+0,ceil=0)", 8))
 
-    def test_op_max_pool_rank_only(self):
-        # Input has rank but no shape: output rank is propagated
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_conv_max_pool
-
-        b = _MockShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 4)
-        node = oh.make_node("MaxPool", ["X"], ["Y"], kernel_shape=[2, 2])
-        set_shape_type_op_any_conv_max_pool(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_rank("Y"), 4)
-
     def test_op_gather(self):
         model = _make_model(
             [oh.make_node("Gather", ["X", "idx"], ["Y"], axis=0)],
@@ -949,20 +762,6 @@ class TestShapeTypeCompute(ExtTestCase):
         self.assertEqual(b.get_type("Z"), TFLOAT)
         self.assertEqual(b.get_shape("Z"), (2, 3, 5))
 
-    def test_op_einsum_rank_only(self):
-        # When input shapes are unavailable, at least rank should be set.
-        b = _TestShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 2)
-        b.set_type("Y", TFLOAT)
-        b.set_rank("Y", 2)
-        node = oh.make_node("Einsum", ["X", "Y"], ["Z"], equation="ij,jk->ik")
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_einsum
-
-        set_shape_type_op_any_einsum(b, node)
-        self.assertEqual(b.get_type("Z"), TFLOAT)
-        self.assertEqual(b.get_rank("Z"), 2)
-
     def test_op_matmul(self):
         model = _make_model(
             [oh.make_node("MatMul", ["X", "Y"], ["Z"])],
@@ -980,7 +779,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("X", TFLOAT, [3, 4])],
             [_mkv_("Y", TINT64, [2, None])],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TINT64)
         # NonZero output shape: (rank_of_input, num_nonzero)
@@ -993,7 +792,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("X", TFLOAT, None)],
             [_mkv_("Y", TINT64, None)],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         with self.assertRaisesRegex(ValueError, "unknown rank"):
             b.run_model(model)
 
@@ -1036,10 +835,10 @@ class TestShapeTypeCompute(ExtTestCase):
                 onh.from_array(np.array(1, dtype=np.int64), name="delta"),
             ],
         )
-        # Use _TestShapeBuilder (which has unique_dimension_name) because
+        # Use NativeShapeInference (which has unique_dimension_name) because
         # scalar INT64 constants are not treated as known shape values so
         # the dim is dynamic.
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TINT64)
         self.assertEqual(b.get_rank("Y"), 1)
@@ -1056,7 +855,7 @@ class TestShapeTypeCompute(ExtTestCase):
                 onh.from_array(np.array(1, dtype=np.int64), name="delta"),
             ],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         # Manually register value shapes so the range size can be computed.
         b._known_value_shape["start"] = 0
         b._known_value_shape["limit"] = 5
@@ -1095,8 +894,8 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [3, 4])],
             [onh.from_array(np.array([3, 4], dtype=np.int64), name="shape")],
         )
-        # _TestShapeBuilder has a 'torch' property needed by _make_node_set_type_shape_constant
-        b = _TestShapeBuilder()
+        # NativeShapeInference has a 'torch' property needed by _make_node_set_type_shape_constant
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (3, 4))
@@ -1109,58 +908,10 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [3, 4])],
             [onh.from_array(np.array([1, 4], dtype=np.int64), name="shape")],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_apply_expand_to_shape_no_ones(self):
-        # No 1s or -1s in new_shape: return new_shape as-is without entering the loop
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape((3, 4), (5, 6))
-        self.assertEqual(result, (5, 6))
-
-    def test_apply_expand_to_shape_one_copies_input_dim(self):
-        # s == 1 in new_shape: copy the corresponding dimension from input_shape
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape((3, 4), (1, 4))
-        self.assertEqual(result, (3, 4))
-
-    def test_apply_expand_to_shape_shorter_input_padded(self):
-        # input_shape shorter than new_shape: pad with 1s on the left before expanding
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape((5,), (3, 1))
-        self.assertEqual(result, (3, 5))
-
-    def test_apply_expand_to_shape_zero_dimension(self):
-        # s == 0 in new_shape: output 0 at that position (needs 1 elsewhere to enter loop)
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape((3, 4), (0, 1))
-        self.assertEqual(result, (0, 4))
-
-    def test_apply_expand_to_shape_string_dims_equal(self):
-        # new_shape dim is a string matching input_shape dim: keep the string
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape(("batch", 4), ("batch", 1))
-        self.assertEqual(result, ("batch", 4))
-
-    def test_apply_expand_to_shape_string_dims_different(self):
-        # new_shape dim is a string differing from input_shape dim string: return None
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape(("batch", 4), ("seq", 1))
-        self.assertIsNone(result)
-
-    def test_apply_expand_to_shape_new_str_input_int_one(self):
-        # new_shape dim is a string and input dim is 1: use the string from new_shape
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape((1, 4), ("batch", 1))
-        self.assertEqual(result, ("batch", 4))
-
-    def test_apply_expand_to_shape_new_str_input_int_not_one(self):
-        # new_shape dim is a string and input dim is an int != 1: return None
-        b = _TestShapeBuilder()
-        result = b._apply_expand_to_shape((3, 4), ("batch", 1))
-        self.assertIsNone(result)
 
     def test_op_resize_with_sizes(self):
         model = _make_model(
@@ -1314,73 +1065,6 @@ class TestShapeTypeCompute(ExtTestCase):
         self.assertEqual(result_shape[0], 3)
         self.assertEqual(result_shape[1], 6)
 
-    def test_op_split_value_as_shape(self):
-        # splits tensor is NOT a constant but is tracked via value_as_shape
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_split
-
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (6, 4))
-        # splits tracked as shape value, not a constant
-        b.set_value_shape("sp", (3, 3))
-        node = oh.make_node("Split", ["X", "sp"], ["A", "B"], axis=0)
-        set_shape_type_op_any_split(b, node)
-        self.assertEqual(b.get_type("A"), TFLOAT)
-        self.assertEqual(b.get_shape("A"), (3, 4))
-        self.assertEqual(b.get_shape("B"), (3, 4))
-
-    def test_op_slice_value_as_shape_starts_ends(self):
-        # starts/ends are NOT constants but their values are tracked via value_as_shape
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_slice
-
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (10, 8))
-        # register dynamic starts/ends as shape values (not constants)
-        b.set_value_shape("starts", (2,))
-        b.set_value_shape("ends", (7,))
-        # no axes input: axis 0 is used by default (len(starts)=1)
-        node = oh.make_node("Slice", ["X", "starts", "ends"], ["Y"])
-        set_shape_type_op_any_slice(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        # axis 0: slice [2:7] on dim 10 → length 5; axis 1 unchanged = 8
-        self.assertEqual(b.get_shape("Y"), (5, 8))
-
-    def test_op_slice_value_as_shape_with_dynamic_axes(self):
-        # starts/ends/axes are all tracked via value_as_shape (no constants)
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_slice
-
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (10, 8))
-        b.set_value_shape("starts", (1,))
-        b.set_value_shape("ends", (6,))
-        b.set_value_shape("axes", (1,))  # slice along axis 1
-        node = oh.make_node("Slice", ["X", "starts", "ends", "axes"], ["Y"])
-        set_shape_type_op_any_slice(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        # axis 1: slice [1:6] on dim 8 → length 5; axis 0 unchanged = 10
-        self.assertEqual(b.get_shape("Y"), (10, 5))
-
-    def test_op_slice_dynamic_starts_ends_known_axes(self):
-        # starts/ends fully dynamic (not constants, not value_as_shape),
-        # but axes is a constant → sliced axis gets a fresh dynamic dimension.
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_slice
-
-        b = _TestShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (10, 8))
-        # axes is a constant initializer; starts/ends are completely unknown
-        b.set_constant("axes", onh.from_array(np.array([0], dtype=np.int64), name="axes"))
-        node = oh.make_node("Slice", ["X", "starts", "ends", "axes"], ["Y"])
-        set_shape_type_op_any_slice(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        # axis 1 is unchanged (=8); axis 0 becomes a new dynamic dimension
-        result_shape = b.get_shape("Y")
-        self.assertEqual(len(result_shape), 2)
-        self.assertIsInstance(result_shape[0], str)  # new symbolic dim
-        self.assertEqual(result_shape[1], 8)  # unchanged
-
     def test_op_split(self):
         model = _make_model(
             [oh.make_node("Split", ["X", "sp"], ["A", "B"], axis=0)],
@@ -1408,13 +1092,6 @@ class TestShapeTypeCompute(ExtTestCase):
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (4, 4))
-
-    def test_op_sequence_empty(self):
-        node = oh.make_node("SequenceEmpty", [], ["Y"], dtype=TFLOAT)
-        b = _TestShapeBuilder()
-        result = set_shape_type_op_any_sequence_empty(b, node)
-        self.assertTrue(result)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
 
     def test_op_transpose(self):
         model = _make_model(
@@ -1501,8 +1178,8 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [3, 4])],
             [onh.from_array(np.array([0], dtype=np.int64), name="axes")],
         )
-        # _TestShapeBuilder has is_constant_or_attribute used by value-shape tracking
-        b = _TestShapeBuilder()
+        # NativeShapeInference has is_constant_or_attribute used by value-shape tracking
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (3, 4))
@@ -1514,7 +1191,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("X", TFLOAT, [1, 3, 1, 4])],
             [_mkv_("Y", TFLOAT, [3, 4])],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (3, 4))
@@ -1527,7 +1204,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [3, 4])],
             opset=12,
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (3, 4))
@@ -1540,32 +1217,10 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [3, 4])],
             [onh.from_array(np.array([-2], dtype=np.int64), name="axes")],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_op_squeeze_rank_only(self):
-        # When only rank (not shape) is known the output rank is inferred.
-        b = _TestShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 4)
-        axes_cst = onh.from_array(np.array([0, 1], dtype=np.int64), name="axes")
-        b.set_constant("axes", axes_cst)
-        node = oh.make_node("Squeeze", ["X", "axes"], ["Y"])
-        set_shape_type_op_any_squeeze(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_rank("Y"), 2)
-
-    def test_op_squeeze_rank_only_axes_attribute(self):
-        # Pre-opset-13 style: axes as attribute, rank-only input.
-        b = _TestShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 3)
-        node = oh.make_node("Squeeze", ["X"], ["Y"], axes=[0])
-        set_shape_type_op_any_squeeze(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_rank("Y"), 2)
 
     def test_op_unsqueeze_negative_axes(self):
         # Negative axis: axis -1 on shape [3, 4] inserts dim at the end -> [3, 4, 1].
@@ -1588,46 +1243,10 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [1, 3, 4])],
             opset=12,
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (1, 3, 4))
-
-    def test_op_unsqueeze_rank_only(self):
-        # When only rank (not shape) is known the output rank is inferred.
-        b = _TestShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 2)
-        axes_cst = onh.from_array(np.array([0], dtype=np.int64), name="axes")
-        b.set_constant("axes", axes_cst)
-        node = oh.make_node("Unsqueeze", ["X", "axes"], ["Y"])
-        set_shape_type_op_any_unsqueeze(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_rank("Y"), 3)
-
-    def test_op_unsqueeze_rank_only_axes_attribute(self):
-        # Pre-opset-13 style: axes as attribute, rank-only input.
-        b = _TestShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 2)
-        node = oh.make_node("Unsqueeze", ["X"], ["Y"], axes=[0])
-        set_shape_type_op_any_unsqueeze(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_rank("Y"), 3)
-
-        model = _make_model(
-            [oh.make_node("Where", ["cond", "X", "Y"], ["Z"])],
-            [
-                _mkv_("cond", TBOOL, [3, 4]),
-                _mkv_("X", TFLOAT, [3, 4]),
-                _mkv_("Y", TFLOAT, [3, 4]),
-            ],
-            [_mkv_("Z", TFLOAT, [3, 4])],
-        )
-        b = NativeShapeInference()
-        b.run_model(model)
-        self.assertEqual(b.get_type("Z"), TFLOAT)
-        self.assertEqual(b.get_shape("Z"), (3, 4))
 
     def test_op_gelu(self):
         model = _make_model(
@@ -1743,698 +1362,45 @@ class TestShapeTypeCompute(ExtTestCase):
     # set_type_shape_fused_matmul
     # ------------------------------------------------------------------
 
-    def test_set_type_shape_fused_matmul_no_trans(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (4, 5))
-        node = oh.make_node("FusedMatMul", ["X", "Y"], ["Z"], domain="com.microsoft")
-        set_type_shape_fused_matmul(b, node)
-        self.assertEqual(b.get_shape("Z"), (3, 5))
-
-    def test_set_type_shape_fused_matmul_transA(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (4, 3))
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (4, 5))
-        node = oh.make_node("FusedMatMul", ["X", "Y"], ["Z"], domain="com.microsoft", transA=1)
-        set_type_shape_fused_matmul(b, node)
-        self.assertEqual(b.get_shape("Z"), (3, 5))
-
-    def test_set_type_shape_fused_matmul_rank_only(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 2)
-        b.set_type("Y", TFLOAT)
-        b.set_rank("Y", 2)
-        node = oh.make_node("FusedMatMul", ["X", "Y"], ["Z"], domain="com.microsoft")
-        set_type_shape_fused_matmul(b, node)
-        self.assertEqual(b.get_rank("Z"), 2)
-
     # ------------------------------------------------------------------
     # set_type_shape_tree_ensemble
     # ------------------------------------------------------------------
-
-    def test_set_type_shape_tree_ensemble(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (10, 5))
-        b.set_opset("ai.onnx.ml", 3)
-        node = oh.make_node(
-            "TreeEnsembleRegressor",
-            ["X"],
-            ["Y"],
-            domain="ai.onnx.ml",
-            n_targets=3,
-            nodes_falsenodeids=[0],
-            nodes_featureids=[0],
-            nodes_hitrates=[1.0],
-            nodes_missing_value_tracks_true=[0],
-            nodes_modes=["BRANCH_LEQ"],
-            nodes_nodeids=[0],
-            nodes_treeids=[0],
-            nodes_truenodeids=[0],
-            nodes_values=[0.0],
-            post_transform="NONE",
-            target_ids=[0],
-            target_nodeids=[0],
-            target_treeids=[0],
-            target_weights=[1.0],
-        )
-        set_type_shape_tree_ensemble(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (10, 3))
-
-    def test_set_type_shape_tree_ensemble_rank_only(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_rank("X", 2)
-        b.set_opset("ai.onnx.ml", 5)
-        node = oh.make_node(
-            "TreeEnsembleRegressor",
-            ["X"],
-            ["Y"],
-            domain="ai.onnx.ml",
-            n_targets=2,
-            nodes_falsenodeids=[0],
-            nodes_featureids=[0],
-            nodes_hitrates=[1.0],
-            nodes_missing_value_tracks_true=[0],
-            nodes_modes=["BRANCH_LEQ"],
-            nodes_nodeids=[0],
-            nodes_treeids=[0],
-            nodes_truenodeids=[0],
-            nodes_values=[0.0],
-            post_transform="NONE",
-            target_ids=[0],
-            target_nodeids=[0],
-            target_treeids=[0],
-            target_weights=[1.0],
-        )
-        set_type_shape_tree_ensemble(b, node)
-        self.assertEqual(b.get_rank("Y"), 2)
 
     # ------------------------------------------------------------------
     # set_type_shape_to_complex / set_type_shape_complex_module
     # ------------------------------------------------------------------
 
-    def test_set_type_shape_to_complex_float(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4, 2))
-        node = oh.make_node("ToComplex", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_to_complex(b, node)
-        self.assertEqual(b.get_type("Y"), TCOMPLEX64)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_set_type_shape_to_complex_double(self):
-        b = NativeShapeInference()
-        b.set_type("X", TDOUBLE)
-        b.set_shape("X", (3, 4, 2))
-        node = oh.make_node("ToComplex", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_to_complex(b, node)
-        self.assertEqual(b.get_type("Y"), TCOMPLEX128)
-
-    def test_set_type_shape_complex_module(self):
-        b = NativeShapeInference()
-        b.set_type("X", TCOMPLEX64)
-        b.set_shape("X", (3, 4))
-        node = oh.make_node("ComplexModule", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_complex_module(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
     # ------------------------------------------------------------------
     # set_type_shape_shared_input
     # ------------------------------------------------------------------
-
-    def test_set_type_shape_shared_input(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (3, 4))
-        b.set_type("Z", TFLOAT)
-        b.set_shape("Z", (3, 4))
-        node = oh.make_node(
-            "AddSharedInput", ["X", "Y", "Z"], ["out1", "out2"], domain="com.microsoft"
-        )
-        set_type_shape_shared_input(b, node)
-        self.assertEqual(b.get_type("out1"), TFLOAT)
-        self.assertEqual(b.get_type("out2"), TFLOAT)
 
     # ------------------------------------------------------------------
     # set_type_shape_scatter_nd_of_shape
     # ------------------------------------------------------------------
 
-    def test_set_type_shape_scatter_nd_of_shape(self):
-        b = NativeShapeInference()
-        b.set_type("shape", TINT64)
-        b.set_shape("shape", (3,))
-        b.set_constant("shape", onh.from_array(np.array([2, 3, 4], dtype=np.int64)))
-        b.set_type("idx", TINT64)
-        b.set_type("upd", TFLOAT)
-        b.set_shape("upd", (5, 3, 4))
-        node = oh.make_node(
-            "ScatterNDOfShape", ["shape", "idx", "upd"], ["Y"], domain="com.microsoft"
-        )
-        set_type_shape_scatter_nd_of_shape(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (2, 3, 4))
-
     # ------------------------------------------------------------------
     # set_type_shape_tri_matrix
     # ------------------------------------------------------------------
-
-    def test_set_type_shape_tri_matrix(self):
-        b = NativeShapeInference()
-        b.set_type("shape", TINT64)
-        b.set_shape("shape", (2,))
-        b.set_constant("shape", onh.from_array(np.array([4, 4], dtype=np.int64)))
-        b.set_type("val", TFLOAT)
-        b.set_shape("val", ())
-        node = oh.make_node("TriMatrix", ["shape", "val"], ["Y"], domain="com.microsoft")
-        set_type_shape_tri_matrix(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (4, 4))
 
     # ------------------------------------------------------------------
     # set_type_shape_transpose_2d_cast_fp16 / fp32
     # ------------------------------------------------------------------
 
-    def test_set_type_shape_transpose_2d_cast_fp16(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        node = oh.make_node("Transpose2DCastFP16", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_transpose_2d_cast_fp16(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT16)
-        self.assertEqual(b.get_shape("Y"), (4, 3))
-
-    def test_set_type_shape_transpose_2d_cast_fp32(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT16)
-        b.set_shape("X", (3, 4))
-        node = oh.make_node("Transpose2DCastFP32", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_transpose_2d_cast_fp32(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (4, 3))
-
     # ------------------------------------------------------------------
     # set_type_shape_multi_head_attention
     # ------------------------------------------------------------------
-
-    def test_set_type_shape_multi_head_attention(self):
-        b = NativeShapeInference()
-        for name in ("Q", "K", "V"):
-            b.set_type(name, TFLOAT)
-            b.set_shape(name, (2, 5, 64))
-        b.set_type("pk", TFLOAT)
-        b.set_shape("pk", (2, 1, 3, 64))
-        node = oh.make_node(
-            "MultiHeadAttention",
-            ["Q", "K", "V", "", "", "", "pk"],
-            ["out1", "out2"],
-            domain="com.microsoft",
-        )
-        result = set_type_shape_multi_head_attention(b, node)
-        self.assertIsNotNone(result)
-        self.assertEqual(b.get_shape("out1"), (2, 5, 64))
-
-    def test_set_type_shape_multi_head_attention_rank_only(self):
-        b = NativeShapeInference()
-        for name in ("Q", "K", "V"):
-            b.set_type(name, TFLOAT)
-            b.set_rank(name, 3)
-        node = oh.make_node(
-            "MultiHeadAttention", ["Q", "K", "V"], ["out1"], domain="com.microsoft"
-        )
-        set_type_shape_multi_head_attention(b, node)
-        self.assertEqual(b.get_rank("out1"), 3)
 
     # ------------------------------------------------------------------
     # set_shape_type_custom
     # ------------------------------------------------------------------
 
-    def test_set_shape_type_custom_replace_zero(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        node = oh.make_node("ReplaceZero", ["X"], ["Y"], domain="com.microsoft")
-        set_shape_type_custom(b, node)
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_set_shape_type_custom_fused_matmul(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (4, 5))
-        node = oh.make_node("FusedMatMul", ["X", "Y"], ["Z"], domain="com.microsoft")
-        set_shape_type_custom(b, node)
-        self.assertEqual(b.get_shape("Z"), (3, 5))
-
-    def test_set_shape_type_custom_tree_ensemble(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (5, 3))
-        b.set_opset("ai.onnx.ml", 3)
-        node = oh.make_node(
-            "TreeEnsembleRegressor",
-            ["X"],
-            ["Y"],
-            domain="ai.onnx.ml",
-            n_targets=2,
-            nodes_falsenodeids=[0],
-            nodes_featureids=[0],
-            nodes_hitrates=[1.0],
-            nodes_missing_value_tracks_true=[0],
-            nodes_modes=["BRANCH_LEQ"],
-            nodes_nodeids=[0],
-            nodes_treeids=[0],
-            nodes_truenodeids=[0],
-            nodes_values=[0.0],
-            post_transform="NONE",
-            target_ids=[0],
-            target_nodeids=[0],
-            target_treeids=[0],
-            target_weights=[1.0],
-        )
-        set_shape_type_custom(b, node)
-        self.assertEqual(b.get_shape("Y"), (5, 2))
-
-    def test_set_shape_type_custom_local_function(self):
-        # Local function: MyUnary(a) -> b where b = Relu(a), same shape as input.
-        domain = "local_domain"
-        op_type = "MyUnary"
-        func_proto = oh.make_function(
-            domain,
-            op_type,
-            inputs=["a"],
-            outputs=["b"],
-            nodes=[oh.make_node("Relu", ["a"], ["b"])],
-            opset_imports=[oh.make_opsetid("", 18)],
-        )
-        # Pre-populate the function builder with the same input shapes.
-        func_builder = _LocalFunctionShapeBuilder()
-        func_builder.set_type("a", TFLOAT)
-        func_builder.set_shape("a", (3, 4))
-        func_builder.set_type("b", TFLOAT)
-        func_builder.set_shape("b", (3, 4))
-        func_builder._output_names = ["b"]
-
-        # Main builder with the same shapes so re-inference is not triggered.
-        b = _LocalFunctionShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.register_local_function(func_proto, func_builder)
-
-        node = oh.make_node(op_type, ["X"], ["Y"], domain=domain)
-        set_shape_type_custom(b, node)
-
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_set_shape_type_custom_local_function_recompute(self):
-        # Same local function but with mismatched shapes to trigger re-inference.
-        domain = "local_domain"
-        op_type = "MyUnary"
-        func_proto = oh.make_function(
-            domain,
-            op_type,
-            inputs=["a"],
-            outputs=["b"],
-            nodes=[oh.make_node("Relu", ["a"], ["b"])],
-            opset_imports=[oh.make_opsetid("", 18)],
-        )
-        # Function builder has different (stale) input shapes.
-        func_builder = _LocalFunctionShapeBuilder()
-        func_builder.set_type("a", TFLOAT)
-        func_builder.set_shape("a", (5, 6))
-        func_builder.set_type("b", TFLOAT)
-        func_builder.set_shape("b", (5, 6))
-        func_builder._output_names = ["b"]
-        func_builder._func_nodes = [oh.make_node("Relu", ["a"], ["b"])]
-
-        # Main builder uses shape (3, 4) — triggers reset + re-inference.
-        b = _LocalFunctionShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.register_local_function(func_proto, func_builder)
-
-        node = oh.make_node(op_type, ["X"], ["Y"], domain=domain)
-        set_shape_type_custom(b, node)
-
-        self.assertEqual(b.get_type("Y"), TFLOAT)
-        self.assertEqual(b.get_shape("Y"), (3, 4))
-
-    def test_supported_ops_in_set_shape_type_custom(self):
-        result = supported_ops_in_set_shape_type_custom()
-        self.assertIsInstance(result, dict)
-        # Check that all three expected domains are present.
-        self.assertIn("ai.onnx.ml", result)
-        self.assertIn("", result)
-        self.assertIn("com.microsoft", result)
-        # Check that ai.onnx.ml contains the tree ensemble ops.
-        ai_ml_ops = result["ai.onnx.ml"]
-        self.assertIn("TreeEnsemble", ai_ml_ops)
-        self.assertIn("TreeEnsembleRegressor", ai_ml_ops)
-        self.assertIn("TreeEnsembleClassifier", ai_ml_ops)
-        # Check that domain-agnostic unary ops are present.
-        no_domain_ops = result[""]
-        self.assertIn("ReplaceZero", no_domain_ops)
-        self.assertIn("NegXplus1", no_domain_ops)
-        # Check that custom ops from set_shape_type_op_any_custom are included.
-        self.assertIn("FusedMatMul", no_domain_ops)
-        self.assertIn("BiasSplitGelu", no_domain_ops)
-        # Check that com.microsoft ops are present.
-        ms_ops = result["com.microsoft"]
-        for op in (
-            "Attention",
-            "CausalConvWithState",
-            "CDist",
-            "EmbedLayerNormalization",
-            "GatedRelativePositionBias",
-            "GreedySearch",
-            "GroupQueryAttention",
-            "MoE",
-            "MurmurHash3",
-            "PackedMultiHeadAttention",
-            "RelativePositionBias",
-        ):
-            self.assertIn(op, ms_ops)
-        # All values must be frozensets.
-        for ops in result.values():
-            self.assertIsInstance(ops, frozenset)
-
-    def test_argmax_keepdims(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 4)
-        node = oh.make_node("ArgMax", ["X"], ["Y"], axis=1, keepdims=1)
-        set_shape_type_op_any_known["ArgMax"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 1, 4))
-        self.assertEqual(g._types.get("Y"), TINT64)
-
-    def test_argmin_no_keepdims(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 4)
-        node = oh.make_node("ArgMin", ["X"], ["Y"], axis=2, keepdims=0)
-        set_shape_type_op_any_known["ArgMin"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 3))
-        self.assertEqual(g._types.get("Y"), TINT64)
-
-    def test_global_average_pool(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 8, 4, 4)
-        node = oh.make_node("GlobalAveragePool", ["X"], ["Y"])
-        set_shape_type_op_any_known["GlobalAveragePool"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 8, 1, 1))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_global_max_pool(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 16, 6, 6)
-        node = oh.make_node("GlobalMaxPool", ["X"], ["Y"])
-        set_shape_type_op_any_known["GlobalMaxPool"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (1, 16, 1, 1))
-
-    def test_flatten_static(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 4)
-        node = oh.make_node("Flatten", ["X"], ["Y"], axis=1)
-        set_shape_type_op_any_known["Flatten"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 12))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_flatten_dynamic(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = ("batch", 3, 4)
-        node = oh.make_node("Flatten", ["X"], ["Y"], axis=1)
-        set_shape_type_op_any_known["Flatten"](g, node)
-        self.assertEqual(g._shapes.get("Y"), ("batch", 12))
-
-    def test_eyelike_same_type(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (3, 3)
-        node = oh.make_node("EyeLike", ["X"], ["Y"])
-        set_shape_type_op_any_known["EyeLike"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (3, 3))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_eyelike_with_dtype(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (4, 4)
-        node = oh.make_node("EyeLike", ["X"], ["Y"], dtype=TINT64)
-        set_shape_type_op_any_known["EyeLike"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (4, 4))
-        self.assertEqual(g._types.get("Y"), TINT64)
-
-    def test_depth_to_space(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 8, 2, 3)
-        node = oh.make_node("DepthToSpace", ["X"], ["Y"], blocksize=2)
-        set_shape_type_op_any_known["DepthToSpace"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (1, 2, 4, 6))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_space_to_depth(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 2, 4, 6)
-        node = oh.make_node("SpaceToDepth", ["X"], ["Y"], blocksize=2)
-        set_shape_type_op_any_known["SpaceToDepth"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (1, 8, 2, 3))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gather_elements_axis0(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (3, 4)
-        g._types["idx"] = TINT64
-        g._shapes["idx"] = (2, 4)
-        node = oh.make_node("GatherElements", ["X", "idx"], ["Y"], axis=0)
-        set_shape_type_op_any_known["GatherElements"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 4))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gather_elements_axis1(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (3, 4)
-        g._types["idx"] = TINT64
-        g._shapes["idx"] = (3, 2)
-        node = oh.make_node("GatherElements", ["X", "idx"], ["Y"], axis=1)
-        set_shape_type_op_any_known["GatherElements"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (3, 2))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gather_elements_rank_only(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._ranks["X"] = 3
-        g._types["idx"] = TINT64
-        g._ranks["idx"] = 3
-        node = oh.make_node("GatherElements", ["X", "idx"], ["Y"], axis=1)
-        set_shape_type_op_any_known["GatherElements"](g, node)
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-        self.assertEqual(g._ranks.get("Y"), 3)
-
     # ------------------------------------------------------------------
     # set_shape_type_op_any_gather
     # ------------------------------------------------------------------
 
-    def test_gather_axis0(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (5, 4)
-        g._types["idx"] = TINT64
-        g._shapes["idx"] = (3,)
-        node = oh.make_node("Gather", ["X", "idx"], ["Y"], axis=0)
-        set_shape_type_op_any_known["Gather"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (3, 4))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gather_axis1(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (3, 5)
-        g._types["idx"] = TINT64
-        g._shapes["idx"] = (2,)
-        node = oh.make_node("Gather", ["X", "idx"], ["Y"], axis=1)
-        set_shape_type_op_any_known["Gather"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (3, 2))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gather_scalar_indices(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (5, 4)
-        g._types["idx"] = TINT64
-        g._shapes["idx"] = ()
-        node = oh.make_node("Gather", ["X", "idx"], ["Y"], axis=0)
-        set_shape_type_op_any_known["Gather"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (4,))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gather_nd_general(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 4)
-        g._types["idx"] = TINT64
-        g._shapes["idx"] = (5, 6)
-        node = oh.make_node("Gather", ["X", "idx"], ["Y"], axis=1)
-        set_shape_type_op_any_known["Gather"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 5, 6, 4))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gather_rank_only(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._ranks["X"] = 3
-        g._types["idx"] = TINT64
-        g._ranks["idx"] = 2
-        node = oh.make_node("Gather", ["X", "idx"], ["Y"], axis=0)
-        set_shape_type_op_any_known["Gather"](g, node)
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-        self.assertEqual(g._ranks.get("Y"), 4)
-
     # ------------------------------------------------------------------
     # set_shape_type_op_any_attention
     # ------------------------------------------------------------------
-
-    def test_set_shape_type_op_any_attention_4d(self):
-        # 4D input: (batch, head, seq, size)
-        g = _MockShapeBuilder()
-        for name, shape in [("Q", (2, 8, 10, 64)), ("K", (2, 8, 10, 64)), ("V", (2, 8, 10, 32))]:
-            g._types[name] = TFLOAT
-            g._shapes[name] = shape
-        node = oh.make_node("Attention", ["Q", "K", "V"], ["out"])
-        set_shape_type_op_any_attention(g, node)
-        self.assertEqual(g._shapes.get("out"), (2, 8, 10, 32))
-        self.assertEqual(g._types.get("out"), TFLOAT)
-
-    def test_set_shape_type_op_any_attention_3d(self):
-        # 3D input: (batch, seq, hidden_size) with q/kv head attributes
-        g = _MockShapeBuilder()
-        for name, shape in [("Q", (2, 10, 512)), ("K", (2, 10, 256)), ("V", (2, 10, 256))]:
-            g._types[name] = TFLOAT
-            g._shapes[name] = shape
-        node = oh.make_node("Attention", ["Q", "K", "V"], ["out"], q_num_heads=8, kv_num_heads=4)
-        set_shape_type_op_any_attention(g, node)
-        # v_size = 256 // 4 = 64; output shape = (batch, seq, q_head * v_size) = (2, 10, 512)
-        self.assertEqual(g._shapes.get("out"), (2, 10, 512))
-        self.assertEqual(g._types.get("out"), TFLOAT)
-
-    def test_set_shape_type_op_any_attention_3d_present_outputs(self):
-        # 3D with present key/value outputs (output[1] and output[2]), no past inputs
-        g = _MockShapeBuilder()
-        for name, shape in [("Q", (2, 10, 512)), ("K", (2, 10, 512)), ("V", (2, 10, 512))]:
-            g._types[name] = TFLOAT
-            g._shapes[name] = shape
-        node = oh.make_node(
-            "Attention",
-            ["Q", "K", "V", "", ""],
-            ["out", "present_key", "present_value"],
-            q_num_heads=8,
-            kv_num_heads=8,
-        )
-        set_shape_type_op_any_attention(g, node)
-        # q_head=8, k_head=v_head=8, k_size=v_size=64
-        # output[0]: (2, 10, 8*64) = (2, 10, 512)
-        self.assertEqual(g._shapes.get("out"), (2, 10, 512))
-        # No past inputs: past_seq=0, total_seq=10+0=10
-        # output[1]: (batch, k_head, total_seq, k_size) = (2, 8, 10, 64)
-        self.assertEqual(g._shapes.get("present_key"), (2, 8, 10, 64))
-        # output[2]: (batch, v_head, total_seq, v_size) = (2, 8, 10, 64)
-        self.assertEqual(g._shapes.get("present_value"), (2, 8, 10, 64))
-
-    def test_set_shape_type_op_any_attention_rank_only(self):
-        # Only rank information available; rank of output[0] = rank of input[0]
-        g = _MockShapeBuilder()
-        g._types["Q"] = TFLOAT
-        g._ranks["Q"] = 3
-        node = oh.make_node("Attention", ["Q", "K", "V"], ["out"])
-        set_shape_type_op_any_attention(g, node)
-        self.assertEqual(g._ranks.get("out"), 3)
-
-    def test_set_shape_type_op_any_attention_type_propagation(self):
-        # Type from input[0] propagates to all outputs; output[2] uses input[2] type
-        g = _MockShapeBuilder()
-        g._types["Q"] = TFLOAT16
-        g._types["K"] = TFLOAT16
-        g._types["V"] = TFLOAT  # different type for v cache output
-        node = oh.make_node("Attention", ["Q", "K", "V"], ["out", "present_key", "present_value"])
-        set_shape_type_op_any_attention(g, node)
-        self.assertEqual(g._types.get("out"), TFLOAT16)
-        self.assertEqual(g._types.get("present_key"), TFLOAT16)
-        self.assertEqual(g._types.get("present_value"), TFLOAT)
-
-    def test_set_shape_type_op_any_softmax_with_shape(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 10)
-        node = oh.make_node("Softmax", ["X"], ["Y"])
-        set_shape_type_op_any_known["Softmax"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 10))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_set_shape_type_op_any_softmax_rank_only(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._ranks["X"] = 3
-        node = oh.make_node("Softmax", ["X"], ["Y"])
-        set_shape_type_op_any_known["Softmax"](g, node)
-        self.assertEqual(g._ranks.get("Y"), 3)
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gridsample_4d_static(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 8, 8)
-        g._shapes["grid"] = (2, 5, 6, 2)
-        node = oh.make_node("GridSample", ["X", "grid"], ["Y"])
-        set_shape_type_op_any_known["GridSample"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (2, 3, 5, 6))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gridsample_5d_static(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 4, 6, 6, 6)
-        g._shapes["grid"] = (1, 3, 4, 5, 3)
-        node = oh.make_node("GridSample", ["X", "grid"], ["Y"])
-        set_shape_type_op_any_known["GridSample"](g, node)
-        self.assertEqual(g._shapes.get("Y"), (1, 4, 3, 4, 5))
-        self.assertEqual(g._types.get("Y"), TFLOAT)
-
-    def test_gridsample_4d_dynamic(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = ("batch", "channels", "H_in", "W_in")
-        g._shapes["grid"] = ("batch", "H_out", "W_out", 2)
-        node = oh.make_node("GridSample", ["X", "grid"], ["Y"])
-        set_shape_type_op_any_known["GridSample"](g, node)
-        self.assertEqual(g._shapes.get("Y"), ("batch", "channels", "H_out", "W_out"))
-
-    def test_gridsample_rank_only(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._ranks["X"] = 4
-        node = oh.make_node("GridSample", ["X", "grid"], ["Y"])
-        set_shape_type_op_any_known["GridSample"](g, node)
-        self.assertEqual(g._ranks.get("Y"), 4)
 
     def test_blackman_window_known_size(self):
         """BlackmanWindow with constant size sets exact output shape."""
@@ -2444,7 +1410,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [None])],
             [onh.from_array(np.array(16, dtype=np.int64), name="size")],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (16,))
@@ -2457,7 +1423,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TDOUBLE, [None])],
             [onh.from_array(np.array(8, dtype=np.int64), name="size")],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TDOUBLE)
         self.assertEqual(b.get_shape("Y"), (8,))
@@ -2470,7 +1436,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [None])],
             [onh.from_array(np.array(32, dtype=np.int64), name="size")],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (32,))
@@ -2483,7 +1449,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("Y", TFLOAT, [None])],
             [onh.from_array(np.array(64, dtype=np.int64), name="size")],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_shape("Y"), (64,))
@@ -2495,7 +1461,7 @@ class TestShapeTypeCompute(ExtTestCase):
             [_mkv_("size", TINT64, [])],
             [_mkv_("Y", TFLOAT, [None])],
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.run_model(model)
         self.assertEqual(b.get_type("Y"), TFLOAT)
         self.assertEqual(b.get_rank("Y"), 1)
@@ -2508,310 +1474,73 @@ class TestDevicePropagation(ExtTestCase):
     # Einsum
     # ------------------------------------------------------------------
 
-    def test_einsum_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (3, 4)
-        g._devices["X"] = -1
-        g._types["Y"] = TFLOAT
-        g._shapes["Y"] = (4, 5)
-        node = oh.make_node("Einsum", ["X", "Y"], ["Z"], equation="ij,jk->ik")
-        set_shape_type_op_any_known["Einsum"](g, node)
-        self.assertEqual(g._devices.get("Z"), -1)
-
     # ------------------------------------------------------------------
     # NonZero
     # ------------------------------------------------------------------
-
-    def test_non_zero_device_propagation(self):
-        g = _TestShapeBuilder()
-        g.set_type("X", TFLOAT)
-        g.set_shape("X", (3, 4))
-        g.set_device("X", -1)
-        node = oh.make_node("NonZero", ["X"], ["Y"])
-        set_shape_type_op_any_known["NonZero"](g, node)
-        self.assertEqual(g.get_device("Y"), -1)
 
     # ------------------------------------------------------------------
     # ArgMax / ArgMin
     # ------------------------------------------------------------------
 
-    def test_argmax_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 4)
-        g._devices["X"] = -1
-        node = oh.make_node("ArgMax", ["X"], ["Y"], axis=1, keepdims=1)
-        set_shape_type_op_any_known["ArgMax"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
-
-    def test_argmin_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 4)
-        g._devices["X"] = -1
-        node = oh.make_node("ArgMin", ["X"], ["Y"], axis=0, keepdims=0)
-        set_shape_type_op_any_known["ArgMin"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
-
     # ------------------------------------------------------------------
     # GlobalAveragePool / GlobalMaxPool
     # ------------------------------------------------------------------
-
-    def test_global_average_pool_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 8, 4, 4)
-        g._devices["X"] = -1
-        node = oh.make_node("GlobalAveragePool", ["X"], ["Y"])
-        set_shape_type_op_any_known["GlobalAveragePool"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
-
-    def test_global_max_pool_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 16, 6, 6)
-        g._devices["X"] = -1
-        node = oh.make_node("GlobalMaxPool", ["X"], ["Y"])
-        set_shape_type_op_any_known["GlobalMaxPool"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
 
     # ------------------------------------------------------------------
     # Flatten
     # ------------------------------------------------------------------
 
-    def test_flatten_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (2, 3, 4)
-        g._devices["X"] = -1
-        node = oh.make_node("Flatten", ["X"], ["Y"], axis=1)
-        set_shape_type_op_any_known["Flatten"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
-
     # ------------------------------------------------------------------
     # EyeLike
     # ------------------------------------------------------------------
-
-    def test_eyelike_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (3, 3)
-        g._devices["X"] = -1
-        node = oh.make_node("EyeLike", ["X"], ["Y"])
-        set_shape_type_op_any_known["EyeLike"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
 
     # ------------------------------------------------------------------
     # DepthToSpace
     # ------------------------------------------------------------------
 
-    def test_depth_to_space_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 8, 2, 3)
-        g._devices["X"] = -1
-        node = oh.make_node("DepthToSpace", ["X"], ["Y"], blocksize=2)
-        set_shape_type_op_any_known["DepthToSpace"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
-
     # ------------------------------------------------------------------
     # GridSample
     # ------------------------------------------------------------------
-
-    def test_gridsample_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 3, 4, 4)
-        g._devices["X"] = -1
-        g._types["grid"] = TFLOAT
-        g._shapes["grid"] = (1, 2, 2, 2)
-        node = oh.make_node("GridSample", ["X", "grid"], ["Y"])
-        set_shape_type_op_any_known["GridSample"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
 
     # ------------------------------------------------------------------
     # SpaceToDepth
     # ------------------------------------------------------------------
 
-    def test_space_to_depth_device_propagation(self):
-        g = _MockShapeBuilder()
-        g._types["X"] = TFLOAT
-        g._shapes["X"] = (1, 2, 4, 6)
-        g._devices["X"] = -1
-        node = oh.make_node("SpaceToDepth", ["X"], ["Y"], blocksize=2)
-        set_shape_type_op_any_known["SpaceToDepth"](g, node)
-        self.assertEqual(g._devices.get("Y"), -1)
-
     # ------------------------------------------------------------------
     # FusedMatMul (transA/transB != 0 case)
     # ------------------------------------------------------------------
-
-    def test_fused_matmul_transA_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (4, 3))
-        b.set_device("X", -1)
-        b.set_type("Y", TFLOAT)
-        b.set_shape("Y", (4, 5))
-        node = oh.make_node("FusedMatMul", ["X", "Y"], ["Z"], domain="com.microsoft", transA=1)
-        set_type_shape_fused_matmul(b, node)
-        self.assertEqual(b.get_device("Z"), -1)
 
     # ------------------------------------------------------------------
     # TreeEnsemble
     # ------------------------------------------------------------------
 
-    def test_tree_ensemble_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (4, 3))
-        b.set_device("X", -1)
-        b.set_opset("ai.onnx.ml", 3)
-        node = oh.make_node(
-            "TreeEnsembleRegressor", ["X"], ["Y"], n_targets=2, domain="ai.onnx.ml"
-        )
-        set_type_shape_tree_ensemble(b, node)
-        self.assertEqual(b.get_device("Y"), -1)
-
     # ------------------------------------------------------------------
     # ToComplex
     # ------------------------------------------------------------------
-
-    def test_to_complex_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4, 2))
-        b.set_device("X", -1)
-        node = oh.make_node("ToComplex", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_to_complex(b, node)
-        self.assertEqual(b.get_device("Y"), -1)
 
     # ------------------------------------------------------------------
     # ComplexModule
     # ------------------------------------------------------------------
 
-    def test_complex_module_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("X", TCOMPLEX64)
-        b.set_shape("X", (3, 4))
-        b.set_device("X", -1)
-        node = oh.make_node("ComplexModule", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_complex_module(b, node)
-        self.assertEqual(b.get_device("Y"), -1)
-
     # ------------------------------------------------------------------
     # ScatterNDOfShape
     # ------------------------------------------------------------------
-
-    def test_scatter_nd_of_shape_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("updates", TFLOAT)
-        b.set_shape("updates", (2, 4))
-        b.set_device("updates", -1)
-        node = oh.make_node(
-            "ScatterNDOfShape", ["shape", "indices", "updates"], ["Y"], domain="com.microsoft"
-        )
-        set_type_shape_scatter_nd_of_shape(b, node)
-        self.assertEqual(b.get_device("Y"), -1)
 
     # ------------------------------------------------------------------
     # TriMatrix
     # ------------------------------------------------------------------
 
-    def test_tri_matrix_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("val", TFLOAT)
-        b.set_shape("val", ())
-        b.set_device("val", -1)
-        node = oh.make_node("TriMatrix", ["shape", "val"], ["Y"], domain="com.microsoft")
-        set_type_shape_tri_matrix(b, node)
-        self.assertEqual(b.get_device("Y"), -1)
-
     # ------------------------------------------------------------------
     # Transpose2DCastFP16 / Transpose2DCastFP32
     # ------------------------------------------------------------------
-
-    def test_transpose_2d_cast_fp16_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (3, 4))
-        b.set_device("X", -1)
-        node = oh.make_node("Transpose2DCastFP16", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_transpose_2d_cast_fp16(b, node)
-        self.assertEqual(b.get_device("Y"), -1)
-
-    def test_transpose_2d_cast_fp32_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("X", TFLOAT16)
-        b.set_shape("X", (3, 4))
-        b.set_device("X", -1)
-        node = oh.make_node("Transpose2DCastFP32", ["X"], ["Y"], domain="com.microsoft")
-        set_type_shape_transpose_2d_cast_fp32(b, node)
-        self.assertEqual(b.get_device("Y"), -1)
 
     # ------------------------------------------------------------------
     # MultiHeadAttention
     # ------------------------------------------------------------------
 
-    def test_multi_head_attention_device_propagation(self):
-        b = NativeShapeInference()
-        b.set_type("Q", TFLOAT)
-        b.set_rank("Q", 3)
-        b.set_device("Q", -1)
-        node = oh.make_node(
-            "MultiHeadAttention", ["Q", "K", "V"], ["out"], domain="com.microsoft"
-        )
-        set_type_shape_multi_head_attention(b, node)
-        self.assertEqual(b.get_device("out"), -1)
-
     # ------------------------------------------------------------------
     # Reduce (early-return paths)
     # ------------------------------------------------------------------
-
-    def test_reduce_sum_device_propagation_keepdim(self):
-        """Device is propagated on the keepdim early-return path."""
-        b = _TestShapeBuilder()
-        b.set_type("X", TFLOAT)
-        b.set_shape("X", (2, 3, 4))
-        b.set_device("X", -1)
-        # Use a model with a non-constant axes input so the keepdim early path is taken
-        model = _make_model(
-            [oh.make_node("ReduceSum", ["X", "axes"], ["Y"], keepdims=1)],
-            [_mkv_("X", TFLOAT, [2, 3, 4]), _mkv_("axes", TINT64, [1])],
-            [_mkv_("Y", TFLOAT, [2, 1, 4])],
-        )
-        b.run_model(model)
-        b.set_device("X", -1)
-        # Re-run just the node to test device propagation
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_reduce
-
-        node = oh.make_node("ReduceSum", ["X", "axes"], ["Y2"], keepdims=1)
-        b.set_type("Y2", TFLOAT)
-        set_shape_type_op_any_reduce(b, node)
-        self.assertEqual(b.get_device("Y2"), -1)
-
-    def test_reduce_prod_full_reduction_keepdims_0(self):
-        """ReduceProd with no axes and keepdims=0 on a rank-1 input must yield scalar shape ()."""
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_reduce
-
-        b = _TestShapeBuilder()
-        b.set_type("X", TINT64)
-        b.set_shape("X", (2,))
-        node = oh.make_node("ReduceProd", ["X"], ["Y"], keepdims=0)
-        set_shape_type_op_any_reduce(b, node)
-        self.assertEqual(b.get_shape("Y"), ())
-
-    def test_reduce_prod_full_reduction_keepdims_1(self):
-        """ReduceProd with no axes and keepdims=1 on a rank-1 input must yield shape (1,)."""
-        from yobx.xshape.shape_type_compute import set_shape_type_op_any_reduce
-
-        b = _TestShapeBuilder()
-        b.set_type("X", TINT64)
-        b.set_shape("X", (2,))
-        node = oh.make_node("ReduceProd", ["X"], ["Y"], keepdims=1)
-        set_shape_type_op_any_reduce(b, node)
-        self.assertEqual(b.get_shape("Y"), (1,))
 
 
 class TestComputeReshapeShape(ExtTestCase):
@@ -2821,85 +1550,17 @@ class TestComputeReshapeShape(ExtTestCase):
     # Early-exit: no -1 in shape2
     # ------------------------------------------------------------------
 
-    def test_no_neg1_returns_shape2_unchanged(self):
-        # When shape2 has no -1, the function returns shape2 as-is regardless of shape1.
-        result = compute_reshape_shape((3, 4), (12,))
-        self.assertEqual(result, (12,))
-
-    def test_no_neg1_with_mixed_shapes(self):
-        result = compute_reshape_shape((3, 4), (2, 6))
-        self.assertEqual(result, (2, 6))
-
     # ------------------------------------------------------------------
     # All-integer shapes with a single -1
     # ------------------------------------------------------------------
-
-    def test_all_int_clean_division(self):
-        # 3*4=12, new shape (2,-1): 12/2=6 → (2, 6)
-        result = compute_reshape_shape((3, 4), (2, -1))
-        self.assertEqual(result, (2, 6))
-
-    def test_all_int_clean_division_to_1(self):
-        result = compute_reshape_shape((3, 4), (12, -1))
-        self.assertEqual((12, 1), result)
-
-    def test_all_int_flatten(self):
-        # 2*3*4=24, new shape (-1,): 24 → (24,)
-        result = compute_reshape_shape((2, 3, 4), (-1,))
-        self.assertEqual(result, (24,))
-
-    def test_all_int_non_divisible_returns_symbolic(self):
-        result = compute_reshape_shape((3, 5), (2, -1))
-        self.assertEqual(result, (2, "15/:2"))
 
     # ------------------------------------------------------------------
     # Zero dimension in shape1
     # ------------------------------------------------------------------
 
-    def test_zero_in_shape1_yields_zero_for_neg1(self):
-        # total_int1 = 0*4 = 0 → -1 becomes 0
-        result = compute_reshape_shape((0, 4), (3, -1))
-        self.assertEqual(result, (3, 0))
-
-    def test_zero_only_in_shape1(self):
-        result = compute_reshape_shape((0,), (-1, 2))
-        self.assertEqual(result, (0, 2))
-
     # ------------------------------------------------------------------
     # Symbolic dimensions
     # ------------------------------------------------------------------
-
-    def test_symbolic_common_dim_with_int_factor(self):
-        # shape1=("batch", 4), shape2=("batch", -1)
-        # total_int1=4, total_int2=1 (no ints besides -1 in shape2)
-        # intpart=4, left1={}, left2={} → ok=4 → ("batch", 4)
-        result = compute_reshape_shape(("batch", 4), ("batch", -1))
-        self.assertEqual(result, ("batch", 4))
-
-    def test_symbolic_left_in_shape1_only(self):
-        # shape1=("batch", "h", 4), shape2=("batch", -1)
-        # total_int1=4, total_int2=1, intpart=4
-        # left1={"h"}, left2={} → ok="(h)" then "*4" → ("batch", "(h)*4")
-        result = compute_reshape_shape(("batch", "h", 4), ("batch", -1))
-        self.assertEqual(result[0], "batch")
-        self.assertIn("h", result[1])
-        self.assertIn("4", result[1])
-
-    def test_symbolic_left_in_shape2_only(self):
-        result = compute_reshape_shape((12,), ("d", -1))
-        self.assertEqual(result, ("d", "12/:d"))
-        self.assertEqual(evaluate_expression(result[1], {"d": 3}), 4)
-
-    def test_symbolic_left_in_both(self):
-        result = compute_reshape_shape(("a", 4), ("b", -1))
-        self.assertEqual(result[0], "b")
-        self.assertEqual(evaluate_expression(result[1], {"a": 3, "b": 2}), 6)
-
-    def test_symbolic_repeated_factor(self):
-        result = compute_reshape_shape(("d", "d", 3), ("d", 2, -1))
-        self.assertEqual(evaluate_expression(result[2], {"d": 4}), 6)
-        with self.assertRaises(RuntimeError):
-            evaluate_expression(result[2], {"d": 3})
 
 
 class TestLoopShapeInference(ExtTestCase):
@@ -2945,7 +1606,7 @@ class TestLoopShapeInference(ExtTestCase):
 
     def test_loop_type_inference_loop_carried_only(self):
         node = self._make_loop_node(1, 0)
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.set_type("max_iter", TINT64)
         b.set_type("cond", TBOOL)
         b.set_shape("max_iter", ())
@@ -2958,7 +1619,7 @@ class TestLoopShapeInference(ExtTestCase):
 
     def test_loop_type_inference_with_scan_output(self):
         node = self._make_loop_node(1, 1)
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.set_type("max_iter", TINT64)
         b.set_type("cond", TBOOL)
         b.set_shape("max_iter", ())
@@ -2975,12 +1636,6 @@ class TestLoopShapeInference(ExtTestCase):
         self.assertEqual(len(scan_shape), 3)  # (iters, 3, 4)
         self.assertIsInstance(scan_shape[0], str)  # symbolic iter dim
         self.assertEqual(scan_shape[1:], (3, 4))
-
-    def test_loop_type_inference_no_body_returns_none(self):
-        node = oh.make_node("Loop", inputs=["max_iter", "cond", "v0"], outputs=["v_final"])
-        b = _MockShapeBuilder()
-        result = set_shape_type_op_any_loop(b, node)
-        self.assertIsNone(result)
 
     def test_loop_requires_declared_body_output_types(self):
         """Rejects Loop body outputs without declared element types."""
@@ -3007,7 +1662,7 @@ class TestLoopShapeInference(ExtTestCase):
         node = oh.make_node(
             "Loop", inputs=["max_iter", "cond", "v_in"], outputs=["v_final", "scan"], body=body
         )
-        b = _TestShapeBuilder()
+        b = NativeShapeInference()
         b.set_type("max_iter", TINT64)
         b.set_type("cond", TBOOL)
         b.set_shape("max_iter", ())

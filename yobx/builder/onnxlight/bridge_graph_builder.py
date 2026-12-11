@@ -11,12 +11,17 @@ import numpy
 from onnx_light import onnx
 from onnx_light.onnx import helper, numpy_helper
 from onnx_light.onnx.inliner import inline_local_functions
-from onnx_light.onnx_core.expressions import parse_expression_tokens, rename_dynamic_expression
+from onnx_light.onnx_core.expressions import (
+    parse_expression_tokens,
+    rename_dynamic_expression,
+    simplify_expression,
+)
 from onnx_light.onnx_core.graph_builder import ConstantFoldingOptions, GraphBuilder
 from onnx_light.onnx_core.optimization import GraphGraph, standard_pattern_names
 from onnx_light.onnx_core.shape_inference import ShapesContext, SymShape, SymTensor
 
 from ...typing import DefaultConvertOptions
+from ...xshape._shape_helper import STATIC_SHAPE, all_int
 
 if TYPE_CHECKING:
     from ...xshape._shape_helper import ONNX_SHAPE
@@ -727,13 +732,70 @@ class OnnxLightGraphBuilder:
         for item in values:
             self.shapes_context.add_constraint(str(dimension), str(item))
 
-    def _apply_slice_to_shape(self, shape, indices, axes, expand_axes):
+    def _apply_slice_to_shape(
+        self, shape: STATIC_SHAPE, indices: list[slice], axes: list[int], expand_axes: list[int]
+    ) -> STATIC_SHAPE:
         """Computes the output shape produced by static slicing."""
-        from ...xshape._builder_runtime import _BuilderRuntime
+        assert isinstance(shape, tuple), f"Unexpected type {type(shape)} for shape: {shape}"
+        assert isinstance(indices, list), f"Unexpected type {type(indices)} for index: {indices}"
+        assert isinstance(axes, list), f"Unexpected type {type(axes)} for index: {axes}"
+        assert len(axes) in (1, len(indices)), f"Mismatch lengths {len(indices)} != {len(axes)}"
 
-        return _BuilderRuntime._apply_slice_to_shape(
-            self, shape, indices, axes, expand_axes  # pyrefly: ignore[bad-argument-type]
-        )
+        if all(isinstance(i, slice) for i in indices):
+            new_shape: list[Any] = []
+            for index, axis_ in zip(indices, axes):
+                axis = axis_ if axis_ >= 0 else (axis_ + len(shape)) % len(shape)
+                while len(new_shape) < axis:
+                    new_shape.append(shape[len(new_shape)])
+                assert axis < len(shape), (
+                    f"axis={axis} is out of order (shape={shape}, "
+                    f"indices={indices}, axes={axes}){self.get_debug_msg()}"
+                )
+                n = shape[axis]
+                step = index.step or 1
+                if isinstance(n, int):
+                    start, end, step = index.indices(n)
+                    dim = len(range(start, end, step))
+                else:
+                    start = index.start or 0
+                    if isinstance(start, int) and start < 0:
+                        start = f"({n})+({start})"
+                    end = index.stop
+                    if end is None or (isinstance(end, int) and end >= 9223372036854775807):
+                        end = n
+                    elif isinstance(end, int) and end < 0:
+                        end = f"({n})+({end})"
+                    diff = f"({end})-({start})"
+                    if step != 1:
+                        diff = f"(({diff})+({step - 1}))//({step})"
+                    dim = simplify_expression(diff)
+                if isinstance(dim, int):
+                    dim = max(dim, 0)
+                    assert dim >= 0, (
+                        f"Negative dim={dim}, axis={axis}, shape={shape}, indices={indices}, "
+                        f"axes={axes}, expand_axes={expand_axes}"
+                    )
+                new_shape.append(dim)
+        elif all_int(indices):
+            assert len(axes) == 1, (
+                f"Unable to guess new shape from shape={shape}, "
+                f"indices={indices}, axes={axes}, expand_axes={expand_axes}"
+            )
+            new_shape = [len(indices), *shape[1:]]
+        else:
+            raise RuntimeError(
+                f"Unable to guess new shape from shape={shape}, "
+                f"indices={indices}, axes={axes}, expand_axes={expand_axes}"
+            )
+        for a in shape[len(new_shape) :]:
+            assert a >= 0, (
+                f"Negative value in shape {shape}, indices={indices}, "
+                f"axes={axes}, expand_axes={expand_axes}"
+            )
+            new_shape.append(a)
+        for e in expand_axes:
+            new_shape.insert(e, 1)
+        return tuple(new_shape)
 
     def set_type_shape_unary_op(self, name, input_name, itype=None):
         """Copies a tensor annotation entirely within the native context."""
