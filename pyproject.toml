@@ -258,8 +258,6 @@ project-excludes = [
     "yobx/torch/torch_helper.py",
     "yobx/torch/tracing.py",
     "yobx/translate/*",
-    "yobx/xexpressions/evaluate_expressions.py",
-    "yobx/xexpressions/simplify_expressions.py",
     "yobx/xshape/_builder_runtime.py",
     "yobx/xshape/_inference_runtime.py",
     "yobx/xshape/_shape_runtime.py",

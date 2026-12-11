@@ -4,13 +4,13 @@ import os
 from typing import Any, Dict, Generator, List, Tuple
 import numpy as np
 from onnx_light.onnx import NodeProto
+from onnx_light.onnx_core.expressions import simplify_expression
 from ..helpers import string_type
 from ..helpers.onnx_helper import (
     dtype_to_tensor_dtype,
     tensor_dtype_to_np_dtype,
     str_tensor_proto_type,
 )
-from ..xexpressions import simplify_expression
 from ..xshape._shape_helper import DYNAMIC_SHAPE, STATIC_SHAPE, all_int, all_int_or_str
 
 

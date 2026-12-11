@@ -1,7 +1,7 @@
 from typing import Any, List
 import numpy as np
 from onnx_light import onnx
-from ..xexpressions import simplify_expression
+from onnx_light.onnx_core.expressions import simplify_expression
 from ._shape_helper import all_int
 
 

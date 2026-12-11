@@ -3,8 +3,8 @@ from typing import Callable, Dict, FrozenSet, List, Optional, Sequence, Tuple
 import numpy as np
 from onnx_light import onnx
 from onnx_light.onnx import NodeProto, TensorProto
+from onnx_light.onnx_core.expressions import dim_exact_div, dim_multi_mul, simplify_expression
 from ..helpers.onnx_helper import pretty_onnx
-from ..xexpressions import simplify_expression
 from ._shape_helper import DYNAMIC_SHAPE, is_static_shape, all_int, all_int_or_str
 from .shape_builder import ShapeBuilder
 from .type_inference import _infer_types_body
@@ -1208,6 +1208,7 @@ def set_shape_type_op_any_reduce(self: ShapeBuilder, node: NodeProto):
 
 
 def compute_reshape_shape(shape1: DYNAMIC_SHAPE, shape2: DYNAMIC_SHAPE):
+    """Infers the missing dimension of a reshape with an exact quotient."""
     if 0 in shape2:
         # 0 means keeping the dimension coming from shape1
         new_shape2 = []
@@ -1219,38 +1220,22 @@ def compute_reshape_shape(shape1: DYNAMIC_SHAPE, shape2: DYNAMIC_SHAPE):
     if -1 not in shape2:
         return shape2
 
-    total_int1 = int(np.prod([i for i in shape1 if isinstance(i, int)]))
-    if total_int1 == 0:
+    if any(isinstance(i, int) and i == 0 for i in shape1):
         return tuple(s if s != -1 else 0 for s in shape2)
 
-    total_int2 = int(np.prod([i for i in shape2 if isinstance(i, int) and i != -1]))
-    if total_int1 >= total_int2 and total_int1 % total_int2 == 0:
-        intpart = total_int1 // total_int2
+    numerator = dim_multi_mul(*(i for i in shape1 if isinstance(i, (int, str))))
+    denominator = dim_multi_mul(*(i for i in shape2 if isinstance(i, (int, str)) and i != -1))
+    if (
+        isinstance(numerator, int)
+        and isinstance(denominator, int)
+        and denominator != 0
+        and numerator % denominator != 0
+    ):
+        # Keep the unresolved dimension without silently rounding an invalid reshape.
+        inferred = f"{numerator}/:{denominator}"
     else:
-        intpart = simplify_expression(f"({total_int1})//({total_int2})")
-
-    exist1 = {s for s in shape1 if isinstance(s, str)}
-    exist2 = {s for s in shape2 if isinstance(s, str)}
-    common = exist1 & exist2
-    left1 = exist1 - common
-    left2 = exist2 - common
-    if left1 and left2:
-        resp = "*".join(f"({s})" for s in sorted(left1))
-        resm = "*".join(f"({s})" for s in sorted(left2))
-        ok = simplify_expression(f"({resp})//({resm})")
-    elif left1:
-        ok = "*".join(f"({s})" for s in sorted(left1))
-    elif left2:
-        resm = "*".join(f"({s})" for s in sorted(left2))
-        ok = simplify_expression(f"1//({resm})")
-    else:
-        ok = ""
-    if not ok and isinstance(intpart, int):
-        return tuple(s if s != -1 else intpart for s in shape2)
-    if intpart != 1:
-        ok = simplify_expression(f"({ok})*({intpart})") if ok else intpart
-    assert ok, f"Unable to compute a shape with {shape1=} and {shape2=}."
-    return tuple(s if s != -1 else ok for s in shape2)
+        inferred = dim_exact_div(numerator, denominator)
+    return tuple(s if s != -1 else inferred for s in shape2)
 
 
 def set_shape_type_op_any_reshape(self: ShapeBuilder, node: NodeProto):

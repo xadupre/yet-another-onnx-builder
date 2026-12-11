@@ -191,6 +191,15 @@ class TestNewTracingShapes(ExtTestCase):
         with self.assertRaises(ValueError):
             bool(tb)
 
+    def test_symbolic_comparison_matches_negated_condition(self):
+        from yobx.torch.new_tracing.shape import clear_conditions, register_condition
+
+        clear_conditions()
+        self.addCleanup(clear_conditions)
+        batch = TracingInt("batch")
+        register_condition(1 + batch != 0)
+        self.assertFalse(bool((batch + 1) == 0))
+
     # ------------------------------------------------------------------
     # TracingShape
     # ------------------------------------------------------------------

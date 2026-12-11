@@ -10,11 +10,11 @@ from typing import Any, Dict, List, Optional, Union
 
 import numpy as np
 from onnx_light.onnx import TensorProto
+from onnx_light.onnx_core.expressions import parse_expression_tokens
 from ...typing import GraphBuilderTorchProtocol
 from ...container.model_container import _get_type
 from ...helpers import string_type
 from ...xshape._shape_helper import all_int
-from ...xexpressions.rename_expressions import parse_expression_tokens
 from ._aten_functions import _aten_tensor_int1
 
 
@@ -50,6 +50,8 @@ def _getitem_verify_new_shape(
                 sdim = dim.value
             else:
                 sdim = g._torch_sym_int_to_str(dim)
+            if not isinstance(sdim, str):
+                continue
             tokens = parse_expression_tokens(sdim)
             if len(tokens) == 1:
                 # Only one token, possibly new.
