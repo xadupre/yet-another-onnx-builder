@@ -33,7 +33,7 @@ dimension can be resolved to an integer by
 :meth:`evaluate_shape <yobx.xshape.NativeShapeInference.evaluate_shape>`.
 
 For a deeper description of the design, see the
-:ref:`ShapeBuilder design page <l-design-shape>`.
+:ref:`native shape inference design page <l-design-shape>`.
 
 See also
 --------
