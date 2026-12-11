@@ -118,7 +118,7 @@ files can execute arbitrary code; only use trusted files.
 ## Native onnx-light backend
 
 `onnx-light` is mandatory; the reference `onnx` package is not a dependency.
-`yobx.xbuilder.GraphBuilder` uses onnx-light's native `GraphBuilder`,
+`yobx.builder.onnxlight.OnnxLightGraphBuilder` uses onnx-light's native `GraphBuilder`,
 pattern optimizer (`GraphGraph`), and symbolic shape inference by default.
 The explicit `graph_backend="onnx-light"` selection remains available.
 The scikit-learn and PyTorch converters use dedicated subclasses that keep
@@ -219,8 +219,8 @@ have been removed, not retained as an inactive fallback. Pattern implementations
 and their registry come exclusively from the `onnx-light` wheel; YOBX only
 selects native pattern names and forwards optimization requests to `GraphGraph`.
 
-The historical `yobx.xbuilder.graph_builder.GraphBuilder` import also resolves
-to the native implementation; the Python graph engine has been removed.
+Import `OnnxLightGraphBuilder` from `yobx.builder.onnxlight`; the old graph
+builder imports under `yobx.xbuilder` have been removed.
 Scikit-learn uses `SklearnOnnxLightGraphBuilder`, while PyTorch uses
 `TorchOnnxLightGraphBuilder`; both subclasses delegate graph storage,
 shape inference, and optimization to onnx-light.
