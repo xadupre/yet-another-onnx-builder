@@ -35,14 +35,6 @@ from ...xshape._shape_helper import (
     is_static_shape,
     DYNAMIC_SHAPE,
 )
-from ...xshape.shape_type_compute import (
-    broadcast_shape,
-    set_type_shape_unary_op,
-    set_type_shape_binary_op,
-    set_type_shape_reduce_op,
-    set_type_shape_reshape,
-    set_type_shape_matmul,
-)
 from ..torch_helper import onnx_dtype_to_torch_dtype, torch_dtype_to_onnx_dtype
 from ...xbuilder.graph_builder import GraphBuilder
 from ._exceptions import FunctionNotFoundError
@@ -201,13 +193,7 @@ def _cast_inputs(g: GraphBuilder, a: Any, itype: int, name: Optional[str] = None
         new_dtype = tensor_dtype_to_np_dtype(itype)
         na = a.astype(new_dtype)
         return g.make_initializer(
-            "",
-            na,
-            source=(
-                f"shape_type_compute._cast_inputs.1({name})"
-                if name
-                else "shape_type_compute._cast_inputs.0"
-            ),
+            "", na, source=(f"_cast_inputs.1({name})" if name else "_cast_inputs.0")
         )
     raise RuntimeError(f"Unexpected type {type(a)}, itype={itype}.")
 
@@ -361,12 +347,14 @@ def prepare_inputs_homogeneous_operator(
             if not itype:
                 itype = dtypes_list_not_none[0]
         tr = f(*inputs, name=name)
-        r = set_type_shape_binary_op(g, tr, *inputs)
-        assert r or not g._debug_shape_missing, f"Unable to compute shape for node {op_type}."
+        assert not g._debug_shape_missing or g.has_rank(
+            tr
+        ), f"Unable to compute shape for node {op_type}."
         res = g.op.Cast(tr, to=itype, outputs=outputs, name=name)
         if outputs is None:
-            r = set_type_shape_unary_op(g, res, tr, itype=dtypes_list_not_none[0])
-            assert r or not g._debug_shape_missing, f"Unable to compute shape for node {op_type}."
+            assert not g._debug_shape_missing or g.has_rank(
+                res
+            ), f"Unable to compute shape for node {op_type}."
     return (res, *inputs)
 
 
@@ -424,30 +412,25 @@ def aten_abs(
     itype = g.get_type(x)
     if itype in {TensorProto.COMPLEX64, TensorProto.COMPLEX128}:
         g.add_domain("ai.onnx.complex", 1)
-        res = g.anyop.ComplexModule(x, name=name, domain="ai.onnx.complex")
-        if not sts:
-            rtype = TensorProto.FLOAT32 if itype == TensorProto.COMPLEX64 else TensorProto.DOUBLE
-            set_type_shape_unary_op(g, res, x, itype=rtype)
+        res = g.anyop.ComplexModule(x, outputs=outputs, name=name, domain="ai.onnx.complex")
+        rtype = TensorProto.FLOAT if itype == TensorProto.COMPLEX64 else TensorProto.DOUBLE
+        g.set_type_shape_unary_op(res, x, itype=rtype)
+        if g.has_device(x):
+            g.set_device(res, g.get_device(x))
         return res
     res = g.make_node("Abs", [x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_acos(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "acos"
     res = g.make_node("Acos", [x], outputs, name="acos")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_acosh(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "acosh"
     res = g.make_node("Acosh", [x], outputs, name="acosh")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -471,8 +454,6 @@ def aten_add(
         res, x, y = prepare_inputs_homogeneous_operator(
             g, x, y, f=g.op.Add, name=name, outputs=outputs, sts=sts, op_type="Add"
         )
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -497,8 +478,6 @@ def aten_add_Scalar(
             force_type = torch_dtype_to_onnx_dtype(dt)
     x, y = prepare_inputs_homogeneous_operator(g, x, y, force_type=force_type)
     res = g.op.Add(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -523,8 +502,6 @@ def aten_add_Tensor(
     else:
         x, y = prepare_inputs_homogeneous_operator(g, x, y)
         res = g.op.Add(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -544,8 +521,6 @@ def aten_add__Tensor(
     # for inplace modification, we need to take the type of x (left side)
     x, y = prepare_inputs_homogeneous_operator(g, x, y, use_left=True)
     res = g.op.Add(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -630,8 +605,6 @@ def aten_iadd(
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     cst = np.array([1], dtype=dtype)
     res = g.op.Add(x, cst, outputs=outputs, name=name)
-    if not res:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -755,9 +728,6 @@ def aten_aminmax(
         res_max = g.op.ReduceMaxAnyOpset(
             x, axes, keepdims=1 if keepdim else 0, outputs=outputs[1:], name=name
         )
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
-        set_type_shape_reduce_op(g, outputs[1], x, keepdim=keepdim)
     return res_min, res_max
 
 
@@ -773,8 +743,6 @@ def aten_and(
     res, x, y = prepare_inputs_homogeneous_operator(
         g, x, y, f=g.op.And, name=name, outputs=outputs, sts=sts, force_type=TensorProto.BOOL
     )
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, itype=TensorProto.BOOL)
     return res
 
 
@@ -875,8 +843,6 @@ def aten_or(
     res, x, y = prepare_inputs_homogeneous_operator(
         g, x, y, f=g.op.Or, name=name, outputs=outputs, sts=sts, force_type=TensorProto.BOOL
     )
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, itype=TensorProto.BOOL)
     return res
 
 
@@ -923,8 +889,6 @@ def aten_angle(
     zero = np.array(0, dtype=np_dtype)
     pi = np.array(np.pi, dtype=np_dtype)
     res = g.op.Where(g.op.Less(x, zero, name=name), pi, zero, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -954,8 +918,6 @@ def aten_xor(
     res, x, y = prepare_inputs_homogeneous_operator(
         g, x, y, f=g.op.Xor, name=name, outputs=outputs, sts=sts, force_type=TensorProto.BOOL
     )
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, itype=TensorProto.BOOL)
     return res
 
 
@@ -1202,7 +1164,6 @@ def aten_argmax(
     else:
         raise RuntimeError(f"Unexpected type {type(dim)} for dim")
     if not sts:
-        set_type_shape_reduce_op(g, res, x, int(keepdim), None if dim is None else (dim,))
         g.set_type(res, TensorProto.INT64)
     return res
 
@@ -1234,7 +1195,6 @@ def aten_argmin(
     else:
         raise RuntimeError(f"Unexpected type {type(dim)} for dim")
     if not sts:
-        set_type_shape_reduce_op(g, res, x, int(keepdim), None if dim is None else (dim,))
         g.set_type(res, TensorProto.INT64)
     return res
 
@@ -1257,8 +1217,6 @@ def aten_argsort(
     )
     _value, indices = g.op.TopK(x, n_elems, axis=dim, largest=int(descending), name=name)
     res = g.op.Identity(indices, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=TensorProto.INT64)
     return res
 
 
@@ -1288,9 +1246,6 @@ def _aten_sort_impl(
     values, indices = g.op.TopK(
         x, n_elems, axis=dim, largest=int(descending), sorted=1, outputs=outputs, name=name
     )
-    if not sts:
-        set_type_shape_unary_op(g, values, x)
-        set_type_shape_unary_op(g, indices, x, itype=TensorProto.INT64)
     return values, indices
 
 
@@ -1566,24 +1521,18 @@ def aten_as_strided(
 def aten_asin(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "asin"
     res = g.make_node("Asin", [x], outputs, name="asin")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_asinh(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "asinh"
     res = g.make_node("Asinh", [x], outputs, name="asinh")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_atan(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "atan"
     res = g.make_node("Atan", [x], outputs, name="atan")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -1631,16 +1580,12 @@ def aten_atan2(
         name=name,
         outputs=outputs,
     )
-    if not sts:
-        set_type_shape_binary_op(g, res, y, x)
     return res
 
 
 def aten_atanh(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "atanh"
     res = g.make_node("Atanh", [x], outputs, name="atanh")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -2149,12 +2094,9 @@ def aten_binary_cross_entropy(
             f"binary_cross_entropy with reduction={reduction!r} is not implemented"
             f"{g.get_debug_msg()}"
         )
-    if not sts:
-        if reduction in (Reduction.NONE.value, "none"):
-            set_type_shape_unary_op(g, res, x)
-        else:
-            g.set_type(res, g.get_type(x))
-            g.set_shape(res, ())
+    if not sts and reduction not in (Reduction.NONE.value, "none"):
+        g.set_type(res, g.get_type(x))
+        g.set_shape(res, ())
     return res
 
 
@@ -2227,12 +2169,9 @@ def aten_binary_cross_entropy_with_logits(
             f"binary_cross_entropy_with_logits with reduction={reduction!r} is not implemented"
             f"{g.get_debug_msg()}"
         )
-    if not sts:
-        if reduction in (Reduction.NONE.value, "none"):
-            set_type_shape_unary_op(g, res, x)
-        else:
-            g.set_type(res, g.get_type(x))
-            g.set_shape(res, ())
+    if not sts and reduction not in (Reduction.NONE.value, "none"):
+        g.set_type(res, g.get_type(x))
+        g.set_shape(res, ())
     return res
 
 
@@ -2248,8 +2187,6 @@ def aten_bitwise_not(
         res = g.op.Not(x, outputs=outputs, name=name)
     else:
         res = g.op.BitwiseNot(x, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -2367,14 +2304,10 @@ def aten_bitwise_and(
     if g.get_type(x) == TensorProto.BOOL and g.get_type(y) == TensorProto.BOOL:
         x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
         res = g.op.And(x, y, outputs=outputs, name=name)
-        if not sts:
-            set_type_shape_binary_op(g, outputs[0], x, y)
         return res
 
     x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
     res = g.op.BitwiseAnd(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -2427,14 +2360,10 @@ def aten_bitwise_or(
     if g.get_type(x) == TensorProto.BOOL and g.get_type(y) == TensorProto.BOOL:
         x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
         res = g.op.Or(x, y, outputs=outputs, name=name)
-        if not sts:
-            set_type_shape_binary_op(g, outputs[0], x, y)
         return res
 
     x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
     res = g.op.BitwiseOr(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -2487,14 +2416,10 @@ def aten_bitwise_xor(
     if g.get_type(x) == TensorProto.BOOL and g.get_type(y) == TensorProto.BOOL:
         x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
         res = g.op.Xor(x, y, outputs=outputs, name=name)
-        if not sts:
-            set_type_shape_binary_op(g, outputs[0], x, y)
         return res
 
     x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
     res = g.op.BitwiseXor(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -2554,8 +2479,6 @@ def aten_bitwise_left_shift(
         res = g.op.Mul(x, factor, outputs=outputs, name=name)
     else:
         res = g.op.BitShift(x, y, direction="LEFT", outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -2605,8 +2528,6 @@ def aten_bitwise_right_shift(
         res = g.op.Sub(div, correction, outputs=outputs, name=name)
     else:
         res = g.op.BitShift(x, y, direction="RIGHT", outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -2781,8 +2702,6 @@ def aten_bmm(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str],
         f"{y!r}:{g.get_type(y)}{g.get_debug_msg()}"
     )
     res = g.op.MatMul(x, y, outputs=outputs, name="bmm")
-    if not sts:
-        set_type_shape_matmul(g, res, x, y)
     return res
 
 
@@ -2792,8 +2711,8 @@ def aten_broadcast_tensors(
     outputs: List[str],
     tensors: List[str],
     name: str = "broadcast_tensors",
-) -> List[T]:
-    "reshape into same shapes"
+) -> Tuple[T, ...]:
+    """Expands two tensors to their shared broadcast shape."""
     assert (
         len(tensors) > 1
     ), f"This function should be removed as tensors={tensors!r}{g.get_debug_msg()}"
@@ -2807,29 +2726,15 @@ def aten_broadcast_tensors(
     # each broadcast tensor by name (f"{outputs[0]}#{i}").  This also lets
     # _set_shape_and_type detect a list result via r[0].endswith("#0").
     sub_outputs = [f"{outputs[0]}#{i}" for i in range(len(tensors))]
-    if all((g.has_shape(t) and is_static_shape(g.get_shape(t))) for t in tensors):
-        shapes = [g.get_shape(t) for t in tensors]
-        if len(tensors) == 2:
-            new_shape = broadcast_shape(*shapes, graph_builder=g)
-            if new_shape == ():
-                # Both tensors are scalars; broadcast is a no-op — use Identity.
-                new_tensors = [
-                    g.op.Identity(t, outputs=[o], name=f"{name}_{i}")
-                    for i, (t, o) in enumerate(zip(tensors, sub_outputs))
-                ]
-            else:
-                np_shape = np.array(new_shape, dtype=np.int64)
-                new_tensors = [
-                    g.op.Reshape(t, np_shape, outputs=[o], name=f"{name}_{i}")
-                    for i, (t, o) in enumerate(zip(tensors, sub_outputs))
-                ]
-            if not sts:
-                for nt in new_tensors:
-                    g.set_type(nt, g.get_type(tensors[0]))
-                    g.set_shape(nt, new_shape)
-            return tuple(new_tensors)
+    if len(tensors) != 2:
         raise NotImplementedError(
             f"broadcast_tensors applies on more than 2 tensors {tensors!r}{g.get_debug_msg()}"
+        )
+    if all(g.has_shape(t) and is_static_shape(g.get_shape(t)) for t in tensors):
+        shape = np.array(np.broadcast_shapes(*(g.get_shape(t) for t in tensors)), dtype=np.int64)
+        return tuple(
+            g.op.Expand(t, shape, outputs=[o], name=f"{name}_{i}")
+            for i, (t, o) in enumerate(zip(tensors, sub_outputs))
         )
     raise NotImplementedError(
         f"broadcast_tensors: at least one shape is dynamic in {tensors!r}{g.get_debug_msg()}"
@@ -2857,8 +2762,6 @@ def aten_bucketize_Tensor(
     res = g.op.ReduceSumAnyOpset(
         g.op.Cast(cmp, to=itype, name=name), g.MINUS_ONE, outputs=outputs, name=name, keepdims=0
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x, dtype=itype)
     return res
 
 
@@ -3048,8 +2951,6 @@ def aten_ceil(
 ) -> T:
     "ceil"
     res = g.op.Ceil(x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3072,8 +2973,6 @@ def aten_celu(
         res = g.op.Cast(res_f, to=TensorProto.FLOAT16, name=name, outputs=outputs)
     else:
         res = g.op.Celu(x, alpha=float(alpha), name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3144,8 +3043,6 @@ def aten_clamp(
             outputs=outputs,
             name=name,
         )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3166,8 +3063,6 @@ def aten_clamp_max(
     else:
         assert isinstance(max_, str), f"Unexpected type {type(max_)}{g.get_debug_msg()}"
         res = g.op.Min(x, max_, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3190,8 +3085,6 @@ def aten_clamp_min(
     else:
         assert isinstance(min_, str), f"Unexpected type {type(min_)}{g.get_debug_msg()}"
         res = g.op.Max(x, min_, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3207,8 +3100,6 @@ def aten_clamp_max_Tensor(
     if g.get_type(max_) != g.get_type(x):
         max_ = g.op.Cast(max_, to=g.get_type(x), name=name)
     res = g.op.Min(x, max_, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3224,8 +3115,6 @@ def aten_clamp_min_Tensor(
     if g.get_type(min_) != g.get_type(x):
         min_ = g.op.Cast(min_, to=g.get_type(x), name=name)
     res = g.op.Max(x, min_, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3257,8 +3146,6 @@ def aten_clamp_Tensor(
         if g.get_type(max_t) != g.get_type(x):
             max_t = g.op.Cast(max_t, to=g.get_type(x), name=name)
         res = g.op.Clip(x, min_t, max_t, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -3802,17 +3689,6 @@ def aten_count_nonzero(
     else:
         adim = np.array([dim] if isinstance(dim, int) else dim, dtype=np.int64)
         result = g.op.ReduceSumAnyOpset(int_x, adim, keepdims=0, outputs=outputs, name=name)
-    if not sts:
-        # count_nonzero always returns INT64 regardless of the input dtype.
-        # Pass int_x (already INT64) so set_type_shape_reduce_op propagates the
-        # correct type and avoids a conflict with the input's original dtype.
-        set_type_shape_reduce_op(
-            g,
-            outputs[0],
-            int_x,
-            keepdim=0,
-            axes=None if dim is None else ((dim,) if isinstance(dim, int) else tuple(dim)),
-        )
     return result
 
 
@@ -3864,16 +3740,12 @@ def aten_cos(
 ) -> T:
     "cos"
     res = g.make_node("Cos", [x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_cosh(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "cosh"
     res = g.make_node("Cosh", [x], outputs, name="cosh")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -4004,8 +3876,6 @@ def aten_cumsum(
         xi = g.op.Cast(x, to=itype, name=name)
 
     res = g.op.CumSum(xi, np.array([dim], dtype=np.int64), outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=itype)
     return res
 
 
@@ -4066,8 +3936,6 @@ def aten_cumprod(
             np.array([1], dtype=np_dtype), g.op.Mul(parity, two, name=name), name=name
         )
         res = g.op.Mul(g.op.Exp(cum_log, name=name), sign, outputs=outputs, name=name)
-        if not sts:
-            set_type_shape_unary_op(g, res, x, itype=itype)
         return res
 
     # n = size of axis `pdim`, shape (1,)
@@ -4101,8 +3969,6 @@ def aten_cumprod(
     res = g.op.ReduceProdAnyOpset(
         vals, np.array([pdim + 1], dtype=np.int64), keepdims=0, outputs=outputs, name=name
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=itype)
     return res
 
 
@@ -4347,8 +4213,6 @@ def aten_div(
     res, x, y = prepare_inputs_homogeneous_operator(
         g, x, y, f=g.op.Div, name=name, outputs=outputs, sts=sts
     )
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -4372,8 +4236,6 @@ def aten_div_Tensor(
     assert alpha in (None, 1), f"alpha={alpha}, not implemented"
     x, y = prepare_inputs_homogeneous_operator(g, x, y)
     res = g.op.Div(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -4448,8 +4310,6 @@ def aten_div_Tensor_mode(
 def aten_dot(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T, y: T) -> T:
     """Computes the dot product of two 1-D tensors."""
     res = g.op.MatMul(x, y, outputs=outputs, name="dot")
-    if not sts:
-        set_type_shape_matmul(g, res, x, y)
     return res
 
 
@@ -4471,8 +4331,6 @@ def aten_dropout(
     if isinstance(training, bool):
         training = np.array(training, dtype=np.bool_)
     result, _ = g.op.Dropout(x, p, training, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return result
 
 
@@ -4537,9 +4395,6 @@ def aten_elu(
         nptype = tensor_dtype_to_np_dtype(g.get_type(x))
         elu = g.op.Elu(x, alpha=float(alpha), name=name)
         res = g.op.Mul(np.array([scale], dtype=nptype), elu, name=name, outputs=outputs)
-        set_type_shape_unary_op(g, elu, x)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -5027,8 +4882,6 @@ def aten_erf(
     """erf"""
 
     res = g.op.Erf(x, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -5039,8 +4892,6 @@ def aten_erfc(
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     one = np.array([1], dtype=dtype)
     res = g.op.Sub(one, g.op.Erf(x, name=name), name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -5094,8 +4945,6 @@ def aten_erfinv(
     err = g.op.Sub(g.op.Erf(y, name=name), x, name=name)
     corr = g.op.Mul(err, g.op.Mul(sqrt_pi_over_2, g.op.Exp(y2, name=name), name=name), name=name)
     res = g.op.Sub(y, corr, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -5105,8 +4954,6 @@ def aten_eq(
     "equal"
     x, y = prepare_inputs_homogeneous_operator(g, x, y)
     res = g.op.Equal(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, cmp_op=True)
     return res
 
 
@@ -5134,8 +4981,6 @@ def aten_exp(
 ) -> T:
     "exp"
     res = g.make_node("Exp", [x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -5157,8 +5002,6 @@ def aten_exp2(
     dtype = tensor_dtype_to_np_dtype(itype)
     ln2 = np.array(math.log(2), dtype=dtype)
     res = g.op.Exp(g.op.Mul(x, ln2, name=name), name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -5169,8 +5012,6 @@ def aten_expm1(
     assert g.get_type(x), f"Type of {x!r} is unknown{g.get_debug_msg()}"
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     res = g.op.Sub(g.op.Exp(x, name=name), np.array([1], dtype=dtype), name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -5299,8 +5140,6 @@ def aten_expand_as(
 
     shape = g.op.Shape(like, name=name)
     res = g.op.Expand(x, shape, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, like, itype=g.get_type(x))
     return res
 
 
@@ -5923,8 +5762,6 @@ def aten_flip(
         res = g.op.Slice(
             x, cst, cst_end, np.array(dims, dtype=np.int64), cst, outputs=outputs, name=name
         )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -5937,8 +5774,6 @@ def aten_fliplr(
     res = g.op.Slice(
         x, cst_neg1, cst_min, np.array([1], dtype=np.int64), cst_neg1, outputs=outputs, name=name
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -5951,16 +5786,12 @@ def aten_flipud(
     res = g.op.Slice(
         x, cst_neg1, cst_min, np.array([0], dtype=np.int64), cst_neg1, outputs=outputs, name=name
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
 def aten_floor(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     """floor"""
     res = g.op.Floor(x, name="floor", outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -6036,8 +5867,6 @@ def aten_frac(
         g.op.Floor(g.op.Abs(x, name=name), name=name), g.op.Sign(x, name=name), name=name
     )
     res = g.op.Sub(x, trunc_x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -6096,7 +5925,6 @@ def aten_frexp_Tensor(
     )
 
     if not sts:
-        set_type_shape_unary_op(g, mantissa, x)
         g.set_type(exp_int, TensorProto.INT32)
         if g.has_rank(x):
             g.set_rank(exp_int, g.get_rank(x))
@@ -6261,7 +6089,10 @@ def aten_full_like(
     else:
         res = g.op.Expand(fill, g.op.Shape(x, name=name), name=name, outputs=outputs)
     if not sts:
-        set_type_shape_unary_op(g, res, x, itype=itype, device=device)
+        if device is not None:
+            g.set_device(res, device, keep_this_device=True)
+        elif g.has_device(x):
+            g.set_device(res, g.get_device(x), keep_this_device=True)
     return res
 
 
@@ -6317,7 +6148,6 @@ def aten__fused_rms_norm(
         else g.op.Identity(upcasted_result, name=name, outputs=outputs[:1])
     )
     if not sts:
-        set_type_shape_unary_op(g, result, input)
         g.set_type(rqrst_input, TensorProto.FLOAT)
     return result, rqrst_input
 
@@ -6374,8 +6204,6 @@ def aten_ge(
     "greater or equal"
     x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
     res = g.op.GreaterOrEqual(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, cmp_op=True)
     return res
 
 
@@ -6615,8 +6443,6 @@ def aten_gelu(
 
     if g.main_opset >= 20:
         res = g.op.Gelu(x, approximate=approximate, name=name, outputs=outputs)
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     if approximate == "none":
@@ -6627,8 +6453,6 @@ def aten_gelu(
         inner = g.op.Add(erf, np.array([1], dtype=dtype), name=name)
         inner = g.op.Mul(x, inner, name=name)
         res = g.op.Mul(np.array([0.5], dtype=dtype), inner, name=name, outputs=outputs)
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     if approximate == "tanh":
@@ -6643,8 +6467,6 @@ def aten_gelu(
         inner = g.op.Add(inner, np.array([1], dtype=dtype), name=name)
         inner = g.op.Mul(x, inner, name=name)
         res = g.op.Mul(np.array([0.5], dtype=dtype), inner, outputs=outputs, name=name)
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     raise AssertionError(f"Unexpected value for approximate={approximate!r}{g.get_debug_msg()}")
@@ -6701,8 +6523,6 @@ def aten_glu(
     """glu"""
     first, second = g.op.Split(x, axis=dim, num_outputs=2, name=name)
     res = g.op.Mul(first, g.op.Sigmoid(second, name=name), name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -6836,8 +6656,6 @@ def aten_group_norm(
 
     # Norm has shape [N, C, *] so we reshape weight and bias to [C, *]
     res = g.op.Add(g.op.Mul(norm, w, name=name), b, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -6877,8 +6695,6 @@ def aten__grouped_mm(
         else:
             # float32 and float16 are natively supported by OnnxRuntime
             res = g.op.MatMul(mat_a, mat_b, name=name, outputs=outputs)
-        if not sts:
-            set_type_shape_matmul(g, res, mat_a, mat_b)
         return res
 
     if isinstance(offs, list) or g.is_constant(offs):
@@ -7179,8 +6995,6 @@ def aten_gt(
     "greater"
     x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
     res = g.op.Greater(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, cmp_op=True)
     return res
 
 
@@ -7207,8 +7021,6 @@ def aten_hardsigmoid(
 ) -> T:
     """hardsigmoid"""
     res = g.op.HardSigmoid(x, alpha=1.0 / 6, beta=0.5, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -7223,8 +7035,6 @@ def aten_hardswish(
     """hardswish"""
     assert not inplace, f"Unexpected value for inplace{inplace}{g.get_debug_msg()}"
     res = g.op.HardSwish(x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -7261,8 +7071,6 @@ def aten_hardtanh(
         name=name,
         outputs=outputs,
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -7310,8 +7118,6 @@ def aten_hardtanh_backward(
     res = g.op.Mul(
         g.op.Mul(grad_output, max_mask, name=name), min_mask, name=name, outputs=outputs
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -7340,8 +7146,6 @@ def aten_heaviside(
     x_lt_zero = g.op.Less(x, zero, name=name)
     inner = g.op.Where(x_eq_zero, values, one, name=name)
     res = g.op.Where(x_lt_zero, zero, inner, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, values)
     return res
 
 
@@ -7621,8 +7425,6 @@ def aten_index_add(
                 name=name,
                 outputs=outputs,
             )
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
 
         # axis > 0:
@@ -7642,8 +7444,6 @@ def aten_index_add(
             outputs=outputs,
             axis=axis,
         )
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     new_indices = [None for _i in range(g.get_rank(x))]
@@ -8163,8 +7963,6 @@ def aten_index_put(
                 g.set_type(flat_up_x, g.get_type(x))
 
                 res = g.op.Reshape(flat_up_x, shape_x, name=name, outputs=outputs)
-                if not sts:
-                    set_type_shape_unary_op(g, res, x)
                 return res
 
             # index_put2j... or index_put_2j...
@@ -8213,8 +8011,6 @@ def aten_index_put(
             g.set_type(flat_up_x, g.get_type(x))
 
             res = g.op.Reshape(flat_up_x, g.op.Shape(x, name=name), name=name, outputs=outputs)
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
 
         raise AssertionError(
@@ -8234,8 +8030,6 @@ def aten_index_put(
         if n_none[0] == 0:
             name = f"{name}.0"
             res = g.op.ScatterND(x, unsq, values, name=name, outputs=outputs)
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
 
         name = f"{name}.t{n_none[0]}"
@@ -8253,8 +8047,6 @@ def aten_index_put(
             name=name,
             outputs=outputs,
         )
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     # generic simple case: all indices have rank 1
@@ -8361,8 +8153,6 @@ def aten_index_put(
 
     g.set_type(flat_up_x, g.get_type(x))
     res = g.op.Reshape(flat_up_x, shape_x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
     """
     if len(indices) == 3:
@@ -8540,8 +8330,6 @@ def aten_index_put(
 
             g.set_type(flat_up_x, g.get_type(x))
             res = g.op.Reshape(flat_up_x, shape_x, name=name, outputs=outputs)
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
 
         def _s(ind):
@@ -8734,8 +8522,6 @@ def aten_index_put(
 
             g.set_type(flat_up_x, g.get_type(x))
             res = g.op.Reshape(flat_up_x, shape_x, name=name, outputs=outputs)
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
 
         if (
@@ -8771,8 +8557,6 @@ def aten_index_put(
                 accumulate=accumulate,
                 name=f"{name}_in",
             )
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
 
         def _s(ind):
@@ -9060,8 +8844,6 @@ def aten_isin(
         res = g.op.Not(g.op.Cast(rm, to=TensorProto.BOOL, name=name), name=name, outputs=outputs)
     else:
         res = g.op.Cast(rm, to=TensorProto.BOOL, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, elements, itype=TensorProto.BOOL)
     return res
 
 
@@ -9129,8 +8911,6 @@ def aten_isclose(
         res = g.op.Or(close, both_nan, outputs=outputs, name=name)
     else:
         res = g.op.LessOrEqual(diff, threshold, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], a, b, cmp_op=True)
     return res
 
 
@@ -9153,8 +8933,6 @@ def aten_isfinite(
     is_inf = g.op.IsInf(xi, name=name)
     nan_or_inf = g.op.Or(is_nan, is_inf, name=name)
     res = g.op.Not(nan_or_inf, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=TensorProto.BOOL)
     return res
 
 
@@ -9169,8 +8947,6 @@ def aten_isinf(
         res = g.op.IsInf(
             g.op.Cast(x, to=TensorProto.FLOAT, name=name), outputs=outputs, name=name
         )
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=TensorProto.BOOL)
     return res
 
 
@@ -9185,8 +8961,6 @@ def aten_isnan(
         res = g.op.IsNaN(
             g.op.Cast(x, to=TensorProto.FLOAT, name=name), outputs=outputs, name=name
         )
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=TensorProto.BOOL)
     return res
 
 
@@ -9206,8 +8980,6 @@ def aten_isneginf(
         # opset < 20 only supports float32/float64; integer types are never inf.
         xi = g.op.Cast(x, to=TensorProto.FLOAT, name=name)
     res = g.op.IsInf(xi, detect_negative=1, detect_positive=0, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=TensorProto.BOOL)
     return res
 
 
@@ -9227,8 +8999,6 @@ def aten_isposinf(
         # opset < 20 only supports float32/float64; integer types are never inf.
         xi = g.op.Cast(x, to=TensorProto.FLOAT, name=name)
     res = g.op.IsInf(xi, detect_negative=0, detect_positive=1, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=TensorProto.BOOL)
     return res
 
 
@@ -9290,12 +9060,9 @@ def aten_l1_loss(
         raise NotImplementedError(
             f"l1_loss with reduction={reduction!r} is not implemented{g.get_debug_msg()}"
         )
-    if not sts:
-        if reduction == "none":
-            set_type_shape_unary_op(g, res, x)
-        else:
-            g.set_type(res, g.get_type(x))
-            g.set_shape(res, tuple())
+    if not sts and reduction != "none":
+        g.set_type(res, g.get_type(x))
+        g.set_shape(res, tuple())
     return res
 
 
@@ -9347,8 +9114,6 @@ def aten_le(
     "less or equal"
     x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name)
     res = g.op.LessOrEqual(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, cmp_op=True)
     return res
 
 
@@ -9379,8 +9144,6 @@ def aten_leaky_relu(
     assert not inplace, f"inplace not implemented for leaky_relu{g.get_debug_msg()}"
 
     res = g.op.LeakyRelu(a, alpha=float(negative_slope), outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, a)
     return res
 
 
@@ -9418,8 +9181,6 @@ def aten_leaky_relu_backward(
         outputs=outputs,
         name=name,
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -9477,8 +9238,6 @@ def aten_linalg_cross(
     r2 = g.op.Sub(g.op.Mul(x0, y1, name=name), g.op.Mul(x1, y0, name=name), name=name)
 
     res = g.op.Concat(r0, r1, r2, axis=dim, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -9548,8 +9307,6 @@ def aten_linalg_vecdot(
     axes = np.array([dim], dtype=np.int64)
     product = g.op.Mul(x, y, name=name)
     res = g.op.ReduceSumAnyOpset(product, axes, keepdims=0, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_reduce_op(g, res, x, keepdim=0, axes=(dim,))
     return res
 
 
@@ -9633,7 +9390,6 @@ def aten_linear(
         squeeze_output = True
     if bias:
         res = g.op.MatMul(x, weight_transposed, name="linear")
-        set_type_shape_matmul(g, res, x, weight_transposed)
         res = g.op.Add(res, bias, name="linear")
     else:
         res = g.op.MatMul(x, weight_transposed, name="linear")
@@ -9708,8 +9464,6 @@ def aten_log(
 ) -> T:
     """log"""
     res = g.op.Log(x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -9721,10 +9475,7 @@ def aten_log10(
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     log10_e = np.array(math.log10(math.e), dtype=dtype)
     log_x = g.op.Log(x, name=name)
-    set_type_shape_unary_op(g, log_x, x)
     res = g.op.Mul(log_x, log10_e, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -9736,10 +9487,7 @@ def aten_log1p(
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     one = np.array(1, dtype=dtype)
     xp1 = g.op.Add(x, one, name=name)
-    set_type_shape_unary_op(g, xp1, x)
     res = g.op.Log(xp1, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -9751,10 +9499,7 @@ def aten_log2(
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     log2_e = np.array(math.log2(math.e), dtype=dtype)
     log_x = g.op.Log(x, name=name)
-    set_type_shape_unary_op(g, log_x, x)
     res = g.op.Mul(log_x, log2_e, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -9768,22 +9513,13 @@ def aten_logaddexp(
 ) -> T:
     """logaddexp — Computes ``log(exp(x) + exp(y))`` in a numerically stable way."""
     m = g.op.Max(x, y, name=name)
-    set_type_shape_binary_op(g, m, x, y)
     diff_x = g.op.Sub(x, m, name=name)
-    set_type_shape_unary_op(g, diff_x, x)
     diff_y = g.op.Sub(y, m, name=name)
-    set_type_shape_unary_op(g, diff_y, y)
     exp_dx = g.op.Exp(diff_x, name=name)
-    set_type_shape_unary_op(g, exp_dx, x)
     exp_dy = g.op.Exp(diff_y, name=name)
-    set_type_shape_unary_op(g, exp_dy, y)
     sum_exp = g.op.Add(exp_dx, exp_dy, name=name)
-    set_type_shape_binary_op(g, sum_exp, exp_dx, exp_dy)
     log_sum = g.op.Log(sum_exp, name=name)
-    set_type_shape_unary_op(g, log_sum, sum_exp)
     res = g.op.Add(m, log_sum, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -9800,26 +9536,16 @@ def aten_logaddexp2(
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     log2_e = np.array(math.log2(math.e), dtype=dtype)
     m = g.op.Max(x, y, name=name)
-    set_type_shape_binary_op(g, m, x, y)
     diff_x = g.op.Sub(x, m, name=name)
-    set_type_shape_unary_op(g, diff_x, x)
     diff_y = g.op.Sub(y, m, name=name)
-    set_type_shape_unary_op(g, diff_y, y)
     # 2^(x-m) = exp((x-m) * ln(2)) = exp((x-m) / log2(e))
     ln2 = np.array(math.log(2), dtype=dtype)
     pow_x = g.op.Exp(g.op.Mul(diff_x, ln2, name=name), name=name)
-    set_type_shape_unary_op(g, pow_x, x)
     pow_y = g.op.Exp(g.op.Mul(diff_y, ln2, name=name), name=name)
-    set_type_shape_unary_op(g, pow_y, y)
     sum_pow = g.op.Add(pow_x, pow_y, name=name)
-    set_type_shape_binary_op(g, sum_pow, pow_x, pow_y)
     log_sum = g.op.Log(sum_pow, name=name)
-    set_type_shape_unary_op(g, log_sum, sum_pow)
     log2_sum = g.op.Mul(log_sum, log2_e, name=name)
-    set_type_shape_unary_op(g, log2_sum, log_sum)
     res = g.op.Add(m, log2_sum, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -9833,22 +9559,15 @@ def aten_logit(
 ) -> T:
     """Computes the logit of each element: log(x / (1 - x)), with optional eps clamping."""
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
-    x_in = x
     if eps is not None:
         x = g.op.Clip(
             x, np.array([eps], dtype=dtype), np.array([1.0 - eps], dtype=dtype), name=name
         )
-        set_type_shape_unary_op(g, x, x_in)
     one = np.array([1], dtype=dtype)
     one_minus_x = g.op.Sub(one, x, name=name)
-    set_type_shape_unary_op(g, one_minus_x, x_in)
     log_x = g.op.Log(x, name=name)
-    set_type_shape_unary_op(g, log_x, x_in)
     log_one_minus_x = g.op.Log(one_minus_x, name=name)
-    set_type_shape_unary_op(g, log_one_minus_x, x_in)
     res = g.op.Sub(log_x, log_one_minus_x, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x_in)
     return res
 
 
@@ -9879,8 +9598,6 @@ def aten_logsumexp(
         result = g.op.ReduceLogSumExpAnyOpset(
             xc, adim, keepdims=keepdim, outputs=outputs, name=name
         )
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
     return result
 
 
@@ -9898,8 +9615,6 @@ def aten_log_sigmoid(
     """
     sig = g.op.Sigmoid(x, name=name)
     res = g.op.Log(sig, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -9918,8 +9633,6 @@ def aten_log_sigmoid_forward(
     """
     sig = g.op.Sigmoid(x, name=name)
     out = g.op.Log(sig, name=name, outputs=[outputs[0]])
-    if not sts:
-        set_type_shape_unary_op(g, out, x)
     if len(outputs) > 1:
         dtype = tensor_dtype_to_np_dtype(g.get_type(x))
         buf = g.op.Identity(np.array([0], dtype=dtype), outputs=[outputs[1]], name=name)
@@ -9949,8 +9662,6 @@ def aten__log_softmax(
         itype = None
         xc = x
     res = g.op.LogSoftmax(xc, axis=dim, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, xc, itype=itype)
     return res
 
 
@@ -9993,11 +9704,6 @@ def aten__log_softmax_backward_data(
     else:
         res = g.op.Sub(grad_outputc, vmul, outputs=outputs, name=name)
 
-    set_type_shape_unary_op(g, vexp, output)
-    set_type_shape_unary_op(g, vmul, vexp)
-    set_type_shape_reduce_op(g, red, grad_outputc, keepdim=1, axes=(dim,))
-    if not sts:
-        set_type_shape_unary_op(g, res, grad_outputc, itype=itype)
     return res
 
 
@@ -10007,8 +9713,6 @@ def aten_lt(
     "less"
     x, y = prepare_inputs_homogeneous_operator(g, x, y, name=name, op_type="Less")
     res = g.op.Less(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, cmp_op=True)
     return res
 
 
@@ -10046,8 +9750,6 @@ def aten_matmul(
 ) -> T:
     "matmul"
     res = g.op.MatMul(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_matmul(g, res, x, y)
     return res
 
 
@@ -10141,8 +9843,6 @@ def aten_maximum(
         not g.has_type(x) or not g.has_type(y) or g.get_type(x) == g.get_type(y)
     ), f"Type mismatch for {x!r} and {y!r}{g.get_debug_msg()}"
     res = g.op.Max(x, y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -10167,8 +9867,6 @@ def aten_max_dim(
 
     axes = np.array([dim], dtype=np.int64)
     res = g.op.ReduceMax(x, axes, name=name, outputs=outputs[:1], keepdims=1 if keepdim else 0)
-    if not sts:
-        set_type_shape_reduce_op(g, res, x, keepdim=1 if keepdim else 0, axes=(dim,))
     return res
 
 
@@ -10218,9 +9916,6 @@ def _aten_topk_dim(
         values = g.op.Squeeze(tmp_v, axes_sq, name=name, outputs=outputs[:1])
         indices = g.op.Squeeze(tmp_i, axes_sq, name=name, outputs=outputs[1:])
     if not sts:
-        set_type_shape_reduce_op(
-            g, values, x, keepdim=1 if (keepdim or k != 1) else 0, axes=(dim,)
-        )
         # Indices share the same shape as values but TopK already fixes their
         # ONNX type to INT64; avoid overriding that with x's float type.
         if g.has_shape(values):
@@ -10253,8 +9948,6 @@ def aten_min_dim(
 
     axes = np.array([dim], dtype=np.int64)
     res = g.op.ReduceMin(x, axes, name=name, outputs=outputs[:1], keepdims=1 if keepdim else 0)
-    if not sts:
-        set_type_shape_reduce_op(g, res, x, keepdim=1 if keepdim else 0, axes=(dim,))
     return res
 
 
@@ -10270,8 +9963,6 @@ def aten_max_other(
 
     if g.has_type(x) and g.has_type(y) and g.get_type(x) == g.get_type(y):
         res = g.op.Max(x, y, name=name, outputs=outputs)
-        if not sts:
-            set_type_shape_binary_op(g, res, x, y)
         return res
 
     if g.has_type(x) and g.has_type(y):
@@ -10292,8 +9983,6 @@ def aten_max_other(
                 name=name,
                 outputs=outputs,
             )
-        if not sts:
-            set_type_shape_binary_op(g, res, x, y, itype=itype)
         return res
 
     raise AssertionError(
@@ -10580,8 +10269,6 @@ def aten_mean_dim(
         result = g.op.ReduceMeanAnyOpset(
             xc, adim, keepdims=keepdim, outputs=outputs, name="mean_dim"
         )
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
     return result
 
 
@@ -10689,8 +10376,6 @@ def aten_minimum(
         # unexpected case: Min(x, y=a float)
         y = g.op.Cast(y, to=g.get_type(x), name=name)
     res = g.op.Min(x, y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -10705,8 +10390,6 @@ def aten_min_other(
     """minimum"""
 
     res = g.op.Min(x, y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -10761,8 +10444,6 @@ def aten_mT(
 def aten_mm(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T, y: T) -> T:
     "matmul"
     res = g.op.MatMul(x, y, outputs=outputs, name="mm")
-    if not sts:
-        set_type_shape_matmul(g, res, x, y)
     return res
 
 
@@ -10773,8 +10454,6 @@ def aten_mod(
     res, x, y = prepare_inputs_homogeneous_operator(
         g, x, y, f=g.op.Mod, name=name, outputs=outputs, sts=sts
     )
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -10810,8 +10489,6 @@ def aten_fmax(
     else:
         # For integer types NaN does not exist; use element-wise Max.
         res = g.op.Max(x, y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -10847,8 +10524,6 @@ def aten_fmin(
     else:
         # For integer types NaN does not exist; use element-wise Min.
         res = g.op.Min(x, y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -10866,8 +10541,6 @@ def aten_fmod(
     assert g.has_type(x), f"Missing type for {x!r}{g.get_debug_msg()}"
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     res = g.op.Mod(x, np.array([y], dtype=dtype), fmod=1, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -10883,8 +10556,6 @@ def aten_fmod_Scalar(
     assert g.has_type(x), f"Missing type for {x!r}{g.get_debug_msg()}"
     dtype = tensor_dtype_to_np_dtype(g.get_type(x))
     res = g.op.Mod(x, np.array([scalar], dtype=dtype), fmod=1)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -10898,8 +10569,6 @@ def aten_fmod_Tensor(
 ) -> T:
     """Implements fmod.Tensor."""
     res = g.op.Mod(x, y, fmod=1, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -10982,12 +10651,9 @@ def aten_mse_loss(
         raise NotImplementedError(
             f"mse_loss with reduction={reduction!r} is not implemented{g.get_debug_msg()}"
         )
-    if not sts:
-        if reduction in (0, "none"):
-            set_type_shape_unary_op(g, res, x)
-        else:
-            g.set_type(res, g.get_type(x))
-            g.set_shape(res, tuple())
+    if not sts and reduction not in (0, "none"):
+        g.set_type(res, g.get_type(x))
+        g.set_shape(res, tuple())
     return res
 
 
@@ -11006,8 +10672,6 @@ def aten_mish(
     """
     assert not inplace, f"inplace computation is not allowed with onnx{g.get_debug_msg()}"
     res = g.op.Mish(x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -11026,8 +10690,6 @@ def aten_mul(
         res, x, y = prepare_inputs_homogeneous_operator(
             g, x, y, f=g.op.Mul, name=name, outputs=outputs, sts=sts, op_type="Mul"
         )
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -11141,8 +10803,6 @@ def aten_nan_to_num(
     assert (
         not posinf and not neginf
     ), f"nan_to_num not implemented with posinf={posinf} or neginf={neginf}{g.get_debug_msg()}"
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -11209,8 +10869,6 @@ def aten_nanmean(
         total = g.op.Cast(total, to=itype, name=name)
         count = g.op.Cast(count, to=itype, name=name)
     result = g.op.Div(total, count, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
     return result
 
 
@@ -11268,7 +10926,6 @@ def aten_native_dropout(
     tt = g.make_initializer("", np.array(train, dtype=np.bool_), source="aten_native_dropout.tt")
     g.make_node("Dropout", [x, tp, tt], outputs, name=name)
     if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
         g.set_type(outputs[1], TensorProto.BOOL)
         if g.has_shape(x):
             g.set_shape(outputs[1], g.get_shape(x))
@@ -11569,9 +11226,6 @@ def aten__native_batch_norm(
     else:
         running_mean_fp32, invstd = bmean, bvar
 
-    if not sts:
-        set_type_shape_unary_op(g, norm, x)
-
     itype = g.get_type(x)
     m = g.op.Cast(running_mean_fp32, to=itype, name=name, outputs=outputs[1:2])
     s = g.op.Cast(invstd, to=itype, name=name, outputs=outputs[2:3])
@@ -11772,9 +11426,6 @@ def aten_ne(
     x, y = prepare_inputs_homogeneous_operator(g, x, y)
     eq = g.op.Equal(x, y, name=name)
     res = g.op.Not(eq, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, eq, x, y, cmp_op=True)
-        set_type_shape_unary_op(g, res, eq)
     return res
 
 
@@ -11788,8 +11439,6 @@ def aten_ne_Scalar(
 ) -> T:
     "not equal"
     res = aten_ne(g, sts, outputs, x, y, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, cmp_op=True)
     return res
 
 
@@ -11803,8 +11452,6 @@ def aten_ne_Tensor(
 ) -> T:
     "not equal"
     res = aten_ne(g, sts, outputs, x, y, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y, cmp_op=True)
     return res
 
 
@@ -11813,8 +11460,6 @@ def aten_neg(
 ) -> T:
     "neg"
     res = g.make_node("Neg", [x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -12014,8 +11659,6 @@ def aten_not(
 ) -> T:
     "not"
     res = g.make_node("Not", [x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -12558,8 +12201,6 @@ def aten_polar(
         name=name,
         outputs=outputs,
     )
-    if not sts:
-        set_type_shape_binary_op(g, res, x, angle, itype=ctype)
     return res
 
 
@@ -12675,8 +12316,6 @@ def aten_pow_Tensor_Tensor(
             ([x] if g.get_rank(exponent) > 0 else x), dtype=tensor_dtype_to_np_dtype(itype)
         )
         res = g.op.Pow(x, exponent, outputs=outputs, name=name)
-        if not sts:
-            set_type_shape_unary_op(g, res, exponent)
         return res
 
     if isinstance(exponent, np.ndarray):
@@ -12694,8 +12333,6 @@ def aten_pow_Tensor_Tensor(
             f"{g.get_type(x)} != {g.get_type(exponent)}{g.get_debug_msg()}"
         )
     res = g.op.Pow(x, exponent, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -12796,8 +12433,6 @@ def aten_prelu(
                 # as the rank of the input even if it contains only one element
                 slope = g.op.Reshape(slope, np.array((1,) * r, dtype=np.int64), name=name)
     res = g.op.PRelu(a, slope, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, a)
     return res
 
 
@@ -12809,10 +12444,6 @@ def aten__prelu_kernel(
     ge = g.op.Greater(x, np.array([0], dtype=dtype), name="_prelu_kernel")
     mu = g.op.Mul(x, weight, name="_prelu_kernel")
     res = g.op.Where(ge, x, mu, outputs=outputs, name="_prelu_kernel")
-    set_type_shape_unary_op(g, ge, x, TensorProto.BOOL)
-    set_type_shape_unary_op(g, mu, weight)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -12837,12 +12468,6 @@ def aten__prelu_kernel_backward(
     )
     mu2 = g.op.Mul(x, grad_output, name=name)
     weight_grad = g.op.Where(xg0, zero, mu2, name=name, outputs=outputs[1:])
-    set_type_shape_unary_op(g, xg0, x, TensorProto.BOOL)
-    set_type_shape_unary_op(g, mu1, weight)
-    set_type_shape_unary_op(g, mu2, x)
-    if not sts:
-        set_type_shape_unary_op(g, input_grad, x)
-        set_type_shape_unary_op(g, weight_grad, weight)
     return input_grad, weight_grad
 
 
@@ -12906,8 +12531,6 @@ def aten_reciprocal(
 ) -> T:
     """reciprocal"""
     res = g.op.Reciprocal(x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -13263,8 +12886,6 @@ def aten_masked_scatter(
     res = g.op.Reshape(
         flat_x_scat, g.op.Shape(x, name=name), name=name, outputs=outputs, **reshape_attrs
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -13290,8 +12911,6 @@ def aten_scatter_add(
     res = g.op.ScatterElements(
         x, index, src, axis=dim, reduction="add", name=name, outputs=outputs
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -13375,9 +12994,6 @@ def aten_scatter_reduce_two(
         result = g.op.Squeeze(result, name=name, outputs=None if cast_reduction else outputs)
     if cast_reduction:
         result = g.op.Cast(result, to=original_type, name=name, outputs=outputs)
-    if not sts:
-        if not is_scalar:
-            set_type_shape_unary_op(g, result, x)
     return result
 
 
@@ -13430,8 +13046,6 @@ def aten_scatter_src(
     res = g.op.ScatterElements(
         x, index, src, axis=dim, reduction="none", name=name, outputs=outputs
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -13460,8 +13074,6 @@ def aten_relu(
     "relu"
     assert not inplace, f"inplace computation is not allowed with onnx{g.get_debug_msg()}"
     res = g.op.Relu(x, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -13492,8 +13104,6 @@ def aten_relu6(
     res = g.op.Clip(
         x, np.array([0.0], dtype=dtype), np.array([6.0], dtype=dtype), name=name, outputs=outputs
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -13537,8 +13147,6 @@ def aten_remainder(
         assert itype is not None, f"Unable to guess type for {x!r}{g.get_debug_msg()}"
         x, other = prepare_inputs_homogeneous_operator(g, x, other, force_type=itype)
         res = g.op.Mod(x, other, name=name, outputs=outputs)
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     # rounded_quotient = g.op.Floor(g.op.Div(self, other))
@@ -13560,8 +13168,6 @@ def aten_remainder(
         )
     else:
         res = g.op.Mod(x, other, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -13969,8 +13575,6 @@ def aten_rot90(
     k = k % 4
     if k == 0:
         res = g.op.Identity(x, outputs=outputs, name=name)
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     dim0, dim1 = dims[0], dims[1]
@@ -14003,8 +13607,6 @@ def aten_rot90(
             outputs=outputs,
             name=name,
         )
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
         return res
 
     if k == 1:
@@ -14056,8 +13658,6 @@ def aten_rot90(
 def aten_round(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "round"
     res = g.make_node("Round", [x], outputs, name="round")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -14065,8 +13665,6 @@ def aten_rsqrt(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str
     "rqsrt"
     ext = g.make_node("Sqrt", [x], name="rsqrt")
     res = g.op.Reciprocal(ext, outputs=outputs, name="rsqrt")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -14220,8 +13818,6 @@ def aten_selu(
     "relu"
     assert not inplace, f"inplace computation is not allowed with onnx{g.get_debug_msg()}"
     res = g.op.Selu(x, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -14394,8 +13990,6 @@ def aten_setitem(
                 name=name,
                 outputs=outputs,
             )
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
         raise NotImplementedError(f"Not implemented yet when index={index}{g.get_debug_msg()}")
 
@@ -14438,8 +14032,6 @@ def aten_setitem(
             res = g.op.ScatterElements(
                 x, idx_broadcast, val_broadcast, axis=axis, name=name, outputs=outputs
             )
-            if not sts:
-                set_type_shape_unary_op(g, res, x)
             return res
 
     # We use padding to implement this.
@@ -14587,7 +14179,6 @@ def aten_setitem(
     padded_values = g.op.Pad(
         values, padding_x_cst, name=name, outputs=[g.unique_name(f"{values}_padded")]
     )
-    set_type_shape_unary_op(g, padded_values, x)
 
     # Select updates directly: multiplying NaN or infinity by zero produces NaN.
     mask = g.op.Pad(
@@ -14604,8 +14195,6 @@ def aten_setitem(
     g.set_type(mask, TensorProto.BOOL)
     g.set_rank(mask, g.get_rank(x))
     res = g.op.Where(mask, padded_values, x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -15057,16 +14646,12 @@ def aten_slice_scatter(
 def aten_sigmoid(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "sigmoid"
     res = g.op.Sigmoid(x, outputs=outputs, name="sigmoid")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_sigmoid_(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "`sigmoid_`, inplace modifications are not allowed, we assume they were removed"
     res = g.op.Sigmoid(x, outputs=outputs, name="sigmoid_")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -15088,10 +14673,6 @@ def aten_sigmoid_backward(
     y1y = g.op.Mul(y, _1y, name="sigmoid_backward")
     res = g.op.Mul(out_grad, y1y, outputs=outputs, name="sigmoid_backward")
 
-    set_type_shape_unary_op(g, _1y, y)
-    set_type_shape_unary_op(g, y1y, y)
-    if not sts:
-        set_type_shape_unary_op(g, res, y)
     return res
 
 
@@ -15101,8 +14682,6 @@ def aten_sign(
     """sign"""
 
     res = g.op.Sign(x, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -15147,8 +14726,6 @@ def aten_signbit(
         zero = np.array(0, dtype=np_dtype)
         res = g.op.Less(x, zero, outputs=outputs, name=name)
 
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=TensorProto.BOOL)
     return res
 
 
@@ -15163,8 +14740,6 @@ def aten_silu(
     "silu"
     assert not inplace, f"inplace computation is not allowed with onnx{g.get_debug_msg()}"
     res = g.op.Mul(x, g.op.Sigmoid(x, name=name), outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -15315,16 +14890,12 @@ def aten_sin(
 ) -> T:
     "sin"
     res = g.make_node("Sin", [x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_sinh(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "sinh"
     res = g.make_node("Sinh", [x], outputs, name="sinh")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -15346,8 +14917,6 @@ def aten_softmax(
         itype = None
         xc = x
     res = g.op.Softmax(xc, axis=dim, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, xc, itype=itype)
     return res
 
 
@@ -15374,11 +14943,6 @@ def aten__softmax(
     "softmax"
     cx = g.op.Cast(x, to=TensorProto.FLOAT) if half_to_float else x
     res = g.op.Softmax(cx, axis=dim, outputs=outputs, name="_softmax")
-    if not sts:
-        if half_to_float:
-            set_type_shape_unary_op(g, res, x, itype=TensorProto.FLOAT)
-        else:
-            set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -15397,11 +14961,8 @@ def aten__softmax_backward_data(
     grad_outputc = grad_output
 
     new_grad_output = g.op.Mul(grad_outputc, y, name=name)
-    set_type_shape_unary_op(g, new_grad_output, grad_outputc)
     sums = g.op.ReduceSum(new_grad_output, np.array([dim], dtype=np.int64), keepdims=1, name=name)
-    set_type_shape_reduce_op(g, sums, new_grad_output, keepdim=1, axes=(dim,))
     temp = g.op.Mul(y, sums, name=name)
-    set_type_shape_unary_op(g, temp, y)
 
     if input_dtype is not None:
         itype = torch_dtype_to_onnx_dtype(input_dtype)
@@ -15410,8 +14971,6 @@ def aten__softmax_backward_data(
     else:
         res = g.op.Sub(new_grad_output, temp, outputs=outputs, name=name)
 
-    if not sts:
-        set_type_shape_unary_op(g, res, grad_outputc, itype=itype)
     return res
 
 
@@ -15446,8 +15005,6 @@ def aten_softplus(
         name=name,
         outputs=outputs,
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -15464,8 +15021,6 @@ def aten_softsign(
     abs_x = g.op.Abs(x, name=name)
     denom = g.op.Add(one, abs_x, name=name)
     res = g.op.Div(x, denom, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -15521,12 +15076,9 @@ def aten_smooth_l1_loss(
             f"smooth_l1_loss with reduction={reduction!r} is not implemented"
             f"{g.get_debug_msg()}"
         )
-    if not sts:
-        if reduction in (Reduction.NONE.value, "none"):
-            set_type_shape_unary_op(g, res, x)
-        else:
-            g.set_type(res, g.get_type(x))
-            g.set_shape(res, ())
+    if not sts and reduction not in (Reduction.NONE.value, "none"):
+        g.set_type(res, g.get_type(x))
+        g.set_shape(res, ())
     return res
 
 
@@ -15573,12 +15125,9 @@ def aten_soft_margin_loss(
             f"soft_margin_loss with reduction={reduction!r} is not implemented"
             f"{g.get_debug_msg()}"
         )
-    if not sts:
-        if reduction in (Reduction.NONE.value, "none"):
-            set_type_shape_unary_op(g, res, x)
-        else:
-            g.set_type(res, g.get_type(x))
-            g.set_shape(res, ())
+    if not sts and reduction not in (Reduction.NONE.value, "none"):
+        g.set_type(res, g.get_type(x))
+        g.set_shape(res, ())
     return res
 
 
@@ -15939,8 +15488,6 @@ def aten_square(
 ) -> T:
     "square"
     res = g.make_node("Mul", [x, x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -15949,8 +15496,6 @@ def aten_sqrt(
 ) -> T:
     "sqrt"
     res = g.make_node("Sqrt", [x], outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -15966,13 +15511,9 @@ def aten__sym_sqrt(
     itype = g.get_type(x)
     if itype == TensorProto.INT64:
         res = g.op.Sqrt(g.op.Cast(x, to=TensorProto.FLOAT, name=name), name=name, outputs=outputs)
-        if not sts:
-            set_type_shape_unary_op(g, res, x, itype=TensorProto.FLOAT)
     else:
         assert itype == TensorProto.FLOAT, f"Unexpected type {itype} for {x!r}{g.get_debug_msg()}"
         res = g.op.Sqrt(x, name=name, outputs=outputs)
-        if not sts:
-            set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -16151,8 +15692,6 @@ def aten_std_correction(
     """Computes the standard deviation with optional Bessel correction."""
     var = _std_var_correction(g, x, dim, correction, keepdim, name)
     res = g.op.Sqrt(var, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=1 if keepdim else 0)
     return res
 
 
@@ -16178,9 +15717,6 @@ def aten_std_mean_correction(
         mean = g.op.ReduceMeanAnyOpset(
             x, cdims, name=name, keepdims=1 if keepdim else 0, outputs=outputs[1:2]
         )
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=1 if keepdim else 0)
-        set_type_shape_reduce_op(g, outputs[1], x, keepdim=1 if keepdim else 0)
     return std, mean
 
 
@@ -16207,8 +15743,6 @@ def aten_sub(
     "sub"
     x, y = prepare_inputs_homogeneous_operator(g, x, y)
     res = g.op.Sub(x, y, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 
@@ -16264,8 +15798,6 @@ def aten_sum(
     else:
         adim = np.array([dim] if isinstance(dim, int) else dim, dtype=np.int64)
         result = g.op.ReduceSumAnyOpset(xc, adim, keepdims=keepdim, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
     return result
 
 
@@ -16339,8 +15871,6 @@ def aten_sym_max(
         itype = g.get_type(x)
         y = np.array(y, dtype=tensor_dtype_to_np_dtype(itype))
     res = g.op.Max(x, y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y, itype=itype)
     return res
 
 
@@ -16366,8 +15896,6 @@ def aten_sym_min(
         itype = g.get_type(x)
         y = np.array(y, dtype=tensor_dtype_to_np_dtype(itype))
     res = g.op.Min(x, y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y, itype=itype)
     return res
 
 
@@ -16383,8 +15911,6 @@ def aten_sym_not(
         x, (bool, g.torch.Tensor)
     ), f"x={x} is constants, this should not happen{g.get_debug_msg()}"
     res = g.op.Not(x, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x)
     return res
 
 
@@ -16458,20 +15984,14 @@ def aten__to_copy(
 ) -> T:
     "identity"
     assert layout in (None, g.torch.strided), f"_to_copy implemented with layout={layout!r}"
-    # assert device is None, f"_to_copy implemented with device={device!r}"
     assert pin_memory is None, f"_to_copy implemented with pin_memory={pin_memory!r}"
     assert not non_blocking, f"_to_copy implemented with non_blocking={non_blocking!r}"
     assert memory_format is None, f"_to_copy implemented with memory_format={memory_format!r}"
     if dtype is None and device is None:
         return g.op.Identity(x, outputs=outputs, name="_to_copy")
-    itype = torch_dtype_to_onnx_dtype(dtype)
-    assert (
-        isinstance(itype, int) and itype > 0
-    ), f"Unexpected value for itype={itype}, dtype={dtype}"
-    res = g.op.Cast(x, to=itype, outputs=outputs, name="_to_copy")
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=itype, device=device)
-    return res
+    from ._aten_methods import aten_meth_to
+
+    return aten_meth_to(g, sts, outputs, x, name="_to_copy", dtype=dtype, device=device)
 
 
 def aten_t(
@@ -16518,16 +16038,12 @@ def aten_take(
 def aten_tan(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "tan"
     res = g.make_node("Tan", [x], outputs, name="tan")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
 def aten_tanh(g: GraphBuilder, sts: Optional[Dict[str, Any]], outputs: List[str], x: T) -> T:
     "tanh"
     res = g.make_node("Tanh", [x], outputs, name="tanh")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -16541,8 +16057,6 @@ def aten_tanhshrink(
     """Computes tanhshrink: x - tanh(x)."""
     tanh_x = g.op.Tanh(x, name=name)
     res = g.op.Sub(x, tanh_x, outputs=outputs, name=name)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -16556,10 +16070,6 @@ def aten_tanh_backward(
     _1yy = g.op.Sub(np.array([1], dtype=dtype), yy, name="tanh_backward")
     res = g.op.Mul(out_grad, _1yy, outputs=outputs, name="tanh_backward")
 
-    set_type_shape_unary_op(g, yy, y)
-    set_type_shape_unary_op(g, _1yy, y)
-    if not sts:
-        set_type_shape_unary_op(g, res, y)
     return res
 
 
@@ -16674,9 +16184,6 @@ def aten_threshold_backward(
     dtype = tensor_dtype_to_np_dtype(g.get_type(grad_output))
     le = g.op.LessOrEqual(x, np.array([threshold], dtype=dtype), name=name)
     res = g.op.Where(le, np.array([0], dtype=dtype), grad_output, outputs=outputs, name=name)
-    set_type_shape_unary_op(g, le, x, TensorProto.BOOL)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -16830,8 +16337,6 @@ def aten_tril(
         res = g.op.Trilu(x, upper=0, outputs=outputs)
     else:
         res = g.op.Trilu(x, np.array(diagonal, dtype=np.int64), upper=0, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -16909,14 +16414,10 @@ def aten_truediv(
                 outputs=outputs,
                 name=name,
             )
-            if not sts:
-                set_type_shape_binary_op(g, outputs[0], x, y, itype=itype)
             return res
 
     x, y = prepare_inputs_homogeneous_operator(g, x, y)
     res = g.op.Div(x, y, outputs=outputs, name=f"{name}A")
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], x, y)
     return res
 
 
@@ -16946,8 +16447,6 @@ def aten_triu(
             f"triu: unexpected type={type(diagonal)} for diagonal{g.get_debug_msg()}"
         )
     res = g.op.Trilu(x, k, upper=1, name="triu", outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -16965,8 +16464,6 @@ def aten_trunc(
         name=name,
         outputs=outputs,
     )
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -16983,8 +16480,6 @@ def aten_type_as(
         return g.op.Identity(x, name=name, outputs=outputs)
     # res = g.op.CastLike(x, other, name=name, outputs=outputs)
     res = g.op.Cast(x, to=g.get_type(other), name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x, itype=g.get_type(other))
     return res
 
 
@@ -17303,7 +16798,6 @@ def aten_unique_consecutive(
     )
     counts = g.op.Sub(lagp, points, name=name, outputs=outputs[2:])
     if not sts:
-        set_type_shape_unary_op(g, inverse, original_x, itype=inv_itype)
         g.set_type(counts, cnt_itype)
         g.set_shape(counts, (new_dim,))
     return (res, inverse, counts)
@@ -18024,14 +17518,10 @@ def aten_view(
         else:
             raise RuntimeError(f"aten_view not implemented when size={size!r}{g.get_debug_msg()}")
         res = g.op.Reshape(x, asize, outputs=outputs, name=node_name)
-        if not sts:
-            set_type_shape_reshape(g, res, x, asize)
         return res
 
     csize = g.op.Cast(size, to=TensorProto.INT64, name=node_name)
     res = g.op.Reshape(x, csize, outputs=outputs, name=node_name)
-    if not sts:
-        set_type_shape_reshape(g, res, x, size)
     return res
 
 
@@ -18064,8 +17554,6 @@ def aten_where(
         other = np.array(other, dtype=tensor_dtype_to_np_dtype(g.get_type(x)))
     assert other is not None, f"where: other is missing{g.get_debug_msg()}"
     res = g.op.Where(condition, x, other, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, condition, x, other, begin=1)
     return res
 
 
@@ -18270,8 +17758,6 @@ def aten_xlogy(
     log_y = g.op.Log(y, name=name)
     x_times_log_y = g.op.Mul(x, log_y, name=name)
     res = g.op.Where(is_zero, zero, x_times_log_y, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_binary_op(g, res, x, y)
     return res
 
 

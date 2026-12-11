@@ -179,6 +179,73 @@ class TestTorchOnnxLightGraphBuilder(ExtTestCase):
         self.assertEqual(builder.get_shape("X"), (str(dimension), 0, 3))
         self.assertEqual(environment.guards, [])
 
+    def test_device_propagation_through_native_nodes(self):
+        """Propagates agreed devices without guessing across mixed devices."""
+        builder = TorchOnnxLightGraphBuilder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3), device=0)
+        builder.make_tensor_input("Z", onnx.TensorProto.FLOAT, (2, 3), device=1)
+        added = builder.op.Add("X", numpy.array(1, dtype=numpy.float32))
+        reshaped = builder.op.Reshape(added, numpy.array([6], dtype=numpy.int64))
+        reduced = builder.op.ReduceSumAnyOpset(reshaped, keepdims=0)
+        self.assertEqual(builder.get_device(reduced), 0)
+        self.assertEqual(builder.get_shape(reduced), ())
+        self.assertFalse(builder.has_device(builder.op.Add("X", "Z")))
+
+    def test_device_transfer_replaces_inferred_device(self):
+        """Records the requested device instead of inheriting the source device."""
+        import torch
+        from yobx.torch.interpreter._aten_methods import aten_meth_to
+
+        builder = TorchOnnxLightGraphBuilder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3), device=0)
+        result = aten_meth_to(builder, None, ["Y"], "X", torch.device("cpu"), torch.float64)
+        self.assertEqual(builder.get_device(result), -1)
+        self.assertEqual(builder.get_type(result), onnx.TensorProto.DOUBLE)
+        self.assertEqual(builder.get_shape(result), (2, 3))
+
+    def test_full_like_with_tensor_fill_uses_target_device(self):
+        """Uses the requested device rather than the fill scalar's device."""
+        import torch
+        from yobx.torch.interpreter._aten_functions import aten_full_like
+
+        builder = TorchOnnxLightGraphBuilder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3), device=0)
+        builder.make_tensor_input("fill", onnx.TensorProto.FLOAT, (), device=-1)
+        result = aten_full_like(builder, None, ["Y"], "X", "fill", device=torch.device("cuda:1"))
+        self.assertEqual(builder.get_device(result), 1)
+        self.assertEqual(builder.get_shape(result), (2, 3))
+
+    def test_complex_abs_annotates_custom_output(self):
+        """Supplies the real output type and shape for a custom-domain node."""
+        from yobx.torch.interpreter._aten_functions import aten_abs
+
+        builder = TorchOnnxLightGraphBuilder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.COMPLEX64, ("batch", 3), device=0)
+        result = aten_abs(builder, None, ["Y"], "X")
+        self.assertEqual(result, "Y")
+        self.assertEqual(builder.get_type(result), onnx.TensorProto.FLOAT)
+        self.assertEqual(builder.get_shape(result), ("batch", 3))
+        self.assertEqual(builder.get_device(result), 0)
+
+    def test_broadcast_tensors_expands_singletons(self):
+        """Broadcasts values instead of reshaping and preserves both dtypes."""
+        from yobx.torch.interpreter._aten_functions import aten_broadcast_tensors
+
+        builder = TorchOnnxLightGraphBuilder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 1))
+        builder.make_tensor_input("Y", onnx.TensorProto.INT64, (1, 3))
+        outputs = aten_broadcast_tensors(builder, None, ["broadcast"], ["X", "Y"])
+        builder.make_tensor_output(outputs)
+        x = numpy.array([[1], [2]], dtype=numpy.float32)
+        y = numpy.array([[3, 4, 5]], dtype=numpy.int64)
+        model = builder.to_onnx(optimize=False)
+        for actual, expected in zip(
+            self.make_inference_session(model).run(None, {"X": x, "Y": y}),
+            numpy.broadcast_arrays(x, y),
+        ):
+            self.assertEqual(actual.dtype, expected.dtype)
+            numpy.testing.assert_array_equal(actual, expected)
+
     def test_static_slice_bounds_use_native_inference(self):
         """Preserves constant bounds, including zero ends, with native slice inference."""
         from yobx.torch.interpreter._aten_functions import aten_slice_Tensor

@@ -298,6 +298,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         name=None,
         _infer_shapes=True,
         _synchronize_annotations=True,
+        _propagate_device=True,
         **kwargs,
     ):
         """Creates a native node after removing Torch converter-only options."""
@@ -337,7 +338,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         )
         result = super().make_node(
             op_type,
-            inputs,
+            normalized_inputs,
             outputs=outputs,
             domain=domain,
             attributes=attributes,
@@ -346,6 +347,22 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             _synchronize_annotations=_synchronize_annotations and infer_shapes,
             **kwargs,
         )
+        # Shape values are not Torch tensors; control-flow results carry their own metadata.
+        if (
+            _propagate_device
+            and not normalized_domain
+            and op_type not in {"If", "Loop", "Scan", "Shape", "Size"}
+        ):
+            devices = {
+                self.get_device(value)
+                for value in normalized_inputs
+                if isinstance(value, str) and value and self.has_device(value)
+            }
+            if len(devices) == 1:
+                device = devices.pop()
+                for output in (result,) if isinstance(result, str) else result:
+                    if output and self.has_type(output) and not self.has_device(output):
+                        self.set_device(output, device)
         if metadata_props:
             model = self._native_model()
             node = model.graph.node[-1]

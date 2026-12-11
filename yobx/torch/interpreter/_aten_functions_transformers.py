@@ -3,7 +3,6 @@ import numpy as np
 from yobx._onnx_shim import onnx
 from ...xbuilder.graph_builder import GraphBuilder
 from ...xshape._shape_helper import is_static_shape
-from ...xshape.shape_type_compute import set_type_shape_unary_op
 
 T = str
 
@@ -64,6 +63,4 @@ def transformers_grouped_mm_fallback(
         start = end
 
     res = g.op.Concat(*cats, axis=0, name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, mat_a)
     return res
