@@ -254,7 +254,7 @@ def decompose_einsum_2inputs(
         name preserved as-is).  When omitted the input has no shape
         annotation.  Pass string elements (e.g. ``("M", "K")``) when you
         need the :class:`~yobx.xshape.NativeShapeInference` to propagate
-        symbolic FLOPs formulae through the graph.
+        symbolic shape expressions through the graph.
     :param shape1: optional shape of the second input (same convention).
     :param name0: name used for the first graph input (default ``"X0"``).
     :param name1: name used for the second graph input (default ``"X1"``).

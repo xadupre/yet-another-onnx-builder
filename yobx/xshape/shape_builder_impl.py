@@ -4,9 +4,8 @@ from enum import IntEnum
 
 
 class InferenceMode(IntEnum):
-    """Selects no inference, native shape/type inference, or cost estimation."""
+    """Selects no inference or native shape/type inference."""
 
     NOTHING = 0
     SHAPE = 1
     TYPE = 2
-    COST = 16

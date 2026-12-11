@@ -200,7 +200,7 @@ def decompose_einsum_2inputs(
     :param shape0: optional shape of the first input.  Each element may be
         an integer (rank hint — the ONNX graph input is made fully dynamic),
         a string (symbolic name, e.g. ``"batch"``), or ``None`` (dynamic
-        dimension).  Use string dims when you need symbolic FLOPs estimation.
+        dimension). Uses string dimensions to preserve symbolic shapes.
     :param shape1: optional shape of the second input (same convention).
     :param dtype: numpy scalar type for the model inputs and output
         (default ``numpy.float32``).

@@ -14,7 +14,7 @@ class TestNativeInferenceRuntime(unittest.TestCase):
                 inference = NativeShapeInference()
                 inference.set_type("X", TensorProto.FLOAT)
                 inference.set_shape("X", shape)
-                inference.run_node(helper.make_node("Identity", ["X"], ["Y"]), cost=False)
+                inference.run_node(helper.make_node("Identity", ["X"], ["Y"]))
                 self.assertEqual(inference.get_shape("Y"), shape)
                 self.assertEqual(inference.get_type("Y"), TensorProto.FLOAT)
 
@@ -29,7 +29,7 @@ class TestNativeInferenceRuntime(unittest.TestCase):
                 inference = NativeShapeInference()
                 inference.set_type("X", TensorProto.FLOAT)
                 inference.set_shape("X", (2, 3, 4))
-                inference.run_node(helper.make_node(op, ["X"], ["Y"], **attrs), cost=False)
+                inference.run_node(helper.make_node(op, ["X"], ["Y"], **attrs))
                 self.assertEqual(inference.get_type("Y"), TensorProto.INT64)
                 self.assertEqual(inference.get_shape("Y"), shape)
                 self.assertEqual(inference.value_as_shape("Y"), value)
@@ -49,9 +49,7 @@ class TestNativeInferenceRuntime(unittest.TestCase):
                 inference.set_constant(
                     "target", numpy_helper.from_array(np.array(target, dtype=np.int64))
                 )
-                inference.run_node(
-                    helper.make_node("Reshape", ["X", "target"], ["Y"]), cost=False
-                )
+                inference.run_node(helper.make_node("Reshape", ["X", "target"], ["Y"]))
                 self.assertEqual(inference.get_shape("Y"), expected)
 
     def test_constant_tensor_types_and_ranks(self):
@@ -77,9 +75,7 @@ class TestNativeInferenceRuntime(unittest.TestCase):
         ):
             with self.subTest(attributes=attributes):
                 inference = NativeShapeInference()
-                inference.run_node(
-                    helper.make_node("Constant", [], ["Y"], **attributes), cost=False
-                )
+                inference.run_node(helper.make_node("Constant", [], ["Y"], **attributes))
                 self.assertEqual(inference.get_type("Y"), dtype)
                 self.assertEqual(inference.get_shape("Y"), ())
 
@@ -92,7 +88,7 @@ class TestNativeInferenceRuntime(unittest.TestCase):
                 )
                 value = helper.make_tensor("value", dtype, [1], [0])
                 inference.run_node(
-                    helper.make_node("ConstantOfShape", ["shape"], ["Y"], value=value), cost=False
+                    helper.make_node("ConstantOfShape", ["shape"], ["Y"], value=value)
                 )
                 self.assertEqual(inference.get_shape("Y"), (2, 3))
                 self.assertEqual(inference.get_type("Y"), dtype)
@@ -103,9 +99,7 @@ class TestNativeInferenceRuntime(unittest.TestCase):
         inference.set_shape("X", (3, 4))
         inference.set_type("indices", TensorProto.INT64)
         inference.set_shape("indices", (2, 4))
-        inference.run_node(
-            helper.make_node("GatherElements", ["X", "indices"], ["Y"]), cost=False
-        )
+        inference.run_node(helper.make_node("GatherElements", ["X", "indices"], ["Y"]))
         self.assertEqual(inference.get_shape("Y"), (2, 4))
 
     def test_unavailable_literals_and_unsupported_nodes(self):
@@ -117,9 +111,7 @@ class TestNativeInferenceRuntime(unittest.TestCase):
         with self.assertRaises(TypeError):
             inference.set_constant("X", np.array([1]))
         with self.assertRaises(ValueError):
-            inference.run_node(
-                helper.make_node("Unsupported", [], ["Y"], domain="custom"), cost=False
-            )
+            inference.run_node(helper.make_node("Unsupported", [], ["Y"], domain="custom"))
 
     def test_device_metadata_is_not_shape_inference(self):
         inference = NativeShapeInference()

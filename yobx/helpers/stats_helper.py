@@ -1,6 +1,6 @@
 """
-Functions to compute statistics on an ONNX model such as number of nodes
-per op_type and estimation of computational cost.  Also provides classes
+Computes statistics on an ONNX model such as number of nodes
+per op_type and inferred shapes. Also provides classes
 and helpers for computing per-tree statistics on ``TreeEnsemble*`` operators.
 """
 
@@ -19,14 +19,13 @@ from onnx_light.onnx import (
     SparseTensorProto,
     TensorProto,
 )
-from ..xshape.cost_inference import DIM_TYPE, estimate_node_flops
 from ..typing import GraphBuilderExtendedProtocol
 
 
 class ModelStatistics:
     """
     Computes statistics on an ONNX model, including node counts per op_type
-    and estimated FLOPs.
+    and inferred input/output shapes.
 
     *model* may be either an :class:`onnx.ModelProto` or a
     :class:`~yobx.typing.GraphBuilderExtendedProtocol` instance.  When a graph
@@ -67,7 +66,6 @@ class ModelStatistics:
         self._bs: Any = None
         self._shape_map: Dict[str, Optional[Tuple]] = {}
         self._node_count: Dict[str, int] = {}
-        self._flops_by_op: Dict[str, List[Optional[DIM_TYPE]]] = {}
         self._node_stats: List[Dict[str, Any]] = []
 
     def _collect_names(self, graph: onnx.GraphProto, all_names: set) -> None:
@@ -116,45 +114,11 @@ class ModelStatistics:
         """Returns the inferred shape of *name*, or ``None`` if unknown."""
         return self._shape_map.get(name)
 
-    def literal_fn(self, name: str) -> Optional[Tuple[int, ...]]:
-        """
-        Returns the integer values stored in a 1-D integer constant tensor
-        (e.g. the ``shape`` input of a Reshape node), or ``None`` when *name*
-        is not a known constant.
-        """
-        if not name:
-            return None
-        if self._builder is not None:
-            # Use the builder's constant API via duck typing.
-            is_const_fn = getattr(self._builder, "is_constant", None)
-            if is_const_fn is not None and not is_const_fn(name):
-                return None
-            get_fn = getattr(self._builder, "get_computed_constant", None)
-            if get_fn is not None:
-                try:
-                    val = get_fn(name)
-                    if val is not None:
-                        return tuple(int(v) for v in np.asarray(val).flat)
-                except Exception:
-                    pass
-            return None
-        if not self._bs.is_constant(name):
-            return None
-        val = self._bs.get_constant(name, exc=False, computed_value=True, as_shape=True)
-        if val is None:
-            return None
-        return tuple(int(v) for v in val)  # type: ignore
-
     def _collect_nodes(self, graph: onnx.GraphProto) -> None:
         """Recursively visits all nodes in *graph* and accumulates statistics."""
         for node in graph.node:
             op = node.op_type
             self._node_count[op] = self._node_count.get(op, 0) + 1
-
-            f = estimate_node_flops(node, self.shape_fn, self.literal_fn)
-            if op not in self._flops_by_op:
-                self._flops_by_op[op] = []
-            self._flops_by_op[op].append(f)
 
             input_shapes = [(n, self._shape_map.get(n)) for n in node.input if n]
             output_shapes = [(n, self._shape_map.get(n)) for n in node.output if n]
@@ -164,7 +128,6 @@ class ModelStatistics:
                     "name": node.name,
                     "inputs": input_shapes,
                     "outputs": output_shapes,
-                    "estimated_flops": f,
                 }
             )
             # Recurse into subgraphs (e.g. inside If / Loop / Scan)
@@ -187,36 +150,15 @@ class ModelStatistics:
 
             - ``"n_nodes"`` – total number of nodes
             - ``"node_count_per_op_type"`` – dict mapping op_type → count
-            - ``"total_estimated_flops"`` – total estimated FLOPs (int or None)
-            - ``"flops_per_op_type"`` – dict mapping op_type → estimated FLOPs
-              (None means the cost could not be estimated for some nodes)
             - ``"node_stats"`` – list of per-node dicts with keys
-              ``op_type``, ``name``, ``inputs``, ``outputs``, ``estimated_flops``
+              ``op_type``, ``name``, ``inputs``, ``outputs``
         """
         self._build_shape_map()
         self._collect_nodes(self.model.graph)
 
-        # Aggregate FLOPs per op_type
-        flops_per_op: Dict[str, Optional[int]] = {}
-        total: Optional[int] = 0
-        for op, values in self._flops_by_op.items():
-            op_total: Optional[int] = 0
-            for v in values:
-                if v is None or not isinstance(v, int):
-                    op_total = None
-                    break
-                op_total += v  # type: ignore
-            flops_per_op[op] = op_total
-            if op_total is None:
-                total = None
-            elif total is not None:
-                total += op_total
-
         return {
             "n_nodes": sum(self._node_count.values()),
             "node_count_per_op_type": self._node_count,
-            "total_estimated_flops": total,
-            "flops_per_op_type": flops_per_op,
             "node_stats": self._node_stats,
         }
 

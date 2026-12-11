@@ -1120,7 +1120,7 @@ def get_parser_stats() -> ArgumentParser:
         prog="stats",
         description=textwrap.dedent("""
             Computes statistics on an ONNX model:
-            number of nodes per op_type and estimation of computational cost.
+            number of nodes per op_type and inferred input/output shapes.
             """),
         formatter_class=RawTextHelpFormatter,
     )
@@ -1156,7 +1156,9 @@ def _cmd_stats(argv: List[Any]):
         ), f"Unexpected extension for outname={outname!r}"
         import pandas
 
-        df = pandas.DataFrame(stats).sort_values()  # type: ignore
+        df = pandas.DataFrame(
+            stats["node_stats"], columns=["op_type", "name", "inputs", "outputs"]
+        )
         if outname.endswith(".csv"):
             df.to_csv(outname, index=False)
         else:
@@ -1166,27 +1168,12 @@ def _cmd_stats(argv: List[Any]):
 
 
 def _print_model_statistics(stats: Dict[str, Any]) -> None:
-    """Prints two model-statistics reports on standard output."""
-    # Report 1: node counts per op_type
+    """Prints model node counts on standard output."""
     print(f"Number of nodes: {stats['n_nodes']}")
     print("")
-    print("Report 1 — Node counts per op_type:")
+    print("Node counts per op_type:")
     for op, count in sorted(stats["node_count_per_op_type"].items()):
         print(f"  {op}: {count}")
-
-    print("")
-
-    # Report 2: estimated FLOPs per op_type
-    print("Report 2 — Estimated FLOPs per op_type:")
-    for op, flops in sorted(stats["flops_per_op_type"].items()):
-        flops_str = str(flops) if flops is not None else "n/a"
-        print(f"  {op}: {flops_str}")
-    print("")
-    total = stats["total_estimated_flops"]
-    if total is not None:
-        print(f"Total estimated FLOPs: {total}")
-    else:
-        print("Total estimated FLOPs: n/a (dynamic shapes or unsupported op_types)")
 
 
 #############

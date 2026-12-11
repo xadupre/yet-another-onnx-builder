@@ -13,7 +13,7 @@ The adapter normalizes native names to Python strings and dimensions to tuples.
 Read-only ``_known_types``, ``_known_shapes``, and ``_known_ranks`` snapshots
 support diagnostic callers; they are not independent inference caches.
 Anonymous dimensions remain unknown. The wheel currently cannot distinguish an
-unknown rank from a scalar descriptor, so shape/cost mode rejects graph inputs
+unknown rank from a scalar descriptor, so shape mode rejects graph inputs
 without a declared rank.
 
 Known symbolic dimensions can be expressions. For example, concatenating
@@ -36,8 +36,7 @@ modifying the input model merely to inspect its shapes.
 inferred descriptors with arrays from an actual execution without running
 a separate inference engine.
 
-For usage, see :ref:`l-howto-shape-inference`. For arithmetic cost formulas,
-see :ref:`l-design-cost`.
+For usage, see :ref:`l-howto-shape-inference`.
 
 .. _l-design-xshape-debugging:
 

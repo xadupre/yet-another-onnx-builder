@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Removed
 
+- Removed FLOPs estimation, including `yobx.xshape.cost_inference`,
+  `InferenceMode.COST`, the `run_node(cost=...)` option, and symbolic FLOPs
+  report APIs and Excel sheets. Model statistics retain node counts and shapes.
 - Removed the Python shape and type inference engines from `yobx.xshape`
   (`_builder_runtime`, `_inference_runtime`, `_shape_runtime`, `type_inference`
   and the node-based `set_shape_type_op_any_*` functions) and dead
