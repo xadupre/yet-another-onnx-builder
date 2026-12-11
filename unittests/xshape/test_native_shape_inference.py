@@ -5,9 +5,8 @@ from onnx_light import onnx
 from onnx_light.onnx import helper, numpy_helper
 from onnx_light.onnx_core.shape_inference import ShapesContext, SymTensor
 
-from yobx.xshape import InferenceMode, NativeShapeInference
+from yobx.xshape import InferenceMode, NativeShapeInference, ShapeBuilder
 from yobx.xshape.cost_inference import estimate_node_flops
-from yobx.xshape.shape_builder import ShapeBuilder
 
 
 class TestNativeShapeInference(unittest.TestCase):
@@ -157,7 +156,7 @@ class TestNativeShapeInference(unittest.TestCase):
                 self.assertEqual(inference.get_shape("Y"), expected)
 
     def test_shape_api_keyword_arguments(self):
-        inference: ShapeBuilder = NativeShapeInference()
+        inference = NativeShapeInference()
         inference.set_type(name="X", itype=onnx.TensorProto.FLOAT)
         inference.set_shape(name="X", shape=(None, "N/:2", 3))
         inference.set_device(name="X", device=2)
@@ -170,12 +169,24 @@ class TestNativeShapeInference(unittest.TestCase):
             inference.evaluate_shape(name="X", context={})
 
     def test_native_constraint_sets(self):
-        inference: ShapeBuilder = NativeShapeInference()
+        inference = NativeShapeInference()
         inference.register_constraint_dimension(dim_name="N", value={"M", 4})
         inference.add_to_constraints(dim_name="N", value="K")
         constraints = inference.get_registered_constraints()
         self.assertEqual(constraints["N"], {"M", "K", 4})
         self.assertEqual(constraints["M"], {"N"})
+
+    def test_legacy_shape_builder_import_uses_native_inference(self):
+        """Runs native inference from the historical class and module imports."""
+        from yobx.xshape import shape_builder
+
+        self.assertIs(shape_builder.ShapeBuilder, ShapeBuilder)
+        inference = ShapeBuilder()
+        self.assertIsInstance(inference, NativeShapeInference)
+        inference.set_type("X", onnx.TensorProto.FLOAT)
+        inference.set_shape("X", ("N", 3))
+        inference.run_node(helper.make_node("Identity", ["X"], ["Y"]), cost=False)
+        self.assertEqual(inference.get_shape("Y"), ("N", 3))
 
     def test_unknown_dimensions_in_cost_callbacks(self):
         node = helper.make_node("MatMul", ["X", "Y"], ["Z"])

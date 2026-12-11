@@ -16,6 +16,12 @@ Anonymous dimensions remain unknown. The wheel currently cannot distinguish an
 unknown rank from a scalar descriptor, so shape/cost mode rejects graph inputs
 without a declared rank.
 
+Known symbolic dimensions can be expressions. For example, concatenating
+``("batch", "seq1")`` and ``("batch", "seq2")`` along axis 1 yields
+``("batch", "seq1+seq2")``. The native engine simplifies these expressions;
+:meth:`~yobx.xshape.NativeShapeInference.evaluate_shape` resolves them when
+concrete dimension sizes are available.
+
 Constraints and shape-tensor arithmetic stay in the native context.
 ``register_constraint_dimension`` delegates to its equality API; custom
 operators can register callbacks on ``context``. Native inference failures
@@ -25,10 +31,10 @@ propagate rather than selecting a second shape engine.
 ``apply_inferred_shapes_to_model``. This preserves model metadata and avoids
 modifying the input model merely to inspect its shapes.
 
-``ShapeBuilder`` and the low-level runtime/helper modules remain available for
-legacy Torch builder consumers. Their Python shape implementations are not
-used by ``NativeShapeInference``; inherited convenience methods only support
-formatting and comparison of already inferred descriptors.
+:class:`~yobx.xshape.ShapeBuilder` is an alias for ``NativeShapeInference``.
+:meth:`~yobx.xshape.NativeShapeInference.compare_with_true_inputs` compares
+inferred descriptors with arrays from an actual execution without running
+a separate inference engine.
 
 For usage, see :ref:`l-howto-shape-inference`. For arithmetic cost formulas,
 see :ref:`l-design-cost`.

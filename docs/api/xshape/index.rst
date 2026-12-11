@@ -21,9 +21,9 @@ NativeShapeInference
 ShapeBuilder
 ++++++++++++
 
-.. autoclass:: yobx.xshape.ShapeBuilder
-    :members:
-    :no-undoc-members:
+.. py:class:: yobx.xshape.ShapeBuilder
+
+    Compatibility alias for :class:`yobx.xshape.NativeShapeInference`.
 
 estimate_node_flops
 +++++++++++++++++++
