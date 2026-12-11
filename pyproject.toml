@@ -216,7 +216,6 @@ module = [
     "yobx.torch.testing.model_eval_cases",
     "yobx.translate.*",
     "yobx.xbuilder.graph_builder_opset",
-    "yobx.xshape.shape_type_compute",
     "yobx.xshape.shape_builder",
     "yobx.xshape.shape_builder_impl",
 ]
@@ -257,7 +256,6 @@ project-excludes = [
     "yobx/translate/*",
     "yobx/xshape/shape_builder.py",
     "yobx/xshape/shape_builder_impl.py",
-    "yobx/xshape/shape_type_compute.py",
 ]
 
 [tool.pyrefly.errors]

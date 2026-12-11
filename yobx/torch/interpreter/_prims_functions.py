@@ -3,11 +3,6 @@ import numpy as np
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ...xshape._shape_helper import all_int
 from ...xbuilder.graph_builder import GraphBuilder
-from ...xshape.shape_type_compute import (
-    broadcast_shape,
-    set_type_shape_unary_op,
-    set_type_shape_reduce_op,
-)
 from ..torch_helper import torch_dtype_to_onnx_dtype
 
 T = str
@@ -53,8 +48,6 @@ def prims_amax(
         )
     else:
         raise RuntimeError(f"Unexpected type {type(dim)} for dim")
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
     return res
 
 
@@ -84,8 +77,6 @@ def prims_amin(
         )
     else:
         raise RuntimeError(f"Unexpected type {type(dim)} for dim")
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
     return res
 
 
@@ -424,8 +415,6 @@ def prims_rsqrt(
 ) -> T:
     "rqsrt"
     res = g.op.Reciprocal(g.op.Sqrt(x, name=name), name=name, outputs=outputs)
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -553,12 +542,4 @@ def prims_where(
     dtype = tensor_dtype_to_np_dtype(g.get_type(other if isinstance(other, str) else x))
     ax = x if isinstance(x, str) else np.array([x], dtype=dtype)
     another = other if isinstance(other, str) else np.array([other], dtype=dtype)
-    res = g.op.Where(condition, ax, another, outputs=outputs, name=name)
-    if not sts:
-        g.set_type(res, g.get_type(other))
-        if g.has_shape(condition) and g.has_shape(other):
-            shape = broadcast_shape(g.get_shape(condition), g.get_shape(other), graph_builder=g)
-            g.set_shape(res, shape)
-        else:
-            g.set_rank(max(g.get_rank(condition), g.get_rank(other)))
-    return res
+    return g.op.Where(condition, ax, another, outputs=outputs, name=name)

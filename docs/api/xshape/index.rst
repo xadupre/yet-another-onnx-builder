@@ -10,7 +10,6 @@ yobx.xshape
     shape_builder
     shape_builder_impl
     native_shape_inference
-    shape_type_compute
 
 NativeShapeInference
 ++++++++++++++++++++

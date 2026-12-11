@@ -10,7 +10,6 @@ from onnx_light.onnx import TensorProto
 from onnx_light.onnx.helper import make_tensor
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ...xbuilder.graph_builder import GraphBuilder
-from ...xshape.shape_type_compute import set_type_shape_unary_op, set_type_shape_binary_op
 
 T = str
 
@@ -60,7 +59,6 @@ def _causal_attention_mask(
         g.set_type(attn_mask, itype)
 
     tri_attn_mask = g.op.Trilu(attn_mask, upper=0, name=name)
-    set_type_shape_unary_op(g, tri_attn_mask, attn_mask)
 
     new_attn_mask = g.op.Where(
         g.op.Equal(tri_attn_mask, np.array([0], dtype=dtype), name=name),
@@ -68,7 +66,6 @@ def _causal_attention_mask(
         np.array([0], dtype=dtype),
         name=name,
     )
-    set_type_shape_unary_op(g, new_attn_mask, tri_attn_mask, itype=itype)
     return new_attn_mask
 
 
@@ -223,8 +220,6 @@ def aten_scaled_dot_product_attention(
         sc = np.sqrt(tscale).astype(tscale.dtype)
     else:
         sc = g.op.Sqrt(tscale, name=name)
-        if isinstance(scale, str):
-            set_type_shape_unary_op(g, sc, tscale)
 
     query_scaled = g.op.Mul(query, sc, name=name)
     key_scaled = g.op.Mul(key, sc, name=name)
@@ -246,16 +241,12 @@ def aten_scaled_dot_product_attention(
             np.array([-float("inf")], dtype=dtype),
             name=name,
         )
-        set_type_shape_unary_op(g, _attn_mask, attn_mask, itype=itype)
         attn_mask = _attn_mask
         mul_qk_add = g.op.Add(mul_qk, attn_mask, name=name)
-        set_type_shape_binary_op(g, mul_qk_add, mul_qk, attn_mask)
     else:
         mul_qk_add = g.op.Add(mul_qk, attn_mask, name=name)
-        set_type_shape_binary_op(g, mul_qk_add, mul_qk, attn_mask)
 
     attn_weight = g.op.Softmax(mul_qk_add, axis=-1, name=name)
-    set_type_shape_unary_op(g, attn_weight, mul_qk_add)
     if mask_type == TensorProto.BOOL:
         attn_weight = g.op.Where(
             g.op.IsNaN(attn_weight, name=name), np.array([0], dtype=dtype), attn_weight, name=name
@@ -263,7 +254,6 @@ def aten_scaled_dot_product_attention(
 
     if dropout_p != 0:
         _attn_weight = g.op.Dropout(attn_weight, np.array(dropout_p, dtype=dtype), name=name)[0]
-        set_type_shape_unary_op(g, _attn_weight, attn_weight)
         attn_weight = _attn_weight
 
     res = g.op.MatMul(attn_weight, value, name=name, outputs=outputs)

@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   and the node-based `set_shape_type_op_any_*` functions) and dead
   `yobx.xbuilder` modules (`builder_stats_helper`, `_initializer_info`,
   `_function_options`, `_infer_shapes_options`); onnx-light performs this work.
+- Removed `yobx.xshape.shape_type_compute`: Torch converters now use native
+  onnx-light shape and type inference, with device metadata tracked by the Torch builder.
 
 ### Documentation & CI
 

@@ -4,12 +4,6 @@ from onnx_light.onnx import TensorProto
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ...xshape._shape_helper import all_int
 from ...xbuilder.graph_builder import GraphBuilder
-from ...xshape.shape_type_compute import (
-    set_type_shape_binary_op,
-    set_type_shape_unary_op,
-    set_type_shape_reduce_op,
-    set_type_shape_reshape,
-)
 from ._aten_functions import (
     torch_dtype_to_onnx_dtype,
     # aten_add__Tensor,
@@ -344,7 +338,6 @@ def aten_meth_masked_fill(
                 g.set_shape(value_cast, value.shape)
             else:
                 raise RuntimeError(f"Unable to guess shape from type {type(value)}")
-        set_type_shape_binary_op(g, res, mask, value_cast, x, begin=1)
     return res
 
 
@@ -393,8 +386,6 @@ def aten_meth_mean(
         res = g.op.ReduceMeanAnyOpset(
             x, outputs=outputs, keepdims=1 if keepdim else 0, name=".mean"
         )
-        if not sts:
-            set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
         return res
     if isinstance(dim, int):
         cst = g.make_initializer(
@@ -407,10 +398,6 @@ def aten_meth_mean(
     res = g.op.ReduceMeanAnyOpset(
         x, cst, outputs=outputs, keepdims=1 if keepdim else 0, name=".mean"
     )
-    if not sts:
-        set_type_shape_reduce_op(
-            g, outputs[0], x, keepdim=keepdim, axes=(dim,) if isinstance(dim, int) else dim
-        )
     return res
 
 
@@ -514,8 +501,6 @@ def aten_meth_pow(
     else:
         raise RuntimeError(f"Unexpected type {type(exponent)} for exponent.")
     res = g.make_node("Pow", [x, cst], outputs, name="meth_pow")
-    if not sts:
-        set_type_shape_unary_op(g, outputs[0], x)
     return res
 
 
@@ -562,14 +547,10 @@ def aten_meth_reshape(
             "", np.array(shape, dtype=np.int64), source="aten_meth_reshape.shape"
         )
         res = g.make_node("Reshape", [input_name, cst], outputs, name=name)
-        if not sts:
-            set_type_shape_reshape(g, res, input_name, shape)
         return res
     # dynamic version
     dyn_shape = g.make_shape_from_results(shape, name=name)
     res = g.make_node("Reshape", [input_name, dyn_shape], outputs, name=name)
-    if not sts:
-        set_type_shape_reshape(g, res, input_name, shape)
     return res
 
 
@@ -590,8 +571,6 @@ def aten_meth_softmax(
 ) -> T:
     "softmax."
     res = g.op.Softmax(x, axis=dim, outputs=outputs, name=".softmax")
-    if not sts:
-        set_type_shape_unary_op(g, res, x)
     return res
 
 
@@ -684,8 +663,6 @@ def aten_meth_sum(
         res = g.op.ReduceSumAnyOpset(
             x, outputs=outputs, keepdims=1 if keepdim else 0, name=".sum"
         )
-        if not sts:
-            set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim)
         return res
 
     if isinstance(effective_dim, int):
@@ -699,8 +676,6 @@ def aten_meth_sum(
     res = g.op.ReduceSumAnyOpset(
         x, axes, outputs=outputs, keepdims=1 if keepdim else 0, name=".sum"
     )
-    if not sts:
-        set_type_shape_reduce_op(g, outputs[0], x, keepdim=keepdim, axes=tuple(map(int, axes)))
     return res
 
 
@@ -746,16 +721,20 @@ def aten_meth_to(
     assert dtype is not None or device is not None, "dtype or device cannot be None for method to"
 
     if dtype is None:
-        return g.op.Identity(input_name, outputs=outputs, name=name)
-    onnx_to = torch_dtype_to_onnx_dtype(dtype)
-
-    res = g.make_node("Cast", [input_name], outputs, to=onnx_to, name=name)
-    if not sts:
-        g.set_type(outputs[0], onnx_to)
-        if g.has_shape(input_name):
-            g.set_shape(outputs[0], g.get_shape(input_name))
-        elif g.has_rank(input_name):
-            g.set_rank(outputs[0], g.get_rank(input_name))
+        res = g.make_node("Identity", [input_name], outputs, name=name, _propagate_device=False)
+    else:
+        res = g.make_node(
+            "Cast",
+            [input_name],
+            outputs,
+            to=torch_dtype_to_onnx_dtype(dtype),
+            name=name,
+            _propagate_device=device is None,
+        )
+    if device is not None:
+        target = torch.device(device)
+        if target.type == "cpu" or target.index is not None:
+            g.set_device(res, target, keep_this_device=True)
     return res
 
 
@@ -827,8 +806,6 @@ def aten_meth_view(
             new_shape_name, np.array(args, dtype=np.int64), source="aten_meth_view.shape"
         )
         res = g.make_node("Reshape", [input_name, new_shape_name], outputs, name=".view")
-        if not sts:
-            set_type_shape_reshape(g, res, input_name, args)
         return res
 
     new_shape_name = g.make_shape_from_results(args, name=".view")
@@ -836,8 +813,7 @@ def aten_meth_view(
     if not sts:
         g.set_type(new_shape_name, TensorProto.INT64)
         g.set_shape(new_shape_name, (len(args),))
-        set_type_shape_reshape(g, res, input_name, new_shape_name)
-        assert g.get_rank(res) == len(args), f"error in set_type_shape_reshape args={args!r}"
+        assert g.get_rank(res) == len(args), f"Unexpected Reshape rank for args={args!r}"
     return res
 
 
@@ -981,8 +957,6 @@ def aten_meth_logical_and(
     bool_x = _to_bool(g, x, ".logical_and")
     bool_y = _to_bool(g, y, ".logical_and")
     res = g.op.And(bool_x, bool_y, outputs=outputs, name=".logical_and")
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], bool_x, bool_y, itype=TensorProto.BOOL)
     return res
 
 
@@ -993,8 +967,6 @@ def aten_meth_logical_or(
     bool_x = _to_bool(g, x, ".logical_or")
     bool_y = _to_bool(g, y, ".logical_or")
     res = g.op.Or(bool_x, bool_y, outputs=outputs, name=".logical_or")
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], bool_x, bool_y, itype=TensorProto.BOOL)
     return res
 
 
@@ -1005,8 +977,6 @@ def aten_meth_logical_xor(
     bool_x = _to_bool(g, x, ".logical_xor")
     bool_y = _to_bool(g, y, ".logical_xor")
     res = g.op.Xor(bool_x, bool_y, outputs=outputs, name=".logical_xor")
-    if not sts:
-        set_type_shape_binary_op(g, outputs[0], bool_x, bool_y, itype=TensorProto.BOOL)
     return res
 
 
