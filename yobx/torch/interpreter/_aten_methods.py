@@ -2,7 +2,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from onnx_light.onnx import TensorProto
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
-from ...xshape._shape_helper import all_int
+from ..shape_helper import all_int
 from ...xbuilder.graph_builder import GraphBuilder
 from ._aten_functions import (
     torch_dtype_to_onnx_dtype,

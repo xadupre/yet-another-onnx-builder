@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, Optional, Tuple, Union
 from onnx_light import onnx
 
 from onnx_light.onnx_core.expressions import dim_add, dim_div, dim_mul, dim_multi_mul
-from ._shape_helper import ONNX_SHAPE
+from ..typing import ONNX_SHAPE
 
 DIM_TYPE = Union[int, str]
 

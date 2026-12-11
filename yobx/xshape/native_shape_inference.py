@@ -8,7 +8,7 @@ from onnx_light.onnx_core.shape_inference import ShapesContext, SymTensor
 from ..helpers import string_type
 from ..helpers.onnx_helper import dtype_to_tensor_dtype
 from .shape_builder_impl import InferenceMode
-from ._shape_helper import ONNX_SHAPE
+from ..typing import ONNX_SHAPE
 
 _ShapeComparison = tuple[tuple[str | int | None, int, int | None], ...]
 
