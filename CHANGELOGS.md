@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.2.4] - Unreleased
 
+### Removed
+
+- Removed the Python shape and type inference engines from `yobx.xshape`
+  (`_builder_runtime`, `_inference_runtime`, `_shape_runtime`, `type_inference`
+  and the node-based `set_shape_type_op_any_*` functions) and dead
+  `yobx.xbuilder` modules (`builder_stats_helper`, `_initializer_info`,
+  `_function_options`, `_infer_shapes_options`); onnx-light performs this work.
+
 ### Documentation & CI
 
 - Bumped the release version to `0.2.4`.

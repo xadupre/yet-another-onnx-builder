@@ -15226,18 +15226,12 @@ def aten_simple_loop_for(
     if len(body_proto.output) != 1:
         outputs = [f"{outputs[0]}#{i}" for i in range(len(body_proto.output))]
 
-    # We need to infer shapes, ONNX does not really works.
-    # We need to infer shapes ourselves.
     in_types = [
         make_tensor_type_proto(TensorProto.INT64, []),
         *[make_tensor_type_proto(g.get_type(operands[i]), None) for i in range(len(operands))],
     ]
     function_output_types = infer_function_output_types(body_proto, in_types, [])
     itypes = [t.tensor_type.elem_type for t in function_output_types]
-    if 0 in itypes:
-        from ..xshape.type_inference import infer_types
-
-        itypes = infer_types(body_proto, [i.tensor_type.elem_type for i in in_types], exc=True)
     assert 0 not in itypes, (
         f"Undefined types are not allowed in itype={itypes}, operands={operands}, "
         f"in_types={[i.tensor_type.elem_type for i in in_types]}, "
