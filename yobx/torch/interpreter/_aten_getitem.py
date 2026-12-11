@@ -83,8 +83,7 @@ def _getitem_slice(
     subscript expression of the form ``tensor[a:b, c:d, ...]``.
 
     :param g: the graph builder
-    :param sts: known shapes and types; when ``None`` the function sets type and
-        shape on the output itself
+    :param sts: known shapes and types (unused; retained for converter signature consistency)
     :param outputs: list of output tensor names; ``outputs[0]`` is the result
     :param input_name: name of the ONNX tensor to slice
     :param index_slice: list of :class:`slice` / :class:`int` /
@@ -95,7 +94,6 @@ def _getitem_slice(
     :returns: the name of the result tensor
     """
     assert hasattr(g, "torch"), "torch module is added as an attribute to avoid import"
-    assert hasattr(g, "_apply_slice_to_shape"), "expecting method _apply_slice_to_shape"
     output_name = outputs[0]
     assert isinstance(axes, list), f"Unexpected type {type(axes)} for axes"
     assert all_int(axes), f"Expected only integer axis but got {axes}"
@@ -108,19 +106,12 @@ def _getitem_slice(
     axes_name = g.unique_name(f"{output_name}_axis")
     g.make_initializer(axes_name, aaxes, source="_getitem_slice.axis.1")
 
-    shape_value = None
-    if g.has_shape(input_name):
-        shape_value = g.get_shape(input_name)
-
+    max_end = np.iinfo(np.int64).max
     starts: List[Any] = []
     ends: List[Union[int, str]] = []
     steps: List[int] = []
-    shape_name = None
-    end_name = None
-    concat = False
     squeeze_axes: List[int] = []
     for axis_, aslice in zip(axes, index_slice):  # type: ignore
-        axis = axis_
         if isinstance(aslice, int):
             # integer
             starts.append(aslice)
@@ -149,44 +140,27 @@ def _getitem_slice(
             )
             ends.append(slice_end_name)
             steps.append(1)
-            concat = True
             squeeze_axes.append(axis_)
             continue
 
-        starts.append(aslice.start or 0)
+        step = 1 if aslice.step is None else aslice.step
+        if not isinstance(step, int) or step <= 0:
+            raise ValueError(f"Torch slice steps must be positive integers, got {step!r}.")
+        start = 0 if aslice.start is None else aslice.start
+        stop = max_end if aslice.stop is None else aslice.stop
+        stop = stop.name if hasattr(stop, "name") else stop
+        if (
+            isinstance(start, int)
+            and isinstance(stop, int)
+            and (start >= stop >= 0 or 0 > start >= stop)
+        ):
+            # Zero bounds let native inference recognize a provably empty slice.
+            start = stop = 0
+        starts.append(start)
+        ends.append(stop)
+        steps.append(step)
 
-        if aslice.stop is None:
-            axis_size = None if shape_value is None else shape_value[axis]
-            if not isinstance(axis_size, int):
-                if shape_name is None:
-                    shape_name = g.unique_name(f"{output_name}_shape")
-                    g.make_node("Shape", [input_name], [shape_name], name=f"{name}A")
-
-                aaxis = np.array([axis], dtype=np.int64)
-                axis_name = g.unique_name(f"{output_name}_axis_{axis}")
-                g.make_initializer(axis_name, aaxis, source="_getitem_slice.axis.2")
-
-                end_name = g.unique_name(f"{output_name}_end")
-                g.make_node(
-                    "GatherElements",
-                    [shape_name, axis_name],
-                    [end_name],
-                    name=f"{name}B",
-                    sts=None,
-                )
-                ends.append(end_name)
-                concat = True
-            else:
-                ends.append(axis_size)
-        else:
-            vstop = aslice.stop.name if hasattr(aslice.stop, "name") else aslice.stop
-            concat |= isinstance(vstop, str)
-            ends.append(vstop)
-
-        steps.append(aslice.step if aslice.step else 1)
-
-    # if concat: one end is coming from a shape
-    if concat:
+    if not all_int(ends):
         iends: List[Any] = []
         for i in ends:
             if isinstance(i, str):
@@ -207,17 +181,10 @@ def _getitem_slice(
         else:
             conc_ends = g.op.Identity(iends[0], name=f"{name}E")
     else:
-        assert all_int(
-            ends
-        ), f"Unexpected value for ends={ends}: {[type(_) for _ in ends]}{g.get_debug_msg()}"
         conc_ends = g.make_initializer(
             "", np.array(ends, dtype=np.int64), source="_getitem_slice.1"
         )
 
-    assert all_int(steps), (
-        f"Not implemented for steps={steps} (types are "
-        f"{[type(c) for c in steps]}){g.get_debug_msg()}"
-    )
     if all_int(starts):
         conc_starts = g.make_initializer(
             g.unique_name(f"{output_name}_start"),
@@ -285,33 +252,6 @@ def _getitem_slice(
         )
     else:
         res = g.make_node("Slice", inputs, [output_name], name=f"{name}G")
-    if not sts:
-        dtype = g.get_type(inputs[0])
-        g.set_type(output_name, dtype)
-        if not concat and g.has_shape(inputs[0]):
-            shape = g.get_shape(inputs[0])
-            new_shape = g._apply_slice_to_shape(
-                shape, index_slice, axes=axes, expand_axes=expand_axes
-            )
-            assert not g.has_shape(output_name) or new_shape == g.get_shape(output_name), (
-                f"Shape for node {output_name!r} is already set to "
-                f"{g.get_shape(output_name)} with type "
-                f"{g.get_type(output_name)} (expecting {dtype}) "
-                f"new_shape={new_shape}, shape={shape}, index_slice={index_slice}, "
-                f"axes={axes}, expand_axes={expand_axes}"
-                f"{g.get_debug_msg()}"
-            )
-            g.set_shape(output_name, new_shape)
-        elif squeeze_axes and g.has_rank(inputs[0]):  # type: ignore
-            # expand_axes is empty here (handled by the first branch above)
-            g.set_rank(output_name, g.get_rank(inputs[0]) - len(squeeze_axes))
-        elif expand_axes:
-            g.set_rank(output_name, g.get_rank(inputs[0]) + len(expand_axes))
-        elif g.has_rank(inputs[0]):
-            # concat=True but no squeeze/expand axes: the slice endpoint is
-            # dynamic (e.g. p.item()), so shape is unknown, but the number of
-            # dimensions equals that of the input.
-            g.set_rank(output_name, g.get_rank(inputs[0]))
     return res
 
 
@@ -384,11 +324,7 @@ def getitem(  # noqa: F821
 
     if hasattr(index, "name"):
         # A dynamic index (torch.fx.Node)
-        res = g.make_node("Gather", [result_name, index.name], [outputs[0]], name="getitemA")
-        if not sts:
-            g.set_type(outputs[0], g.get_type(result_name))
-            g.set_rank(outputs[0], g.get_rank(result_name) + g.get_rank(index.name) - 1)
-        return res
+        return g.make_node("Gather", [result_name, index.name], [outputs[0]], name="getitemA")
 
     if isinstance(index, int):
         name_index = f"{result_name}#{index}"
@@ -426,15 +362,8 @@ def getitem(  # noqa: F821
                 name="getitemB_index",
                 outputs=[outputs[0]],
             )
-            if not sts:
-                if g.has_type(result_name):
-                    g.set_type(outputs[0], g.get_type(result_name))
-                if g.has_device(result_name):
-                    g.set_device(outputs[0], g.get_device(result_name))
-                if g.has_shape(result_name):
-                    g.set_shape(outputs[0], g.get_shape(result_name)[1:])
-                elif g.has_rank(result_name):
-                    g.set_rank(outputs[0], g.get_rank(result_name) - 1)
+            if not sts and g.has_device(result_name):
+                g.set_device(outputs[0], g.get_device(result_name))
             return res
 
     if isinstance(index, slice):

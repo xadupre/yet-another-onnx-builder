@@ -266,6 +266,60 @@ class TestTorchOnnxLightGraphBuilder(ExtTestCase):
                     actual = self.make_inference_session(model).run(None, {"X": x})[0]
                     numpy.testing.assert_array_equal(actual, expected)
 
+    def test_getitem_slice_infers_symbolic_stride_and_empty_bounds(self):
+        """Preserves the native symbolic length and recognizes a provably empty slice."""
+        import operator
+        from torch.fx import Graph
+        from onnx_light.onnx_core.expressions import evaluate_expression
+        from yobx.torch.interpreter._aten_getitem import getitem
+
+        for index, expand in (
+            (slice(None, None, 2), True),
+            (slice(3, 0), False),
+            (slice(-1, -3), False),
+        ):
+            with self.subTest(index=index):
+                graph = Graph()
+                inputs = graph.placeholder("x"), (None, index) if expand else index
+                node = graph.call_function(operator.getitem, inputs)
+                builder = TorchOnnxLightGraphBuilder(18, ir_version=10)
+                builder.make_tensor_input("x", onnx.TensorProto.FLOAT, ("batch", 6))
+                result = getitem(builder, None, ["Y"], node)
+                shape = builder.get_shape(result)
+                if expand:
+                    self.assertEqual((shape[0], shape[2]), (1, 6))
+                    self.assertIsInstance(shape[1], str)
+                else:
+                    self.assertEqual(shape, (0, 6))
+                self.assertEqual(builder.get_type(result), onnx.TensorProto.FLOAT)
+                builder.make_tensor_output(result)
+                session = self.make_inference_session(builder.to_onnx(optimize=False))
+                for batch in (2, 5):
+                    x = numpy.arange(batch * 6, dtype=numpy.float32).reshape(batch, 6)
+                    expected = x[index]
+                    if expand:
+                        self.assertEqual(
+                            evaluate_expression(shape[1], {"batch": batch}), expected.shape[0]
+                        )
+                        expected = expected[None, ...]
+                    numpy.testing.assert_array_equal(session.run(None, {"x": x})[0], expected)
+
+    def test_getitem_gather_infers_nonleading_axis(self):
+        """Replaces the selected axis without losing an untouched symbolic dimension."""
+        from yobx.torch.interpreter._aten_functions import _aten_tensor_int1
+
+        x = numpy.arange(12, dtype=numpy.float32).reshape(2, 6)
+        for indices in ([-1, 2, 2], []):
+            with self.subTest(indices=indices):
+                builder = TorchOnnxLightGraphBuilder(18, ir_version=10)
+                builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 6))
+                result = _aten_tensor_int1(builder, None, ["Y"], "X", indices, [-1], [])
+                self.assertEqual(builder.get_shape(result), ("batch", len(indices)))
+                self.assertEqual(builder.get_type(result), onnx.TensorProto.FLOAT)
+                builder.make_tensor_output(result)
+                session = self.make_inference_session(builder.to_onnx(optimize=False))
+                numpy.testing.assert_array_equal(session.run(None, {"X": x})[0], x[:, indices])
+
     def test_flatten_uses_native_output_shape(self):
         """Preserves unflattened axes when native inference handles partial flattening."""
         from yobx.torch.interpreter._aten_functions import aten_flatten_using_ints
