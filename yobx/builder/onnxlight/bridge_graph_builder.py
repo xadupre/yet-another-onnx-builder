@@ -11,12 +11,12 @@ import numpy
 from onnx_light import onnx
 from onnx_light.onnx import helper, numpy_helper
 from onnx_light.onnx.inliner import inline_local_functions
+from onnx_light.onnx_core.expressions import parse_expression_tokens, rename_dynamic_expression
 from onnx_light.onnx_core.graph_builder import ConstantFoldingOptions, GraphBuilder
 from onnx_light.onnx_core.optimization import GraphGraph, standard_pattern_names
 from onnx_light.onnx_core.shape_inference import ShapesContext, SymShape, SymTensor
 
 from ...typing import DefaultConvertOptions
-from ...xexpressions.rename_expressions import rename_expression
 
 if TYPE_CHECKING:
     from ...xshape._shape_helper import ONNX_SHAPE
@@ -1258,7 +1258,15 @@ class OnnxLightGraphBuilder:
                 for formal_dim, actual_dim in zip(input_shapes[formal_name], actual.shape.dims()):
                     if isinstance(formal_dim, str):
                         replacements[formal_dim] = actual_dim
-            expression_replacements = {name: str(value) for name, value in replacements.items()}
+            expression_replacements = {}
+            for name, value in replacements.items():
+                text = str(value)
+                # The native renamer inserts replacements verbatim, so group compounds.
+                expression_replacements[name] = (
+                    text
+                    if text.lstrip("-").isdigit() or parse_expression_tokens(text) == {text}
+                    else f"({text})"
+                )
             for output_name, descriptor in zip(node.output, output_descriptors):
                 if descriptor is None:
                     continue
@@ -1271,7 +1279,7 @@ class OnnxLightGraphBuilder:
                         resolved_shape.append(replacements[dimension])
                     elif isinstance(dimension, str) and expression_replacements:
                         resolved_shape.append(
-                            rename_expression(dimension, expression_replacements)
+                            rename_dynamic_expression(dimension, expression_replacements)
                         )
                     else:
                         resolved_shape.append(dimension)

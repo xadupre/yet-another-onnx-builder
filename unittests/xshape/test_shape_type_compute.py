@@ -3,6 +3,7 @@ import numpy as np
 from onnx_light import onnx
 import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
+from onnx_light.onnx_core.expressions import evaluate_expression
 from yobx.ext_test_case import ExtTestCase
 from yobx.xshape import ShapeBuilder, NativeShapeInference
 from yobx.xshape._builder_runtime import _BuilderRuntime
@@ -2839,8 +2840,6 @@ class TestComputeReshapeShape(ExtTestCase):
         self.assertEqual(result, (2, 6))
 
     def test_all_int_clean_division_to_1(self):
-        # total_int1 == total_int2 (12==12): strict-greater condition fails,
-        # so the function falls back to a symbolic "12//12" expression.
         result = compute_reshape_shape((3, 4), (12, -1))
         self.assertEqual((12, 1), result)
 
@@ -2850,11 +2849,8 @@ class TestComputeReshapeShape(ExtTestCase):
         self.assertEqual(result, (24,))
 
     def test_all_int_non_divisible_returns_symbolic(self):
-        # 3*5=15 is not divisible by 2 → symbolic expression "15//2"
         result = compute_reshape_shape((3, 5), (2, -1))
-        self.assertEqual(result[0], 2)
-        self.assertIn("15", result[1])
-        self.assertIn("2", result[1])
+        self.assertEqual(result, (2, "15/:2"))
 
     # ------------------------------------------------------------------
     # Zero dimension in shape1
@@ -2890,22 +2886,20 @@ class TestComputeReshapeShape(ExtTestCase):
         self.assertIn("4", result[1])
 
     def test_symbolic_left_in_shape2_only(self):
-        # shape1=(12,), shape2=("d", -1)
-        # total_int1=12, total_int2=1, intpart=12
-        # left1={}, left2={"d"} → ok="1//(d)" then "*12" → ("d", "1//(d)*12")
         result = compute_reshape_shape((12,), ("d", -1))
-        self.assertEqual(result[0], "d")
-        self.assertIn("d", result[1])
-        self.assertIn("12", result[1])
+        self.assertEqual(result, ("d", "12/:d"))
+        self.assertEqual(evaluate_expression(result[1], {"d": 3}), 4)
 
     def test_symbolic_left_in_both(self):
-        # shape1=("a", 4), shape2=("b", -1)
-        # total_int1=4, total_int2=1, intpart=4
-        # left1={"a"}, left2={"b"} → ok="(a)//((b))"  then "*4"
         result = compute_reshape_shape(("a", 4), ("b", -1))
         self.assertEqual(result[0], "b")
-        self.assertIn("a", result[1])
-        self.assertIn("b", result[1])
+        self.assertEqual(evaluate_expression(result[1], {"a": 3, "b": 2}), 6)
+
+    def test_symbolic_repeated_factor(self):
+        result = compute_reshape_shape(("d", "d", 3), ("d", 2, -1))
+        self.assertEqual(evaluate_expression(result[2], {"d": 4}), 6)
+        with self.assertRaises(RuntimeError):
+            evaluate_expression(result[2], {"d": 3})
 
 
 class TestLoopShapeInference(ExtTestCase):

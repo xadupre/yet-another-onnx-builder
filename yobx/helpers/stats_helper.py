@@ -19,8 +19,7 @@ from onnx_light.onnx import (
     SparseTensorProto,
     TensorProto,
 )
-from ..xexpressions.operations import DIM_TYPE
-from ..xshape.cost_inference import estimate_node_flops
+from ..xshape.cost_inference import DIM_TYPE, estimate_node_flops
 from ..typing import GraphBuilderExtendedProtocol
 
 

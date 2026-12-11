@@ -2,11 +2,10 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 import numpy as np
 from onnx_light import onnx
 from onnx_light.onnx import helper as oh
+from onnx_light.onnx_core.expressions import evaluate_expression
 from ..helpers import string_type
 from ..helpers.onnx_helper import dtype_to_tensor_dtype
 from ._shape_helper import DYNAMIC_SHAPE, ONNX_SHAPE
-from ..xexpressions import evaluate_expression, simplify_expression
-from ..xexpressions.rename_expressions import rename_dynamic_dimensions, rename_dynamic_expression
 from ..helpers.onnx_helper import (
     element_wise_binary_op_types,
     element_wise_op_cmp_types,
@@ -32,18 +31,16 @@ class ShapeBuilder:
 
     **Symbolic expressions** — When a dimension cannot be determined as a plain
     integer (e.g. because it depends on a dynamic input dimension), it is stored
-    as a Python-arithmetic string expression built from the input dimension names.
+    as a symbolic expression built from the input dimension names.
     For instance, concatenating tensors of shapes ``("batch", "seq1")`` and
     ``("batch", "seq2")`` along axis 1 yields output shape
     ``("batch", "seq1+seq2")``.  The supported operators inside a symbolic
-    expression are ``+``, ``-``, ``*``, ``//``, ``%`` and ``^``
-    (where ``^`` means ``max``).  Expressions are automatically simplified
-    by :func:`simplify_expression
-    <yobx.xshape.simplify_expressions.simplify_expression>` before being stored,
+    expression include ``+``, ``-``, ``*``, ``//``, ``/:`` (exact division),
+    ``%``, ``^`` (maximum), and ``&`` (minimum). Expressions are simplified
+    by ``onnx_light.onnx_core.expressions.simplify_expression`` before being stored,
     so ``d + f - f`` becomes ``d`` and ``2*seq//2`` becomes ``seq``.
-    Once concrete values are available they can be resolved with
-    :meth:`evaluate_shape` or :func:`evaluate_expression
-    <yobx.xshape.evaluate_expressions.evaluate_expression>`.
+    Once concrete values are available they can be resolved with :meth:`evaluate_shape`
+    or ``onnx_light.onnx_core.expressions.evaluate_expression``.
 
     .. runpython::
         :showcode:
@@ -269,135 +266,8 @@ class ShapeBuilder:
         return self.constraints_
 
     def get_shape_renamed(self, name: str) -> DYNAMIC_SHAPE:
-        """
-        Returns the shape of result *name* using user-visible dimension names.
-
-        After :meth:`_improves_dynamic_dimension_naming` has been called, symbolic
-        dimension names that were given by the user (e.g. ``"batch"``, ``"seq_length"``)
-        are substituted for the internal names (e.g. ``"s0"``, ``"s1"``).  When no
-        renaming has been computed yet this falls back to :meth:`get_shape`.
-
-        :param name: result name
-        :return: shape tuple with user dimension names where available
-        """
-        if hasattr(self, "replacements_dimensions_") and name in self.replacements_dimensions_:
-            return self.replacements_dimensions_[name]
+        """Returns the inferred shape with any dimension names resolved during inference."""
         return self.get_shape(name)
-
-    def _improves_dynamic_dimension_naming(
-        self, original: Set[str], apply_replacements: bool = False
-    ) -> Dict[str, str]:
-        """
-        Renames internal dynamic-dimension tokens (e.g. ``"s0"``, ``"DYN0"``) to
-        user-visible names wherever the registered constraints allow it.
-
-        After this method has been called :meth:`get_shape_renamed` will return
-        the shapes with the preferred names.
-
-        .. note::
-            This method accesses ``self._known_shapes`` which must be a
-            ``dict`` mapping result names to shape tuples.  This attribute
-            is provided by concrete subclasses such as
-            :class:`~yobx.xshape.native_shape_inference.NativeShapeInference`.
-
-        :param original: set of preferred (user-visible) dimension names to
-                         try to substitute into the shapes
-        :return: replacement dictionary mapping old token names to new names
-        """
-        constraints = self.get_registered_constraints()
-
-        # Expand constraints: make every equality fully symmetric and transitive.
-        expanded_constraints: Dict[str, Set[Union[str, int]]] = {}
-        for k, v in constraints.items():
-            expanded_constraints[k] = v.copy()
-            for i in v:
-                if i not in expanded_constraints:
-                    expanded_constraints[i] = set()
-                expanded_constraints[i] |= v
-                expanded_constraints[i] |= {k}
-
-        replacements = rename_dynamic_dimensions(expanded_constraints, original)
-
-        if replacements:
-            if not hasattr(self, "replacements_dimensions_"):
-                self.replacements_dimensions_: Dict[str, DYNAMIC_SHAPE] = {}
-                self.replacements_for_replacements_dimensions_ = replacements
-            for k, v in self._known_shapes.items():  # type: ignore[attr-defined]
-                if v is None:
-                    continue
-                self.replacements_dimensions_[k] = tuple(
-                    (
-                        simplify_expression(rename_dynamic_expression(_, replacements))
-                        if isinstance(_, str)
-                        else _
-                    )
-                    for _ in v
-                )
-        if apply_replacements and replacements:
-            self._apply_shape_replacements(replacements)
-        return replacements
-
-    def _apply_shape_replacements(self, replacements: Dict[str, str]) -> Dict[str, str]:
-        if not replacements:
-            return {}
-
-        # known_shapes
-        updates = {}
-        dim_updates = {}
-        for name, shape in self._known_shapes.items():
-            if not shape:
-                continue
-            new_shape = []
-            update = False
-            for s in shape:
-                if isinstance(s, int):
-                    new_shape.append(s)
-                    continue
-                ns = simplify_expression(rename_dynamic_expression(s, replacements))
-                new_shape.append(ns)
-                if ns != s:
-                    dim_updates[s] = ns
-                    update = True
-            if update:
-                updates[name] = tuple(new_shape)
-        if updates:
-            self._known_shapes.update(updates)
-
-        # known_values_shapes
-        v_updates = {}
-        for name, shape in self._known_value_shape.items():
-            if isinstance(shape, str):
-                ns = simplify_expression(rename_dynamic_expression(shape, replacements))
-                if ns != shape:
-                    dim_updates[shape] = ns
-                    update = True
-                    v_updates[name] = ns
-                continue
-            if not isinstance(shape, tuple):
-                continue
-            if not shape:
-                continue
-            new_shape = []
-            update = False
-            for s in shape:
-                if isinstance(s, int):
-                    new_shape.append(s)
-                    continue
-                ns = simplify_expression(rename_dynamic_expression(s, replacements))
-                new_shape.append(ns)
-                if ns != s:
-                    dim_updates[s] = ns
-                    update = True
-            if update:
-                v_updates[name] = tuple(new_shape)
-        if v_updates:
-            self._known_value_shape.update(v_updates)
-        if dim_updates:
-            # Ensure _dynamic_alias exists before updating it.
-            if not hasattr(self, "_dynamic_alias"):
-                self._dynamic_alias = {}
-            self._dynamic_alias.update(dim_updates)
-        return dim_updates
 
     def _hash(self) -> str:
         return make_hash(self)

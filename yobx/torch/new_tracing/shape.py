@@ -1,7 +1,12 @@
 from typing import Any, Callable, Dict, Optional, Sequence, Set, Tuple, Union
 import itertools
 import torch
-from ...xexpressions import evaluate_expression, simplify_expression
+from onnx_light.onnx_core.expressions import (
+    dim_add,
+    evaluate_expression,
+    parse_expression_tokens,
+    simplify_expression,
+)
 
 # ---------------------------------------------------------------------------
 # Registry of conditions known to be True (populated by _handle_check during
@@ -79,8 +84,7 @@ def _negate_condition(cond: str) -> Optional[str]:
 
     Only handles the ``==`` ↔ ``!=`` relationship (sufficient for the common
     ``if x.numel() == 0:`` / ``torch._check(x.numel() != 0)`` pairing).
-    Returns ``None`` for all other patterns.  Handles both the ``"(E==0)"``
-    and ``"E==0"`` forms since :func:`simplify_expression` strips outer parens.
+    Returns ``None`` for all other patterns.
 
     :param cond: A condition string such as ``"E==0"`` or ``"E!=0"``.
 
@@ -106,8 +110,8 @@ def _is_positivity_condition(cond: str) -> bool:
     context.  These conditions arise when comparing a symbolic dimension or
     expression against zero, e.g. ``x.shape[0] > 0``.
 
-    Uses :func:`~yobx.xexpressions.evaluate_expression` to evaluate the
-    right-hand side so that constant expressions are handled uniformly.
+    Uses the native expression evaluator for the right-hand side so that
+    constant expressions are handled uniformly.
 
     :param cond: A condition string such as ``"d0>0"`` or ``"_dyn_1>=1"``.
 
@@ -115,21 +119,15 @@ def _is_positivity_condition(cond: str) -> bool:
         ``True`` when the condition asserts that some expression is strictly
         positive, ``False`` otherwise.
     """
-    if ">=" in cond:
-        parts = cond.split(">=", 1)
-        try:
-            rhs = evaluate_expression(parts[1].strip(), {})
-            return rhs >= 1
-        except (NameError, TypeError, SyntaxError, ValueError):
-            return False
-    if ">" in cond:
-        parts = cond.split(">", 1)
-        try:
-            rhs = evaluate_expression(parts[1].strip(), {})
-            return rhs == 0
-        except (NameError, TypeError, SyntaxError, ValueError):
-            return False
-    return False
+    op = ">=" if ">=" in cond else ">"
+    _, separator, rhs = cond.partition(op)
+    if not separator or parse_expression_tokens(rhs):
+        return False
+    try:
+        value = evaluate_expression(rhs, {})
+    except RuntimeError:
+        return False
+    return value >= 1 if op == ">=" else value == 0
 
 
 def _can_prove_expr_nonzero_from_neq_conditions(expr: str) -> bool:
@@ -146,8 +144,8 @@ def _can_prove_expr_nonzero_from_neq_conditions(expr: str) -> bool:
         torch._check(x.numel() != 0)   # registers "10*d0*d2!=0"
         if x.shape[0] != 0: ...         # needs to prove "d0!=0"
 
-    Uses :func:`~yobx.xexpressions.evaluate_expression` to evaluate the
-    product with *expr* set to ``0`` and all other symbolic variables set
+    Uses the native expression evaluator for the product with *expr* set to
+    ``0`` and all other symbolic variables set
     to ``1``.  If the product evaluates to ``0``, *expr* is a factor of
     the known-nonzero product and therefore cannot be zero.
 
@@ -179,11 +177,13 @@ def _can_prove_expr_nonzero_from_neq_conditions(expr: str) -> bool:
             token = token.strip().lstrip("(").rstrip(")")
             if token and not token.lstrip("-").isdigit() and token != expr_stripped:
                 ctx[token] = 1
+        if parse_expression_tokens(lhs) - ctx.keys():
+            continue
         try:
             val = evaluate_expression(lhs, ctx)
             if val == 0:
                 return True
-        except (NameError, TypeError, SyntaxError, ValueError):
+        except RuntimeError:
             pass
     return False
 
@@ -194,15 +194,14 @@ def _can_prove_expr_nonzero(expr: str) -> bool:
     Builds a context mapping each variable known to be strictly positive
     (i.e. ``"var>0"`` or ``"var>=1"`` appears in
     :data:`_known_true_conditions`) to ``1`` — the smallest positive integer
-    value — then delegates to :func:`~yobx.xexpressions.evaluate_expression`.
+    value — then delegates to the native expression evaluator.
     If the expression evaluates to a non-zero integer value, the expression is
     provably non-zero.  This covers patterns such as ``10*_dyn_0*_dyn_1`` when
     ``torch._check(x.shape[0] > 0)`` and ``torch._check(x.shape[2] > 0)``
     have previously been called.
 
     If any variable in *expr* is absent from the context (i.e. its sign is
-    unknown), :func:`~yobx.xexpressions.evaluate_expression` raises
-    :exc:`NameError` and the function conservatively returns ``False``.
+    unknown), the function conservatively returns ``False``.
 
     :param expr: A symbolic expression string such as ``"10*_dyn_0*_dyn_1"``.
 
@@ -231,13 +230,18 @@ def _can_prove_expr_nonzero(expr: str) -> bool:
                     ctx[var] = 1
             except ValueError:
                 pass
-    if not ctx:
+    if not ctx or parse_expression_tokens(expr) - ctx.keys():
         return False
     try:
         val = evaluate_expression(expr, ctx)
         return val != 0
-    except (NameError, TypeError, SyntaxError, ValueError):
+    except RuntimeError:
         return False
+
+
+def _comparison_expression(left: Union[int, str], op: str, right: Union[int, str]) -> str:
+    """Formats a predicate after simplifying its arithmetic operands individually."""
+    return f"{simplify_expression(left)}{op}{simplify_expression(right)}"
 
 
 class TracingBool:
@@ -368,7 +372,7 @@ class TracingInt:
         s = TracingInt("batch")
         print(str(s))       # batch
         print(s + 2)        # TracingInt('(batch+2)')
-        print(s == 4)       # TracingBool('(batch==4)')
+        print(s == 4)       # TracingBool('batch==4')
 
     When a :class:`TracingInt` is produced from :meth:`TracingTensor.numel`
     during graph tracing, three extra attributes are set so that subsequent
@@ -430,31 +434,19 @@ class TracingInt:
         return int(self)
 
     def __eq__(self, other: Any) -> Union[bool, TracingBool]:  # type: ignore # noqa: PYI032
-        """
-        Return a plain :class:`bool` when both sides are concrete; return a
-        :class:`TracingBool` when at least one side is symbolic.
-        """
+        """Returns a :class:`bool` for concrete operands and a :class:`TracingBool` otherwise."""
         if isinstance(other, TracingInt):
             if isinstance(self.value, int) and isinstance(other.value, int):
                 return self.value == other.value
-            simp = simplify_expression(f"({self.value}=={other.value})")
-            if isinstance(simp, str):
-                return TracingBool(simp)
-            return bool(simp)
+            return TracingBool(_comparison_expression(self.value, "==", other.value))
         if isinstance(other, int):
             if isinstance(self.value, int):
                 return self.value == other
-            simp = simplify_expression(f"({self.value}=={other})")
-            if isinstance(simp, str):
-                return TracingBool(simp)
-            return bool(simp)
+            return TracingBool(_comparison_expression(self.value, "==", other))
         if isinstance(other, str):
             if isinstance(self.value, str) and self.value == other:
                 return True
-            simp = simplify_expression(f"({self.value}=={other})")
-            if isinstance(simp, str):
-                return TracingBool(simp)
-            return bool(simp)
+            return TracingBool(_comparison_expression(self.value, "==", other))
         raise NotImplementedError(f"Unable to check equality for type {type(other)}.")
 
     def __hash__(self) -> int:
@@ -484,7 +476,7 @@ class TracingInt:
         if isinstance(other, int):
             if isinstance(self.value, int):
                 return TracingInt(other + self.value)
-            return TracingInt(simplify_expression(f"({other})+({self._sym()}"))
+            return TracingInt(dim_add(other, self.value))
         return NotImplemented
 
     def __sub__(self, other: Union[int, "TracingInt"]) -> "TracingInt":
@@ -556,8 +548,8 @@ class TracingInt:
 
         Returns a concrete :class:`bool` when both operands are concrete, and
         a :class:`TracingBool` with a symbolic expression string otherwise.
-        Symbolic expressions are normalised via :func:`simplify_expression` so
-        that the produced strings are consistent with those from :meth:`__eq__`,
+        Arithmetic operands are simplified so that the produced strings
+        are consistent with those from :meth:`__eq__`,
         enabling the negation lookup in :meth:`TracingBool.__bool__`.
 
         When :attr:`_node` and :attr:`_tracer` are set (i.e. this integer was
@@ -575,27 +567,15 @@ class TracingInt:
         if isinstance(other, TracingInt):
             if isinstance(self.value, int) and isinstance(other.value, int):
                 return bool(_COMPARISON_OPS[op](self.value, other.value))
-            expr = simplify_expression(f"({self._sym()}{op}{other._sym()})")
-            if isinstance(expr, str):
-                return TracingBool(expr)
-            return TracingBool(bool(expr))
+            return TracingBool(_comparison_expression(self.value, op, other.value))
         if isinstance(other, int):
             if isinstance(self.value, int):
                 return bool(_COMPARISON_OPS[op](self.value, other))
-            expr = simplify_expression(f"({self._sym()}{op}{other})")
-            result: Union[bool, TracingBool]
-            if isinstance(expr, str):
-                result = TracingBool(expr)
-            else:
-                result = TracingBool(bool(expr))
+            result = TracingBool(_comparison_expression(self.value, op, other))
             # If self carries an FX node (e.g. produced by numel()), emit a
             # comparison FX node and store it on the TracingBool so that
             # _handle_cond can use it as the torch.cond predicate.
-            if (
-                isinstance(result, TracingBool)
-                and self._node is not None
-                and self._tracer is not None
-            ):
+            if self._node is not None and self._tracer is not None:
                 result._node = self._emit_cmp_node(op, other)
             return result
         return NotImplemented

@@ -7,12 +7,11 @@ import os
 import numpy
 from onnx_light import onnx
 from onnx_light.onnx import helper, numpy_helper
+from onnx_light.onnx_core.expressions import rename_expression, simplify_two_expressions
 from onnx_light.onnx_core.graph_builder import GraphBuilder as NativeGraphBuilder
 
 from ...builder.onnxlight import OnnxLightGraphBuilder
 from ...container.model_container import _get_type
-from ...xexpressions.rename_expressions import rename_expression
-from ...xexpressions.simplify_expressions import simplify_two_expressions
 from ...xbuilder._wrap_dim import WrapDim
 from ...xbuilder._wrap_sym import WrapSym
 from ..new_tracing.shape import TracingInt

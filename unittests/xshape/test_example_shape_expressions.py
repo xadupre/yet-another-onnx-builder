@@ -5,13 +5,12 @@ import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
 from yobx.ext_test_case import ExtTestCase
 from yobx.xshape import NativeShapeInference
-from yobx.xexpressions.simplify_expressions import simplify_expression
 
 TFLOAT = onnx.TensorProto.FLOAT
 
 
 class TestExampleShapeExpressions(ExtTestCase):
-    """Validates the logic shown in docs/examples/plot_shape_expressions.py."""
+    """Validates the shape inference example in docs/examples/core/plot_shape_expressions.py."""
 
     def test_concat_symbolic_shape(self):
         model = oh.make_model(
@@ -100,12 +99,6 @@ class TestExampleShapeExpressions(ExtTestCase):
         odd_context = dict(a=3, b=4, c=7)
         self.assertEqual(builder.evaluate_shape("S1", odd_context), (3, 6))
         self.assertEqual(builder.evaluate_shape("S2", odd_context), (3, 5))
-
-    def test_simplify_expressions(self):
-        self.assertEqual(simplify_expression("d + f - f"), "d")
-        self.assertEqual(simplify_expression("2 * seq // 2"), "seq")
-        self.assertEqual(simplify_expression("1024 * a // 2"), "512*a")
-        self.assertEqual(simplify_expression("b + a"), "a+b")
 
 
 if __name__ == "__main__":

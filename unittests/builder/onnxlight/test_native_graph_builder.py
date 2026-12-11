@@ -308,6 +308,27 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 actual = ReferenceEvaluator(model).run(None, feeds)[0]
                 numpy.testing.assert_array_equal(actual, feeds["A"] @ weights)
 
+    def test_native_local_function_renames_exact_division(self):
+        from yobx.xbuilder.function_options import FunctionOptions
+
+        function = self.make_builder(18, as_function=True)
+        function.make_tensor_input("X", onnx.TensorProto.FLOAT, ("n",))
+        function.op.Reshape("X", numpy.array([2, -1], dtype=numpy.int64), outputs=["Y"])
+        function.make_tensor_output("Y")
+
+        for dim, expected in (("batch", "batch/:2"), ("batch+2", "(batch+2)/:2")):
+            with self.subTest(dim=dim):
+                builder = self.make_builder(18)
+                builder.make_tensor_input("A", onnx.TensorProto.FLOAT, (dim,))
+                initializers, key = builder.make_local_function(
+                    function,
+                    FunctionOptions(
+                        name="ReshapeByTwo", domain="custom", move_initializer_to_constant=True
+                    ),
+                )
+                builder.make_node(key[1], ["A", *initializers], ["B"], domain=key[0])
+                self.assertEqual(builder.get_shape("B"), (2, expected))
+
     def test_native_local_function_with_explicit_output_annotations(self):
         from yobx.xbuilder.function_options import FunctionOptions
 

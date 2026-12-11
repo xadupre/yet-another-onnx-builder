@@ -3,7 +3,7 @@ import operator
 import traceback
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 import torch
-from ...xexpressions import rename_expression
+from onnx_light.onnx_core.expressions import rename_dynamic_expression
 from .shape import TracingShape, TracingInt, TracingBool, register_condition, clear_conditions
 from .tensor import TracingTensor
 
@@ -864,6 +864,19 @@ class GraphTracer:
             ss = self._sym_int_to_str(s)
             assert isinstance(ss, str), f"unexpected type {type(ss)}"
             ns = self._token_replace(ss)
+            if ns == ss and not ss.isidentifier():
+                from sympy import Basic, Symbol
+
+                # Torch can emit SymPy forms outside the native grammar, such as powers.
+                expression = getattr(s.node, "_expr", None)
+                if isinstance(expression, Basic):
+                    replacements = {
+                        symbol: Symbol(self._sym_int_to_dynamic_dimension[str(symbol)])
+                        for symbol in expression.free_symbols
+                        if str(symbol) in self._sym_int_to_dynamic_dimension
+                    }
+                    if replacements:
+                        ns = str(expression.xreplace(replacements)).replace(" ", "")
             assert isinstance(
                 ns, str
             ), f"unexpected type {type(ns)}, ns={ns!r}, s={s!r}, ss={ss!r}"
@@ -906,9 +919,8 @@ class GraphTracer:
 
         If *expr* is an ``int``, it is returned unchanged.  Otherwise the
         method first checks ``self._sym_int_to_dynamic_dimension`` for an
-        exact match; failing that it delegates to
-        :func:`~yobx.xexpressions.rename_expression` to perform a token-level
-        substitution across the whole expression string.
+        exact match; failing that it uses onnx-light to substitute tokens
+        inside the arithmetic expression.
 
         :param expr: A symbolic expression string produced by
             :meth:`_sym_int_to_str`, or a concrete ``int``.
@@ -918,7 +930,7 @@ class GraphTracer:
             return expr
         if expr in self._sym_int_to_dynamic_dimension:
             return self._sym_int_to_dynamic_dimension[expr]
-        return rename_expression(expr, self._sym_int_to_dynamic_dimension)
+        return rename_dynamic_expression(expr, self._sym_int_to_dynamic_dimension)
 
     def dispatch(self, func: Any, args: Tuple[Any, ...], kwargs: Dict[str, Any]) -> Any:
         """

@@ -12,7 +12,7 @@ string expression built from the names of the input dimensions.
 This example walks through several common patterns:
 
 * **Concat** — adds dimension names to produce ``"seq1+seq2"``
-* **Reshape with -1** — uses floor-division to produce ``"c//2"``
+* **Reshape with -1** — uses exact division to produce ``"c/:2"``
 * **Split** — introduces ceiling-division via ``(dim+n-1)//n``
 * **Automatic simplification** — ``d + f - f`` → ``d``, ``2*x//2`` → ``x``
 * **Evaluation** — resolving symbolic shapes to concrete integers once the
@@ -22,20 +22,15 @@ How it works
 ------------
 
 :class:`NativeShapeInference <yobx.xshape.NativeShapeInference>`
-walks every node of the ONNX graph in order.  For each node it calls an
-op-specific handler (defined in :mod:`yobx.xshape.shape_type_compute`) that
-derives the output shape from the input shapes.  When a dimension cannot be
-expressed as a plain integer it is stored as a Python-arithmetic string
-(e.g. ``"seq1+seq2"``, ``"c//2"``).  Before storing, the string is
-normalised by
-:func:`simplify_expression <yobx.xexpressions.simplify_expressions.simplify_expression>`,
-which uses Python's :mod:`ast` module to cancel identical sub-expressions
-(``d + f - f`` → ``d``) and fold constants (``2 * seq // 2`` → ``seq``).
+uses the native onnx-light shape inference engine. When a dimension cannot be
+expressed as a plain integer, it is stored as a symbolic expression
+(e.g. ``"seq1+seq2"``, ``"c/:2"``). The onnx-light expression engine
+cancels identical sub-expressions (``d + f - f`` → ``d``) and folds constants
+(``2 * seq // 2`` → ``seq``).
 Once the actual input sizes are available at runtime, every symbolic
 dimension can be resolved to an integer by
-:func:`evaluate_expression <yobx.xexpressions.evaluate_expressions.evaluate_expression>`
-or the higher-level
-:meth:`evaluate_shape <yobx.xshape.ShapeBuilder.evaluate_shape>`.
+``onnx_light.onnx_core.expressions.evaluate_expression`` or the higher-level
+:meth:`evaluate_shape <yobx.xshape.NativeShapeInference.evaluate_shape>`.
 
 For a deeper description of the design, see the
 :ref:`ShapeBuilder design page <l-design-shape>`.
@@ -44,9 +39,7 @@ See also
 --------
 
 * :class:`yobx.xshape.NativeShapeInference` — main implementation
-* :func:`yobx.xexpressions.simplify_expression` — expression canonicalisation
-* :func:`yobx.xexpressions.evaluate_expression` — expression evaluation
-* :mod:`yobx.xshape.shape_type_compute` — per-operator shape handlers
+* ``onnx_light.onnx_core.expressions`` — expression simplification and evaluation
 """
 
 # %%
@@ -62,7 +55,7 @@ from yobx._onnx_shim import onnx
 import numpy as np
 import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
-from yobx.xexpressions import simplify_expression
+from onnx_light.onnx_core.expressions import simplify_expression
 from yobx.xshape import NativeShapeInference
 
 TFLOAT = onnx.TensorProto.FLOAT
@@ -94,18 +87,18 @@ print("shape of Z :", builder.get_shape("Z"))  # ('batch', 'seq1+seq2')
 #
 # Once we know the actual sizes of the input dimensions we can resolve
 # every symbolic dimension to an integer with :meth:`evaluate_shape
-# <yobx.xshape.ShapeBuilder.evaluate_shape>`.
+# <yobx.xshape.NativeShapeInference.evaluate_shape>`.
 
 context = dict(batch=2, seq1=5, seq2=7)
 print("concrete shape of Z:", builder.evaluate_shape("Z", context))  # (2, 12)
 
 # %%
-# Reshape: floor-division expressions
+# Reshape: exact division expressions
 # -------------------------------------
 #
 # A ``Reshape`` node that halves a dynamic dimension produces the
-# symbolic expression ``"c//2"``.  The ``-1`` sentinel in the target
-# shape is resolved to the appropriate quotient expression.
+# symbolic expression ``"c/:2"``. The ``-1`` sentinel in the target
+# shape is resolved to an exact quotient: ``c`` must be divisible by 2.
 
 
 model_reshape = oh.make_model(
@@ -124,7 +117,7 @@ builder_reshape = NativeShapeInference()
 builder_reshape.run_model(model_reshape)
 
 print("shape of X  :", builder_reshape.get_shape("X"))
-print("shape of Xr :", builder_reshape.get_shape("Xr"))  # ('a', 'b', 2, 'c//2')
+print("shape of Xr :", builder_reshape.get_shape("Xr"))  # ('a', 'b', 2, 'c/:2')
 
 # %%
 # Split: ceiling-division expressions
@@ -133,8 +126,7 @@ print("shape of Xr :", builder_reshape.get_shape("Xr"))  # ('a', 'b', 2, 'c//2')
 # ``Split`` with ``num_outputs=2`` and no explicit ``split`` attribute
 # divides the axis dimension as evenly as possible.  When the dimension is
 # odd the two halves differ by one, which is captured by the expression
-# ``(b+c+1)//2`` for the first output and
-# ``b+c - (b+c+1)//2`` for the second.
+# ``(1+b+c)//2`` for the first output and ``(b+c)//2`` for the second.
 
 model_split = oh.make_model(
     oh.make_graph(
@@ -172,7 +164,7 @@ print("concrete shape of S2:", builder_split.evaluate_shape("S2", context_split)
 # -------------------------------------
 #
 # Before storing a symbolic dimension,
-# :func:`simplify_expression <yobx.xexpressions.simplify_expressions.simplify_expression>`
+# ``onnx_light.onnx_core.expressions.simplify_expression``
 # reduces the expression to its simplest equivalent form.
 
 
@@ -197,9 +189,9 @@ import matplotlib.pyplot as plt  # noqa: E402
 
 rows = [
     ["Concat (Z, axis=1)", "('batch', 'seq1+seq2')"],
-    ["Reshape (Xr)", "('a', 'b', 2, 'c//2')"],
+    ["Reshape (Xr)", "('a', 'b', 2, 'c/:2')"],
     ["Split S1", "('a', '(1+b+c)//2')"],
-    ["Split S2", "('a', 'b+c-(1+b+c)//2')"],
+    ["Split S2", "('a', '(b+c)//2')"],
 ]
 simplify_rows = [[expr, simplify_expression(expr)] for expr in examples]
 

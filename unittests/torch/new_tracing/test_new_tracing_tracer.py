@@ -9,6 +9,17 @@ from yobx.torch.new_tracing import trace_model
 
 
 class TestNewTracingTracer(ExtTestCase):
+    def test_torch_power_uses_user_visible_dimension(self):
+        from yobx.torch.new_tracing.shape import TracingInt, TracingShape
+
+        tracer = GraphTracer()
+        tracer.placeholder(
+            "x", TracingShape((TracingInt("side"),)), torch.float32, torch.device("cpu")
+        )
+        side = tracer._mapped_dimension["side"]
+        (size,) = tracer._sym_shape_to_str_shape((side * side,))
+        self.assertEqual(size.value, "side**2")
+
     def test_trace_simple_add(self):
         def add(x, y):
             return x + y

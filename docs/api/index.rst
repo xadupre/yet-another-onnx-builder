@@ -12,7 +12,6 @@ API
    helpers/index
    reference/index
    xbuilder/index
-   xexpressions/index
    xshape/index
    xtracing/index
 
