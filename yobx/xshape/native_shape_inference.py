@@ -1,21 +1,29 @@
 """Exposes native symbolic inference without a Python shape-engine fallback."""
 
+import numpy
 from onnx_light import onnx
 from onnx_light.onnx import helper, numpy_helper
 from onnx_light.onnx_core.shape_inference import ShapesContext, SymTensor
 
+from ..helpers import string_type
+from ..helpers.onnx_helper import dtype_to_tensor_dtype
 from .shape_builder_impl import InferenceMode
-from .shape_builder import ShapeBuilder
 from ._shape_helper import ONNX_SHAPE
 
+_ShapeComparison = tuple[tuple[str | int | None, int, int | None], ...]
 
-class NativeShapeInference(ShapeBuilder):
+
+class NativeShapeInference:
     """Infers ONNX tensor descriptors with a persistent native ``ShapesContext``.
 
     ``TYPE`` uses the same native engine but exposes only element types. Unknown
     operators and incompatible constraints raise the native exception, including
     when the legacy ``exc=False`` argument is supplied. Custom inference can be
     registered directly on :attr:`context`.
+
+    :meth:`evaluate_shape` resolves symbolic dimensions given concrete sizes.
+    :meth:`compare_with_true_inputs` checks the inferred descriptors against
+    arrays from an actual execution.
     """
 
     def __init__(self, verbose=0, opset=None):
@@ -327,6 +335,109 @@ class NativeShapeInference(ShapeBuilder):
             evaluate_expression(dim, context) if isinstance(dim, str) else dim
             for dim in self.get_shape(name)
         )
+
+    def _check_tensor_type(self, name: str, tensor: numpy.ndarray) -> int:
+        assert self.has_type(name), f"Missing type for {name!r}{self.get_debug_msg()}"
+        dtype = dtype_to_tensor_dtype(tensor.dtype)
+        expected = self.get_type(name)
+        assert dtype == expected, (
+            f"Type mismatch for {name!r}, expecting {expected}, got {dtype} in "
+            f"{string_type(tensor, with_shape=True)}"
+        )
+        return dtype
+
+    def map_value_info_dimension_with_true_values(
+        self, name: str, tensor: numpy.ndarray, do_type: bool = True, do_shape: bool = True
+    ) -> dict[str, int]:
+        """Maps inferred symbolic dimensions to concrete array sizes."""
+        if do_type:
+            self._check_tensor_type(name, tensor)
+            if not do_shape:
+                return {}
+        assert do_shape, f"unexpected values {do_type=}, {do_shape=}"
+        assert self.has_shape(name), f"Missing shape for {name!r}{self.get_debug_msg()}"
+        shape = self.get_shape(name)
+        context: dict[str, int] = {}
+        for axis, (value, dim) in enumerate(zip(tensor.shape, shape)):
+            if isinstance(dim, str):
+                previous = context.setdefault(dim, value)
+                assert previous == value, (
+                    f"Shape mismatch for {name!r} for dimension {axis}, "
+                    f"known dimensions are {shape}, got {string_type(tensor, with_shape=True)}"
+                )
+            else:
+                assert dim == value, (
+                    f"Shape mismatch for {name!r} for dimension {axis}, "
+                    f"expecting {dim}, got {string_type(tensor, with_shape=True)}"
+                )
+        return context
+
+    def compare_computed_shape_with_tensor(
+        self,
+        name: str,
+        tensor: numpy.ndarray,
+        context: dict[str, int],
+        do_shape: bool = True,
+        do_type: bool = True,
+    ) -> _ShapeComparison:
+        """Compares the native descriptor with an actual output tensor."""
+        if do_type:
+            dtype = self._check_tensor_type(name, tensor)
+            if not do_shape:
+                return ((dtype, dtype, dtype),)
+        assert do_shape, f"unexpected values {do_shape=}, {do_type=}"
+        assert self.has_shape(name), f"Missing shape for {name!r}."
+        return tuple(zip(self.get_shape(name), tensor.shape, self.evaluate_shape(name, context)))
+
+    def compare_with_true_inputs(
+        self,
+        inputs: dict[str, numpy.ndarray] | list[numpy.ndarray],
+        outputs: dict[str, numpy.ndarray] | list[numpy.ndarray],
+        exc: bool = True,
+        do_shape: bool = True,
+        do_type: bool = True,
+    ) -> dict[str, _ShapeComparison]:
+        """Compares inferred output shapes with actual arrays.
+
+        :param inputs: actual inputs, by name or in model input order
+        :param outputs: actual outputs, by name or in model output order
+        :param exc: raises an exception on a dimension mismatch
+        :param do_shape: compares shapes
+        :param do_type: checks element types
+
+        Returns:
+            For each output, tuples of symbolic dimension, actual size, and inferred size.
+            In type-only mode, each output instead contains one tuple of element types.
+        """
+        if isinstance(inputs, list):
+            inputs = dict(zip(self.input_names, inputs))
+        if isinstance(outputs, list):
+            outputs = dict(zip(self.output_names, outputs))
+
+        context: dict[str, int] = {}
+        for name in self.input_names:
+            dimensions = self.map_value_info_dimension_with_true_values(
+                name, inputs[name], do_type=do_type, do_shape=do_shape
+            )
+            for dim, value in dimensions.items():
+                previous = context.setdefault(dim, value)
+                assert not exc or previous == value, (
+                    f"Dimension mismatch for dimension {dim!r}, previous value is "
+                    f"{previous}, new value is {value} for name={name!r}"
+                )
+
+        result = {}
+        for name, tensor in outputs.items():
+            comparison = self.compare_computed_shape_with_tensor(
+                name, tensor, context, do_type=do_type, do_shape=do_shape
+            )
+            for expression, actual, inferred in comparison:
+                assert not exc or actual == inferred, (
+                    f"Output dimension mismatch for {expression!r} for results {name!r}, "
+                    f"expected is {actual!r}, got {inferred!r}."
+                )
+            result[name] = comparison
+        return result
 
     def get_debug_msg(self, limit=1000):
         """Returns a compact native inference diagnostic."""

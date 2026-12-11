@@ -190,11 +190,11 @@ creating a duplicate node.
 Shape and type tracking
 =======================
 
-:class:`GraphBuilder` inherits the full
-:class:`ShapeBuilder <yobx.xshape.ShapeBuilder>` interface.  Shapes and types
-are registered for every intermediate result as nodes are added, and are used
-during optimization and for populating ``value_info`` in the exported proto.
-See :ref:`l-design-expected-api`.
+:class:`GraphBuilder` tracks shapes and types through its native onnx-light
+builder as nodes are added. These descriptors are used during optimization
+and to populate ``value_info`` in the exported proto. To infer shapes for an
+existing ONNX model, use :class:`~yobx.xshape.NativeShapeInference`.
+See :ref:`l-design-expected-api` for the builder protocol.
 
 Native optimization
 ===================

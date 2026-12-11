@@ -201,7 +201,7 @@ print_shapes(builder, ["X", "Y", "added", "concat_out", "Z"])
 # -----------------------------------------------
 #
 # Once the concrete values of the dynamic dimensions are known,
-# :meth:`evaluate_shape <yobx.xshape.ShapeBuilder.evaluate_shape>` resolves
+# :meth:`evaluate_shape <yobx.xshape.NativeShapeInference.evaluate_shape>` resolves
 # each symbolic expression to its actual integer value.
 
 context = dict(batch=2, seq=5, d_model=8)

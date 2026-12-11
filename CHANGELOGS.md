@@ -17,6 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `_function_options`, `_infer_shapes_options`); onnx-light performs this work.
 - Removed `yobx.xshape.shape_type_compute`: Torch converters now use native
   onnx-light shape and type inference, with device metadata tracked by the Torch builder.
+- Folded the legacy `ShapeBuilder` into `NativeShapeInference`. The historical
+  imports remain aliases, but the unused attribute and node-formatting helpers
+  were removed.
 
 ### Documentation & CI
 
