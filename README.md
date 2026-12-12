@@ -221,8 +221,8 @@ have been removed, not retained as an inactive fallback. Pattern implementations
 and their registry come exclusively from the `onnx-light` wheel; YOBX only
 selects native pattern names and forwards optimization requests to `GraphGraph`.
 
-Import `OnnxLightGraphBuilder` from `yobx.builder.onnxlight`; the old graph
-builder imports under `yobx.xbuilder` have been removed.
+Import `OnnxLightGraphBuilder` from `yobx.builder.onnxlight`; the
+`yobx.xbuilder` package has been removed.
 Scikit-learn uses `SklearnOnnxLightGraphBuilder`, while PyTorch uses
 `TorchOnnxLightGraphBuilder`; both subclasses delegate graph storage,
 shape inference, and optimization to onnx-light.

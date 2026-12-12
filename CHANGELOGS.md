@@ -19,6 +19,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `OnnxLightGraphBuilder`, `OnnxLightGraphBuilderOpset`,
   `OnnxLightOptimizationOptions`, and `FunctionOptions` from
   `yobx.builder.onnxlight`; removed the unused `InferShapesOptions`.
+  The remaining internal wrappers moved to `yobx.torch.interpreter`, and
+  `yobx.xbuilder` was removed.
 - Removed `yobx.xshape.shape_type_compute`: Torch converters now use native
   onnx-light shape and type inference, with device metadata tracked by the Torch builder.
 - Folded the legacy `ShapeBuilder` into `NativeShapeInference`. The historical

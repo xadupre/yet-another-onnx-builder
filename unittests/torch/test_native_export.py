@@ -44,22 +44,7 @@ class TestNativeTorchExport(unittest.TestCase):
         self.assertIsNotNone(OnnxLightOptimizationOptions)
         options = OnnxLightOptimizationOptions(constant_folding=False)
         self.assertFalse(options.constant_folding)
-        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.graph_builder"))
-        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.graph_builder_opset"))
-        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.optimization_options"))
-        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.infer_shapes_options"))
-        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder.function_options"))
-        import yobx.xbuilder
-
-        for name in (
-            "TEMPLATE_TYPE",
-            "GraphBuilder",
-            "OptimizationOptions",
-            "FunctionOptions",
-            "InferShapesOptions",
-            "GraphBuilderTorchProtocol",
-        ):
-            self.assertFalse(hasattr(yobx.xbuilder, name))
+        self.assertIsNone(importlib.util.find_spec("yobx.xbuilder"))
 
     def test_linear_relu_dynamic_batch(self):
         import torch
