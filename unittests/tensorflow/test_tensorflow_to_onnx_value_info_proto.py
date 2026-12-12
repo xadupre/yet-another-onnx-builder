@@ -5,13 +5,13 @@ Unit tests for ValueInfoProto support in yobx.tensorflow.to_onnx.
 import unittest
 import numpy as np
 import tensorflow as tf
-from yobx.ext_test_case import ExtTestCase, requires_tensorflow
+from yobx.ext_test_case import requires_tensorflow
 from yobx.reference import ExtendedReferenceEvaluator
-from yobx.tensorflow import to_onnx
+from unittests.tensorflow._common import TensorFlowExportTestCase
 
 
 @requires_tensorflow("2.18")
-class TestTensorflowToOnnxValueInfoProto(ExtTestCase):
+class TestTensorflowToOnnxValueInfoProto(TensorFlowExportTestCase):
     """Tests that to_onnx accepts :class:`onnx.ValueInfoProto` as input descriptors."""
 
     def test_native_captured_weights_and_constants(self):
@@ -33,7 +33,13 @@ class TestTensorflowToOnnxValueInfoProto(ExtTestCase):
 
         value = np.array([[1.0, 2.0], [3.0, 4.0]], dtype=np.float32)
         spec = onnx.helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [2, 2])
-        artifact = to_onnx(model, (spec,), target_opset=21, builder_cls=NativeArrayBuilder)
+        artifact = self.export(
+            model,
+            (spec,),
+            test_inputs=((value,),),
+            target_opset=21,
+            builder_cls=NativeArrayBuilder,
+        )
         onnx.checker.check_model(artifact.proto)
         expected = model(value).numpy()
         feeds = {"X:0": value}
@@ -53,7 +59,7 @@ class TestTensorflowToOnnxValueInfoProto(ExtTestCase):
                 def model(x):
                     return tf.shape(x, out_type=dtype), tf.stack([x, x + 0.25], axis=1)
 
-                artifact = to_onnx(model, (spec,), target_opset=21)
+                artifact = self.export(model, (spec,), test_inputs=((value,),), target_opset=21)
                 onnx.checker.check_model(artifact.proto)
                 expected = [output.numpy() for output in model(value)]
                 feeds = {"X:0": value}
@@ -73,7 +79,7 @@ class TestTensorflowToOnnxValueInfoProto(ExtTestCase):
         X = np.random.rand(5, 3).astype(np.float32)
 
         vip = onnx.helper.make_tensor_value_info("my_input", onnx.TensorProto.FLOAT, [None, 3])
-        onx = to_onnx(model, (vip,), target_opset=21)
+        onx = self.export(model, (vip,), test_inputs=((X,),), target_opset=21)
 
         # The graph input must carry the name from the ValueInfoProto.
         self.assertEqual(onx.graph.input[0].name, "my_input:0")
@@ -92,7 +98,9 @@ class TestTensorflowToOnnxValueInfoProto(ExtTestCase):
         X = np.random.rand(5, 3).astype(np.float32)
 
         vip = onnx.helper.make_tensor_value_info("my_input", onnx.TensorProto.FLOAT, [None, 3])
-        onx = to_onnx(model, (vip,), target_opset=21, input_names=["override_name"])
+        onx = self.export(
+            model, (vip,), test_inputs=((X,),), target_opset=21, input_names=["override_name"]
+        )
 
         self.assertEqual(onx.graph.input[0].name, "override_name:0")
 

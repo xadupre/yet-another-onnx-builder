@@ -213,6 +213,8 @@ reintroduce the reference ONNX dependency.
 TensorFlow CI likewise does not install `tf2onnx` or `jax2onnx` for
 cross-exporter comparisons, since both require reference ONNX. Its native
 converter tests continue to compare results against TensorFlow and ONNX Runtime.
+With `tf2onnx` installed in a separate environment, run the optional comparisons with
+`CUDA_VISIBLE_DEVICES=-1 python -m pytest -q -ra unittests/parity/with_tf2onnx`.
 
 The Python pattern package `yobx.xoptim` and its matching/code-generation APIs
 have been removed, not retained as an inactive fallback. Pattern implementations
