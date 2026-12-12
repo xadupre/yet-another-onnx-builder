@@ -5,16 +5,16 @@ import keras
 import numpy as np
 import tensorflow as tf
 
-from yobx.ext_test_case import ExtTestCase, requires_onnxruntime
-from yobx.tensorflow import to_onnx
+from yobx.ext_test_case import requires_onnxruntime
+from unittests.tensorflow._common import TensorFlowExportTestCase
 
 
 @requires_onnxruntime()
-class TestTensorFlowKeras3(ExtTestCase):
+class TestTensorFlowKeras3(TensorFlowExportTestCase):
     def check_export(self, model, args, test_args, **kwargs):
         from onnxruntime import InferenceSession, SessionOptions
 
-        artifact = to_onnx(model, args, **kwargs)
+        artifact = self.export(model, args, test_inputs=(args, test_args), **kwargs)
         options = SessionOptions()
         options.intra_op_num_threads = 1
         session = InferenceSession(

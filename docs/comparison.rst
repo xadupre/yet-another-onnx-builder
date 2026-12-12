@@ -82,7 +82,7 @@ Use a separate environment with TensorFlow, tf2onnx, and ONNX Runtime installed.
     np.testing.assert_allclose(actual, expected, atol=1e-5, rtol=1e-4)
 
 When testing a fixed tf2onnx version, also run the cross-exporter parity cases
-from `YOBX PR #2537 <https://github.com/xadupre/yet-another-onnx-builder/pull/2537>`_:
+from the repository root:
 
 .. code-block:: bash
 
