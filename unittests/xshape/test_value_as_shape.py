@@ -4,7 +4,7 @@ from onnx_light import onnx
 import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
 from yobx.ext_test_case import ExtTestCase
-from yobx.xshape import NativeShapeInference
+from onnx_light.onnx_core.shape_inference import ShapesContext
 from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 
@@ -49,12 +49,18 @@ class TestValueAsShape(ExtTestCase):
             opset_imports=[oh.make_opsetid("", 20)],
         )
         onnx.checker.check_model(model_proto)
-        bshape = NativeShapeInference()
-        bshape.run_model(model_proto)
-        self.assertEqual(bshape.value_as_shape("shape1"), ("N+1", 2))
-        self.assertEqual(bshape.value_as_shape("shape2"), ("N", 1))
-        self.assertEqual(bshape.get_shape("expanded"), ("N", 1))
-        self.assertEqual(bshape.get_shape("z1"), ("N", "B"))
+        bshape = ShapesContext()
+        bshape.set_opset_version("", 18)
+        bshape.compute_shape_model(model_proto)
+        self.assertEqual(tuple(bshape.get("shape1").value_as_shape().dims()), ("N+1", 2))
+        self.assertEqual(tuple(bshape.get("shape2").value_as_shape().dims()), ("N", 1))
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in bshape.get("expanded").shape.dims()),
+            ("N", 1),
+        )
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in bshape.get("z1").shape.dims()), ("N", "B")
+        )
 
         builder = GraphBuilder(model_proto)
         self.assertEqual(builder.value_as_shape("shape1"), ("N+1", 2))

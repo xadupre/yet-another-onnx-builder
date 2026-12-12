@@ -1,4 +1,5 @@
 import os
+import tempfile
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -20,6 +21,42 @@ class TestCommandLines(ExtTestCase):
                     main(["print", fmt, self.dummy_path])
                 text = st.getvalue()
                 self.assertIn("Add", text)
+
+    def test_parser_print_native_symbolic_shapes(self):
+        from onnx_light import onnx
+        from onnx_light.onnx import helper
+
+        model = helper.make_model(
+            helper.make_graph(
+                [
+                    helper.make_node("Concat", ["X", "Y"], ["joined"], axis=1),
+                    helper.make_node("Identity", ["joined"], ["Z"]),
+                ],
+                "concat",
+                [
+                    helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, ["N", "left"]),
+                    helper.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, ["N", "right"]),
+                ],
+                [helper.make_tensor_value_info("Z", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "symbolic.onnx")
+            onnx.save(model, path)
+            original = onnx.load(path).SerializeToString()
+            output = StringIO()
+            with redirect_stdout(output):
+                main(["print", "shape", path])
+            text = output.getvalue()
+            self.assertIn("left+right", text)
+            self.assertIn("--SHAPE--", text)
+            self.assertIn("--TYPE--", text)
+            self.assertEqual(onnx.load(path).SerializeToString(), original)
+            model.graph.input[0].type.tensor_type.ClearField("shape")
+            onnx.save(model, path)
+            with self.assertRaisesRegex(ValueError, "unknown rank"):
+                main(["print", "shape", path])
 
     def test_b_parser_find(self):
         st = StringIO()

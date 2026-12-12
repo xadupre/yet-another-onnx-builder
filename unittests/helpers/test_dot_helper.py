@@ -8,6 +8,53 @@ from yobx.helpers.dot_helper import to_dot, to_svg
 
 
 class TestDotHelper(ExtTestCase):
+    def test_native_symbolic_intermediate_preserves_model(self):
+        model = oh.make_model(
+            oh.make_graph(
+                [
+                    oh.make_node("Concat", ["X", "Y"], ["joined"], axis=1),
+                    oh.make_node("Identity", ["joined"], ["Z"]),
+                ],
+                "concat",
+                [
+                    oh.make_tensor_value_info("X", onnx.TensorProto.FLOAT, ["batch", "left"]),
+                    oh.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, ["batch", "right"]),
+                ],
+                [oh.make_tensor_value_info("Z", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[oh.make_opsetid("", 18)],
+        )
+        original = model.SerializeToString()
+        dot = to_dot(model)
+        self.assertIn("FLOAT(batch,left+right)", dot)
+        self.assertEqual(model.SerializeToString(), original)
+
+    def test_native_inference_failure_propagates(self):
+        model = oh.make_model(
+            oh.make_graph(
+                [oh.make_node("Unsupported", ["X"], ["Z"])],
+                "unsupported",
+                [oh.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [2, 3])],
+                [oh.make_tensor_value_info("Z", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[oh.make_opsetid("", 18)],
+        )
+        with self.assertRaises(ValueError):
+            to_dot(model)
+
+    def test_native_unknown_rank_is_not_a_scalar(self):
+        model = oh.make_model(
+            oh.make_graph(
+                [oh.make_node("Identity", ["X"], ["Z"])],
+                "unknown_rank",
+                [oh.make_tensor_value_info("X", onnx.TensorProto.FLOAT, None)],
+                [oh.make_tensor_value_info("Z", onnx.TensorProto.FLOAT, None)],
+            ),
+            opset_imports=[oh.make_opsetid("", 18)],
+        )
+        with self.assertRaisesRegex(ValueError, "unknown rank"):
+            to_dot(model)
+
     def test_constant_requires_tensor_result(self):
         model = oh.make_model(
             oh.make_graph(
