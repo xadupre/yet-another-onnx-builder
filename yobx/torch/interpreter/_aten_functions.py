@@ -27,7 +27,7 @@ from ...helpers.onnx_helper import (
     onnx_dtype_name,
     pretty_onnx,
 )
-from ...xshape._shape_helper import (
+from ..shape_helper import (
     all_float,
     all_int,
     all_int_or_float,

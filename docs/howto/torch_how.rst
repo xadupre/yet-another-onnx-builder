@@ -167,7 +167,7 @@ The returned :class:`~yobx.container.ExportArtifact` carries an
     print(artifact.report.extra.keys())   # timings, selected export options, counters
 
     artifact.compute_node_stats()
-    print(artifact.report.node_stats[:2])  # per-op-type counts and estimated FLOPs
+    print(artifact.report.node_stats[:2])  # per-op-type counts
 
 The ``extra`` dictionary typically includes timing keys such as
 ``time_export_graph_module`` and flags describing which export options won
@@ -175,8 +175,8 @@ the strategy fallback (for example ``onnx_export_options_strict`` or
 ``onnx_export_options_decomp``).
 
 If ``filename="model.onnx"`` is passed, the converter also writes
-``model.xlsx`` with sheets such as ``extra``, ``stats``, ``stats_agg``,
-``node_stats``, and ``symbolic_flops``.
+``model.xlsx`` with sheets such as ``extra``, ``stats``, ``stats_agg``
+and ``node_stats``.
 
 ----
 

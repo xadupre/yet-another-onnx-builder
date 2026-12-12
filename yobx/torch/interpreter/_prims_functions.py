@@ -1,8 +1,8 @@
 from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
-from ...xshape._shape_helper import all_int
 from ...builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
+from ..shape_helper import all_int
 from ..torch_helper import torch_dtype_to_onnx_dtype
 
 T = str

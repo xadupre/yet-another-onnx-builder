@@ -14,7 +14,7 @@ from onnx_light.onnx_core.expressions import parse_expression_tokens
 from ...typing import GraphBuilderTorchProtocol
 from ...container.model_container import _get_type
 from ...helpers import string_type
-from ...xshape._shape_helper import all_int
+from ..shape_helper import all_int
 from ._aten_functions import _aten_tensor_int1
 
 

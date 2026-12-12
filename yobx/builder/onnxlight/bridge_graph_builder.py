@@ -5,7 +5,7 @@ import importlib
 import sys
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any, Optional, Sequence, Union
+from typing import Any, Optional, Sequence, Union
 
 import numpy
 from onnx_light import onnx
@@ -16,10 +16,7 @@ from onnx_light.onnx_core.graph_builder import ConstantFoldingOptions, GraphBuil
 from onnx_light.onnx_core.optimization import GraphGraph, standard_pattern_names
 from onnx_light.onnx_core.shape_inference import ShapesContext, SymShape, SymTensor
 
-from ...typing import DefaultConvertOptions
-
-if TYPE_CHECKING:
-    from ...xshape._shape_helper import ONNX_SHAPE
+from ...typing import DefaultConvertOptions, ONNX_SHAPE
 
 # Loading the native extension registers constant-folding kernels without an evaluator.
 importlib.import_module("onnx_light.onnx_py._onnxpykernels")

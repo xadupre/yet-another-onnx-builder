@@ -13,7 +13,7 @@ from ...helpers import string_type, make_hash, flatten_object
 from ...builder.onnxlight import FunctionOptions
 from ...typing import GraphBuilderTorchProtocol
 from ...xbuilder._virtual_tensor import VirtualTensor
-from ...xshape._shape_helper import DYNAMIC_SHAPE
+from ..shape_helper import DYNAMIC_SHAPE
 from ...helpers.onnx_helper import onnx_dtype_name
 from ..torch_helper import torch_dtype_to_onnx_dtype, onnx_dtype_to_torch_dtype
 from ..export_options import ExportOptions
