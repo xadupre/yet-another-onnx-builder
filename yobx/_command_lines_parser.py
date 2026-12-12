@@ -505,12 +505,23 @@ def _cmd_print(argv: List[Any]):
     elif args.fmt == "printer":
         print(onnx.printer.to_text(onx))
     elif args.fmt == "shape":
-        from .xshape import NativeShapeInference
+        from onnx_light.onnx_core.shape_inference import ShapesContext
+        from .helpers.onnx_helper import check_model_input_ranks
 
-        bs = NativeShapeInference()
-        bs.run_model(onx)
-        print(pretty_onnx(bs.to_onnx()))
-        print(bs.get_debug_msg())
+        check_model_input_ranks(onx)
+        context = ShapesContext()
+        context.compute_shape_model(onx)
+        context.apply_inferred_shapes_to_model(onx)
+        print(pretty_onnx(onx))
+        print("--SHAPE--")
+        print(
+            {
+                name: tuple(None if dim == "" else dim for dim in context.get(name).shape.dims())
+                for name in context.names()
+            }
+        )
+        print("--TYPE--")
+        print({name: context.get(name).dtype for name in context.names()})
     elif args.fmt == "mermaid":
         from onnx_light.tools import to_mermaid
 

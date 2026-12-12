@@ -3,48 +3,39 @@
 Native symbolic shape inference
 ===============================
 
-The public :class:`~yobx.xshape.NativeShapeInference` adapter owns a persistent
-``onnx_light.onnx_core.shape_inference.ShapesContext``. Native
-``compute_shape_model`` and ``compute_shape_node`` are the only shape/type
-inference entry points used by this adapter. Native ``SymTensor`` descriptors
-contain element types, dimensions, and optional shape-tensor values.
+Shape and type information comes directly from ``onnx-light``.
+``OnnxLightGraphBuilder`` exposes its native context through
+``shapes_context``; callers with an existing model use
+``onnx_light.onnx_core.shape_inference.ShapesContext`` or
+``infer_shapes_model``. There is no additional ``yobx`` inference class,
+descriptor cache, or Python fallback.
 
-The adapter normalizes native names to Python strings and dimensions to tuples.
-Read-only ``_known_types``, ``_known_shapes``, and ``_known_ranks`` snapshots
-support diagnostic callers; they are not independent inference caches.
-Anonymous dimensions remain unknown. The wheel currently cannot distinguish an
-unknown rank from a scalar descriptor, so shape mode rejects graph inputs
-without a declared rank.
+``compute_shape_model`` and ``compute_shape_node`` populate native ``SymTensor``
+descriptors containing element types, dimensions, and optional shape-tensor
+values. Reading a descriptor does not modify the model.
+``apply_inferred_shapes_to_model`` writes existing descriptors into model
+annotations; ``infer_shapes_model`` performs inference and annotation in place.
 
-Known symbolic dimensions can be expressions. For example, concatenating
-``("batch", "seq1")`` and ``("batch", "seq2")`` along axis 1 yields
-``("batch", "seq1+seq2")``. The native engine simplifies these expressions;
-:meth:`~yobx.xshape.NativeShapeInference.evaluate_shape` resolves them when
-concrete dimension sizes are available.
+Known symbolic dimensions can be expressions. Concatenating
+``["batch", "seq1"]`` and ``["batch", "seq2"]`` along axis 1 yields
+``["batch", "seq1+seq2"]``. The native engine simplifies these expressions.
+``onnx_light.onnx_core.expressions.evaluate_expression`` resolves them when
+concrete dimension sizes are available. Anonymous dimensions are empty strings
+in native descriptors.
 
-Constraints and shape-tensor arithmetic stay in the native context.
-``register_constraint_dimension`` delegates to its equality API; custom
-operators can register callbacks on ``context``. Native inference failures
-propagate rather than selecting a second shape engine.
+Constraints, shape-tensor arithmetic, and custom operator callbacks remain in
+the native context. Unsupported operators and invalid constraints raise native
+exceptions rather than selecting a second engine.
 
-``to_onnx`` copies the original native model through serialization, then uses
-``apply_inferred_shapes_to_model``. This preserves model metadata and avoids
-modifying the input model merely to inspect its shapes.
-
-:class:`~yobx.xshape.ShapeBuilder` is an alias for ``NativeShapeInference``.
-:meth:`~yobx.xshape.NativeShapeInference.compare_with_true_inputs` compares
-inferred descriptors with arrays from an actual execution without running
-a separate inference engine.
-
-For usage, see :ref:`l-howto-shape-inference`.
+For usage and migration examples, see :ref:`l-howto-shape-inference`.
 
 .. _l-design-xshape-debugging:
 
 Diagnostics
 -----------
 
-``get_debug_msg()`` displays the native shapes and element types currently
-available. Detailed inference events are available by setting
-``inference.context.events_enabled = True`` before inference and reading
-``inference.context.events()`` afterwards. Unsupported operators and invalid
-constraints raise the native exception directly.
+``context.names()`` and ``context.get(name)`` expose the inferred descriptors.
+Enable ``context.events_enabled = True`` before inference to retain detailed
+events, then inspect ``context.events()``. Equality and inequality constraints
+are available through ``context.constraints()`` and
+``context.less_equal_constraints()``.

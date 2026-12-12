@@ -1,9 +1,8 @@
-"""Checks native type inference without the reference ONNX backend harness."""
+"""Checks native type inference against the published backend test models."""
 
 import unittest
 from onnx_light.onnx.backend import collect_test_cases
-
-from yobx.xshape import InferenceMode, NativeShapeInference
+from onnx_light.onnx_core.shape_inference import ShapesContext
 
 
 class TestNativeBackendTypes(unittest.TestCase):
@@ -11,14 +10,12 @@ class TestNativeBackendTypes(unittest.TestCase):
         for op in ("Add", "Cast", "Equal", "MatMul", "Shape", "Reshape", "Transpose"):
             for case in collect_test_cases(op):
                 with self.subTest(case=case.name):
-                    inference = NativeShapeInference()
-                    inference.run_model(case.model, inference=InferenceMode.TYPE)
+                    context = ShapesContext()
+                    context.compute_shape_model(case.model)
                     for output in case.model.graph.output:
                         self.assertEqual(
-                            inference.get_type(str(output.name)),
-                            output.type.tensor_type.elem_type,
+                            context.get(str(output.name)).dtype, output.type.tensor_type.elem_type
                         )
-                        self.assertFalse(inference.has_shape(str(output.name)))
 
 
 if __name__ == "__main__":

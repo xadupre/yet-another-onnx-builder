@@ -5,7 +5,7 @@ from yobx._onnx_shim import onnx
 import onnx_light.onnx.numpy_helper as onh
 from ..container import ExportArtifact
 from ..reference import ExtendedReferenceEvaluator as Inference
-from .onnx_helper import onnx_dtype_name, pretty_onnx, get_hidden_inputs
+from .onnx_helper import onnx_dtype_name, pretty_onnx, get_hidden_inputs, check_model_input_ranks
 
 
 def _make_node_label(node: onnx.NodeProto, tiny_inits: Dict[str, str]) -> str:
@@ -36,8 +36,11 @@ def _make_edge_label(value_info: onnx.ValueInfoProto, multi_line: bool = False) 
     itype = value_info.type.tensor_type.elem_type
     if itype == onnx.TensorProto.UNDEFINED:
         return ""
-    shape = tuple(
-        d.dim_param if d.dim_param else d.dim_value for d in value_info.type.tensor_type.shape.dim
+    tensor_type = value_info.type.tensor_type
+    shape = (
+        tuple(d.dim_param if d.dim_param else d.dim_value for d in tensor_type.shape.dim)
+        if tensor_type.HasField("shape")
+        else ()
     )
     res = [
         str(a)
@@ -105,10 +108,11 @@ def to_dot(model: Union[onnx.ModelProto, ExportArtifact]) -> str:
         _unique[id_obj] = i
         return i
 
-    from ..xshape import NativeShapeInference
+    from onnx_light.onnx_core.shape_inference import ShapesContext
 
-    builder = NativeShapeInference()
-    builder.run_model(model)
+    check_model_input_ranks(model)
+    context = ShapesContext()
+    context.compute_shape_model(model)
 
     op_type_colors = {
         "Shape": "#d2a81f",
@@ -120,25 +124,22 @@ def to_dot(model: Union[onnx.ModelProto, ExportArtifact]) -> str:
     }
 
     edge_label = {}
-    if builder is not None:
-        for node in model.graph.node:
-            for name in node.output:
-                if name and builder.has_type(name) and builder.has_shape(name):
-                    itype = builder.get_type(name)
-                    if itype == onnx.TensorProto.UNDEFINED:
-                        continue
-                    shape = builder.get_shape(name)
-                    res = [
-                        str(a)
-                        for a in [
-                            ("?" if isinstance(s, str) and s.startswith("unk") else s)
-                            for s in shape
-                        ]
-                    ]
-                    sshape = ",".join(res)
-                    if len(sshape) > 30:
-                        sshape = ",\\n".join(res)
-                    edge_label[name] = f"{onnx_dtype_name(itype)}({sshape})"
+    for node in model.graph.node:
+        for name in node.output:
+            if not name or not context.has(name):
+                continue
+            tensor = context.get(name)
+            if tensor.dtype == onnx.TensorProto.UNDEFINED:
+                continue
+            shape = [None if dim == "" else dim for dim in tensor.shape.dims()]
+            res = [
+                str("?" if isinstance(dim, str) and dim.startswith("unk") else dim)
+                for dim in shape
+            ]
+            sshape = ",".join(res)
+            if len(sshape) > 30:
+                sshape = ",\\n".join(res)
+            edge_label[name] = f"{onnx_dtype_name(tensor.dtype)}({sshape})"
 
     rows = [
         "digraph {",

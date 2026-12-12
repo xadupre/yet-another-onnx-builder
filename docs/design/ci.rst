@@ -25,7 +25,7 @@ The table below summarizes the mapping:
      - Tests
      - CI Workflows
    * - Core / Builder
-     - ``yobx/xbuilder/``, ``yobx/builder/onnxlight/``, ``yobx/xshape/``, ``yobx/container/``, ``yobx/helpers/``, ``yobx/reference/``
+     - ``yobx/xbuilder/``, ``yobx/builder/onnxlight/``, ``yobx/container/``, ``yobx/helpers/``, ``yobx/reference/``
      - ``unittests/`` (excluding library sub-directories)
      - ``core_tests.yml``
    * - scikit-learn (and xgboost, lightgbm, perpetual)
@@ -82,8 +82,8 @@ The core of the library lives in several tightly-coupled sub-packages:
 * ``yobx/builder/onnxlight/`` — native graph builder bridge that exposes the
   published ``onnx-light`` ``GraphGraph`` optimizer through
   :class:`~yobx.builder.onnxlight.OnnxLightOptimizationOptions`.
-* ``yobx/xshape/`` — symbolic shape-expression system used internally by
-  ``GraphBuilder``.
+* ``onnx_light.onnx_core.shape_inference`` — native symbolic shape inference
+  used directly by ``GraphBuilder`` and model inspection helpers.
   See :ref:`l-design-shape`.
 * ``yobx/builder/`` — lightweight builder helpers and the native onnx-light
   bridge. The former Spox and onnxscript bridges are no longer supported

@@ -253,7 +253,7 @@ def decompose_einsum_2inputs(
         across both inputs carry the same string), or a string (symbolic
         name preserved as-is).  When omitted the input has no shape
         annotation.  Pass string elements (e.g. ``("M", "K")``) when you
-        need the :class:`~yobx.xshape.NativeShapeInference` to propagate
+        need onnx-light's native ``ShapesContext`` to propagate
         symbolic shape expressions through the graph.
     :param shape1: optional shape of the second input (same convention).
     :param name0: name used for the first graph input (default ``"X0"``).

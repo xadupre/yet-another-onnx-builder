@@ -9,6 +9,20 @@ import onnx_light.onnx.numpy_helper as onh
 from onnx_light.onnx.defs import onnx_opset_version, get_all_schemas_with_history
 
 
+def check_model_input_ranks(model: onnx.ModelProto) -> None:
+    """Rejects unknown input ranks that native descriptors would treat as scalars."""
+    unknown_rank = [
+        str(info.name)
+        for info in model.graph.input
+        if info.type.HasField("tensor_type") and not info.type.tensor_type.HasField("shape")
+    ]
+    if unknown_rank:
+        raise ValueError(
+            "The native ShapesContext cannot distinguish unknown rank from a "
+            f"scalar; provide input ranks for {unknown_rank}."
+        )
+
+
 def _default_OPSET_TO_IR_VERSION() -> Dict[int, int]:
     """
     Returns the dictionary mapping the main opset
