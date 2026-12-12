@@ -26,6 +26,7 @@ class TestNativeOnly(unittest.TestCase):
             sys.meta_path.insert(0, NoReferenceOnnx())
             from onnx_light import onnx
             from onnx_light.onnx_core.graph_builder import GraphBuilder as NativeBuilder
+            import yobx
             from yobx.builder.onnxlight import (
                 OnnxLightGraphBuilder as GraphBuilder,
                 OnnxLightOptimizationOptions as OptimizationOptions,
