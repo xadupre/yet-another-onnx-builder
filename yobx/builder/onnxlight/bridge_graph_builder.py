@@ -1291,6 +1291,16 @@ class OnnxLightGraphBuilder:
 
     @staticmethod
     def _function_signature(function):
+        def clear_node_metadata(node):
+            node.ClearField("metadata_props")
+            for attr in node.attribute:
+                if attr.HasField("g"):
+                    for child in attr.g.node:
+                        clear_node_metadata(child)
+                for graph in attr.graphs:
+                    for child in graph.node:
+                        clear_node_metadata(child)
+
         normalized = _native_proto(function, onnx.FunctionProto)
         normalized.name = ""
         normalized.doc_string = ""
@@ -1304,7 +1314,7 @@ class OnnxLightGraphBuilder:
         for node in normalized.node:
             node.name = ""
             node.doc_string = ""
-            node.ClearField("metadata_props")
+            clear_node_metadata(node)
             node_inputs = []
             for name in node.input:
                 if name and str(name) not in value_names:
