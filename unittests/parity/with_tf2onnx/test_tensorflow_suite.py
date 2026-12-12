@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 import tensorflow as tf
+from packaging.version import Version
 from onnx_light.onnx import TensorProto
 
 from yobx.ext_test_case import requires_onnxruntime, requires_tensorflow, requires_tf2onnx
@@ -15,51 +16,9 @@ from unittests.tensorflow import (
 )
 from unittests.tensorflow._common import ParityMode, TensorFlowExportTestCase
 
-
-def lower_missing_tf2onnx_ops(graph, nodes):
-    """Lowers unsupported TensorFlow ops without overriding upstream handlers."""
-    from tf2onnx import utils
-    from tf2onnx.handler import tf_op
-
-    intermediate_ops = {"Erfc": "Erf", "Expm1": "Exp", "Log1p": "Add"}
-    for node in list(nodes):
-        op = node.type
-        if node.skip_conversion or (op not in intermediate_ops and op != "TruncateMod"):
-            continue
-        if tf_op.find_effective_op(op) is not None:
-            continue
-
-        inputs = list(node.input)
-        attrs = None
-        if op == "TruncateMod":
-            onnx_op = "Mod"
-            attrs = {"fmod": 1}
-        else:
-            (x,) = inputs
-            dtype = utils.map_onnx_to_numpy_type(graph.get_dtype(x))
-            one = graph.make_const(
-                utils.make_name("one"), np.array(1, dtype=dtype), skip_conversion=True
-            ).output[0]
-            intermediate_inputs = [x, one] if op == "Log1p" else [x]
-            (intermediate,) = graph.make_node(intermediate_ops[op], intermediate_inputs).output
-            if op == "Log1p":
-                onnx_op, inputs = "Log", [intermediate]
-            else:
-                onnx_op = "Sub"
-                inputs = [one, intermediate] if op == "Erfc" else [intermediate, one]
-
-        shapes, dtypes = node.output_shapes, node.output_dtypes
-        graph.remove_node(node.name)
-        graph.make_node(
-            onnx_op,
-            inputs,
-            attr=attrs,
-            outputs=node.output,
-            name=node.name,
-            shapes=shapes,
-            dtypes=dtypes,
-        )
-    return graph.get_nodes()
+# tf2onnx releases up to this version leave these TensorFlow ops unconverted.
+TF2ONNX_LAST_RELEASE = "1.17.0"
+UNSUPPORTED_TF2ONNX_OPS = {"Erfc", "Expm1", "Log1p", "TruncateMod"}
 
 
 @requires_tensorflow("2.18")
@@ -88,12 +47,13 @@ class Tf2OnnxParityTestCase(TensorFlowExportTestCase):
             return model(*inputs)
 
         reference, _ = tf2onnx.convert.from_function(forward, input_signature=specs, opset=18)
-        unsupported = {"Erfc", "Expm1", "Log1p", "TruncateMod"}.intersection(
+        unsupported = UNSUPPORTED_TF2ONNX_OPS.intersection(
             node.op_type for node in reference.graph.node if not node.domain
         )
-        if unsupported:
-            pytest.xfail(
-                f"tf2onnx leaves unconverted TensorFlow ops: {', '.join(sorted(unsupported))}"
+        if unsupported and Version(tf2onnx.__version__) <= Version(TF2ONNX_LAST_RELEASE):
+            pytest.skip(
+                f"tf2onnx {tf2onnx.__version__} leaves unconverted TensorFlow ops: "
+                f"{', '.join(sorted(unsupported))}"
             )
 
         reference_infos = {info.name: info for info in reference.graph.input}
