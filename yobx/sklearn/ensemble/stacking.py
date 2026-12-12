@@ -133,7 +133,16 @@ def sklearn_stacking_classifier(
     fct = get_sklearn_converter(type(estimator.final_estimator_))
     fct(g, sts, final_outputs, estimator.final_estimator_, meta_features, name=f"{name}__final")
     if decode:
-        _build_label_output(g, final_outputs[0], classes, outputs, f"{name}_decode")
+        if np.issubdtype(classes.dtype, np.floating):
+            g.op.Gather(
+                classes,
+                final_outputs[0],
+                axis=0,
+                name=f"{name}_decode_label",
+                outputs=outputs[:1],
+            )
+        else:
+            _build_label_output(g, final_outputs[0], classes, outputs, f"{name}_decode")
 
     if len(outputs) == 1:
         return outputs[0]
