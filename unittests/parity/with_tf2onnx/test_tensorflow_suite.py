@@ -130,13 +130,19 @@ class TestBinaryParity(
         if self._testMethodName != "test_floor_mod_signs_and_dtypes":
             return super().check_values(actual, expected, inputs, index)
 
+        # The parity xfails below must not mask a YOBX regression.
+        tensorflow_result = tf.math.floormod(*inputs).numpy()
+        np.testing.assert_array_equal(actual, tensorflow_result)
+        if np.issubdtype(actual.dtype, np.floating):
+            np.testing.assert_array_equal(np.signbit(actual), np.signbit(tensorflow_result))
+
+        # See the FloorMod parity reproduction in docs/comparison.rst.
         if (
-            np.issubdtype(expected.dtype, np.integer)
+            np.issubdtype(expected.dtype, np.signedinteger)
             and not np.array_equal(actual, expected)
-            and np.array_equal(actual, np.mod(*inputs))
             and np.array_equal(expected, np.fmod(*inputs))
         ):
-            pytest.xfail("tf2onnx FloorMod uses truncated remainders for signed integers")
+            pytest.xfail("tf2onnx FloorMod uses truncated remainders (onnx/tensorflow-onnx#2505)")
         np.testing.assert_array_equal(actual, expected)
         if np.issubdtype(expected.dtype, np.floating):
             zero = actual == 0
