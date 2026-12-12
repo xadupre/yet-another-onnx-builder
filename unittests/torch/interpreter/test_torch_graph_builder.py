@@ -6,8 +6,9 @@ import numpy
 from onnx_light import onnx
 
 from yobx.ext_test_case import ExtTestCase, has_onnxruntime
+from yobx.torch.interpreter._wrap_dim import WrapDim
+from yobx.torch.interpreter._wrap_sym import WrapSym
 from yobx.torch.interpreter.graph_builder import TorchOnnxLightGraphBuilder
-from yobx.xbuilder._wrap_dim import WrapDim
 from yobx.builder.onnxlight import FunctionOptions
 
 
@@ -123,6 +124,8 @@ class TestTorchOnnxLightGraphBuilder(ExtTestCase):
         shape = builder.make_new_dynamic_shape(2, prefix="fresh")
         self.assertTrue(all(isinstance(dimension, WrapDim) for dimension in shape))
         self.assertEqual(builder.verify_dynamic_shape(shape), ("fresh_d0", "fresh_d1"))
+        self.assertIs(builder.WrapSym, WrapSym)
+        self.assertEqual(builder.WrapSym(shape[0]).name, "fresh_d0")
         self.assertIn("fresh_d0", builder.dynamic_objects)
         self.assertIn("fresh_d1", builder.dynamic_objects)
 

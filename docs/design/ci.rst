@@ -25,7 +25,7 @@ The table below summarizes the mapping:
      - Tests
      - CI Workflows
    * - Core / Builder
-     - ``yobx/xbuilder/``, ``yobx/builder/onnxlight/``, ``yobx/xshape/``, ``yobx/container/``, ``yobx/helpers/``, ``yobx/reference/``
+     - ``yobx/builder/onnxlight/``, ``yobx/xshape/``, ``yobx/container/``, ``yobx/helpers/``, ``yobx/reference/``
      - ``unittests/`` (excluding library sub-directories)
      - ``core_tests.yml``
    * - scikit-learn (and xgboost, lightgbm, perpetual)
@@ -76,12 +76,11 @@ Core / Builder
 
 The core of the library lives in several tightly-coupled sub-packages:
 
-* ``yobx/xbuilder/`` — :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`,
-  the main API for constructing and optimizing ONNX graphs.
-  See :ref:`l-design-graph-builder` for a full description.
-* ``yobx/builder/onnxlight/`` — native graph builder bridge that exposes the
+* ``yobx/builder/onnxlight/`` — :class:`OnnxLightGraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`,
+  the main API for constructing and optimizing ONNX graphs. It exposes the
   published ``onnx-light`` ``GraphGraph`` optimizer through
   :class:`~yobx.builder.onnxlight.OnnxLightOptimizationOptions`.
+  See :ref:`l-design-graph-builder` for a full description.
 * ``yobx/xshape/`` — symbolic shape-expression system used internally by
   ``GraphBuilder``.
   See :ref:`l-design-shape`.

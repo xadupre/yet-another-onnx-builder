@@ -215,14 +215,9 @@ module = [
     "yobx.torch.interpreter.interpreter",
     "yobx.torch.testing.model_eval_cases",
     "yobx.translate.*",
-    "yobx.xbuilder.graph_builder_opset",
     "yobx.xshape.shape_builder_impl",
 ]
 ignore_errors = true
-
-[[tool.mypy.overrides]]
-module = "yobx.xbuilder.graph_builder"
-disable_error_code = ["annotation-unchecked"]
 
 [tool.pyrefly]
 project-includes = ["yobx/**/*.py"]
@@ -288,12 +283,6 @@ matches = "yobx/tensorflow/ops/*.py"
 [tool.pyrefly.sub-config.errors]
 bad-argument-type = false
 bad-return = false
-
-[[tool.pyrefly.sub-config]]
-matches = "yobx/xbuilder/graph_builder_opset.py"
-[tool.pyrefly.sub-config.errors]
-bad-return = false
-bad-override = false  # pyrefly is not happy with str | tuple[str, ...] becomes str
 
 [[tool.pyrefly.sub-config]]
 matches = "yobx/torch/new_tracing/tensor.py"

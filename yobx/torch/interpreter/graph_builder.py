@@ -12,10 +12,10 @@ from onnx_light.onnx_core.graph_builder import GraphBuilder as NativeGraphBuilde
 
 from ...builder.onnxlight import OnnxLightGraphBuilder
 from ...container.model_container import _get_type
-from ...xbuilder._wrap_dim import WrapDim
-from ...xbuilder._wrap_sym import WrapSym
 from ..new_tracing.shape import TracingInt
 from ..torch_helper import torch_dtype_to_onnx_dtype
+from ._wrap_dim import WrapDim
+from ._wrap_sym import WrapSym
 
 
 class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
