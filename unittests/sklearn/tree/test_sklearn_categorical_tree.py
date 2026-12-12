@@ -38,6 +38,7 @@ class TestSklearnCategoricalTree(ExtTestCase):
             self.assertEqual(len(expected), len(results))
             for got, want in zip(results, expected):
                 self.assertEqualArray(want, got, atol=1e-6)
+        return onx.proto
 
     def test_numeric_matrix(self):
         # Alternating category groups span more than one sklearn bitset word.
@@ -64,6 +65,33 @@ class TestSklearnCategoricalTree(ExtTestCase):
                 estimator = cls(categorical_features=[1], random_state=0, max_depth=5, **kwargs)
                 estimator.fit(x, (y % 3 == 0).astype(np.int64) if is_classifier(estimator) else y)
                 self.assert_prediction_parity(estimator, x, holdout, {"X": holdout})
+
+    def test_numeric_lookup_uses_batch_sized_intermediates(self):
+        for dtype, start in ((np.float64, 2**40), (np.uint64, 2**63)):
+            with self.subTest(dtype=dtype):
+                # The fitted keys must stay distinct even though float32 rounds them together.
+                x = (dtype(start) + np.arange(0, 512, 2, dtype=dtype)).reshape(-1, 1)
+                estimator = DecisionTreeRegressor(
+                    categorical_features=[0], max_depth=1, random_state=0
+                ).fit(x, np.arange(len(x)) % 2)
+                unknown = [start - 1, start + 1, start + 512]
+                if dtype is np.float64:
+                    unknown.append(np.nan)
+                holdout = np.vstack((x, np.array(unknown, dtype=dtype).reshape(-1, 1)))
+                model = self.assert_prediction_parity(estimator, x, holdout, {"X": holdout})
+                widths = set()
+                for value in model.graph.value_info:
+                    dims = list(value.type.tensor_type.shape.dim)
+                    if dims and dims[0].dim_param == "batch":
+                        widths.add(tuple(dim.dim_value for dim in dims[1:]))
+                self.assertEqual({(1,)}, widths)
+
+    def test_boolean_categories(self):
+        x = np.array([[False], [True], [False], [True]])
+        estimator = DecisionTreeRegressor(categorical_features=[0], random_state=0).fit(
+            x, [0, 1, 0, 1]
+        )
+        self.assert_prediction_parity(estimator, x, x, {"X": x})
 
     def test_from_dtype(self):
         import pandas as pd

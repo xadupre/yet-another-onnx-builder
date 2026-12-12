@@ -4,6 +4,7 @@ from sklearn.base import BaseEstimator, is_regressor
 from yobx._onnx_shim import onnx
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ...typing import GraphBuilderExtendedProtocol
+from .._category_lookup import search_sorted_categories
 
 NODE_MODE_MEMBER = 6  # ai.onnx.ml TreeEnsemble BRANCH_MEMBER
 
@@ -30,7 +31,7 @@ def _encode_column(g, column, categories, name):
         g.set_type(labels, onnx.TensorProto.INT64)
         if g.has_shape(column):
             g.set_shape(labels, g.get_shape(column))
-        code = g.op.Cast(labels, to=onnx.TensorProto.FLOAT, name=name)
+        unknown = g.op.Less(labels, np.array(0, dtype=np.int64), name=name)
     else:
         dtype = tensor_dtype_to_np_dtype(itype)
         if categories.dtype.kind not in "biuf" or np.dtype(dtype).kind not in "biuf":
@@ -40,19 +41,13 @@ def _encode_column(g, column, categories, name):
             raise NotImplementedError(
                 "The ONNX input type cannot represent the fitted tree categories exactly."
             )
-        # Compare before casting feature values to float32, as sklearn does.
-        matches = g.op.Equal(column, keys.reshape(1, -1), name=name)
-        encoded = g.op.Where(
-            matches,
-            np.arange(categories.size, dtype=np.float32).reshape(1, -1),
-            np.array(-1, dtype=np.float32),
-            name=name,
-        )
-        code = g.op.ReduceMaxAnyOpset(encoded, np.array([1], dtype=np.int64), name=name)
+        # Search sklearn's sorted keys in the input dtype and cast only the ordinal.
+        labels, matched = search_sorted_categories(g, column, keys, name)
+        unknown = g.op.Not(matched, name=name)
     return g.op.Where(
-        g.op.Less(code, np.array(0, dtype=np.float32), name=name),
+        unknown,
         np.array(np.nan, dtype=np.float32),
-        code,
+        g.op.Cast(labels, to=onnx.TensorProto.FLOAT, name=name),
         name=name,
     )
 
