@@ -20,6 +20,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Folded the legacy `ShapeBuilder` into `NativeShapeInference`. The historical
   imports remain aliases, but the unused attribute and node-formatting helpers
   were removed.
+- Removed unused Python shape compatibility and reshape utilities from
+  `yobx.xshape`; Torch-specific shape predicates now live under `yobx.torch`.
 
 ### Documentation & CI
 

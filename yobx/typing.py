@@ -1,5 +1,4 @@
 from typing import (
-    TYPE_CHECKING,
     Any,
     Callable,
     ContextManager,
@@ -14,8 +13,7 @@ from typing import (
     runtime_checkable,
 )
 
-if TYPE_CHECKING:
-    from .xshape._shape_helper import ONNX_SHAPE
+ONNX_SHAPE = Tuple[Union[int, str, None], ...]
 
 
 @runtime_checkable

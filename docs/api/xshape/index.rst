@@ -5,7 +5,6 @@ yobx.xshape
     :maxdepth: 1
     :caption: modules
 
-    _shape_helper
     shape_builder
     shape_builder_impl
     native_shape_inference

@@ -2,7 +2,7 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 from yobx._onnx_shim import onnx
 from ...xbuilder.graph_builder import GraphBuilder
-from ...xshape._shape_helper import is_static_shape
+from ..shape_helper import is_static_shape
 
 T = str
 
