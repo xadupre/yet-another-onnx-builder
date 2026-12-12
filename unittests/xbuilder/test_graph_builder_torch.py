@@ -138,6 +138,7 @@ class TestTorchSymIntTorch(ExtTestCase):
         self.assertIn("s0", result)
 
 
+@requires_torch()
 class TestWrapDimNameAsString(ExtTestCase):
     @classmethod
     def setUpClass(cls):
