@@ -216,6 +216,10 @@ cross-exporter comparisons, since both require reference ONNX. Its native
 converter tests continue to compare results against TensorFlow and ONNX Runtime.
 With `tf2onnx` installed in a separate environment, run the optional comparisons with
 `CUDA_VISIBLE_DEVICES=-1 python -m pytest -q -ra unittests/parity/with_tf2onnx`.
+The BFLOAT16 Add and Cast parity cases expect a failure only when tf2onnx
+[declares BFLOAT16 as FLOAT16](https://github.com/onnx/tensorflow-onnx/issues/2337).
+These cases check input and output element types without executing ONNX Runtime.
+Remove the conditional xfail once both exports preserve BFLOAT16 signatures.
 
 The Python pattern package `yobx.xoptim` and its matching/code-generation APIs
 have been removed, not retained as an inactive fallback. Pattern implementations
