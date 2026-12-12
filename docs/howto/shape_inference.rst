@@ -3,18 +3,20 @@
 Native shape inference
 ======================
 
-:class:`~yobx.xshape.NativeShapeInference` uses the published ``onnx-light``
-wheel's ``onnx_light.onnx_core.shape_inference.ShapesContext``. Models, nodes,
-and tensors must be native ``onnx-light`` protos. There is no reference
-``onnx`` dependency or Python shape-engine fallback.
+Use ``onnx-light`` directly to infer shapes and types. There is no separate
+``yobx`` shape engine or compatibility adapter.
 
-Symbolic shapes
----------------
+Symbolic shapes and descriptors
+------------------------------
+
+``ShapesContext`` retains inferred descriptors, shape-tensor values,
+constraints, and optional inference events without modifying the input model.
 
 .. code-block:: python
 
     from onnx_light.onnx import TensorProto, helper
-    from yobx.xshape import NativeShapeInference
+    from onnx_light.onnx_core.expressions import evaluate_expression
+    from onnx_light.onnx_core.shape_inference import ShapesContext
 
     model = helper.make_model(
         helper.make_graph(
@@ -28,81 +30,67 @@ Symbolic shapes
         ),
         opset_imports=[helper.make_opsetid("", 18)],
     )
-    inference = NativeShapeInference()
-    inference.run_model(model)
-    assert inference.get_shape("Z") == ("N", 3)
-    assert inference.get_type("Z") == TensorProto.FLOAT
-    assert inference.evaluate_shape("Z", {"N": 5}) == (5, 3)
+    context = ShapesContext()
+    context.compute_shape_model(model)
+    tensor = context.get("Z")
+    assert tensor.shape.dims() == ["N", 3]
+    assert tensor.dtype == TensorProto.FLOAT
+    concrete = tuple(
+        evaluate_expression(dim, {"N": 5}) if isinstance(dim, str) else dim
+        for dim in tensor.shape.dims()
+    )
+    assert concrete == (5, 3)
 
-Modes
------
+Anonymous dimensions are represented by empty strings in native descriptors.
+``context.has(name)`` checks descriptor availability;
+``tensor.has_value_as_shape()`` checks whether shape-tensor values are known.
+Native inference errors propagate directly.
 
-* ``SHAPE`` (default) exposes native shapes and element types.
-* ``TYPE`` uses native inference but exposes only element types.
-* ``NOTHING`` does not infer shapes or types.
-
-Names can also be supplied as case-insensitive strings, for example
-``inference="shape"``.
+The current native tensor descriptor represents both an unknown rank and a
+scalar with an empty dimension list. Model inspection helpers reject tensor
+inputs without a declared rank rather than reporting them as scalars.
 
 Serialization
 -------------
 
-``run_model`` does not rewrite the input model. To obtain a copy containing
-inferred annotations, preserving the model's metadata:
+To annotate a model with the descriptors already computed:
 
 .. code-block:: python
 
-    inferred = inference.to_onnx()
-    data = inferred.SerializeToString()
+    context.apply_inferred_shapes_to_model(model)
+    data = model.SerializeToString()
 
-Alternatively, ``inference.update_shapes(model)`` writes native inferred
-annotations to an existing model or graph in place.
+If only model annotations are needed, use the whole-model convenience API:
+
+.. code-block:: python
+
+    from onnx_light.onnx_core.shape_inference import infer_shapes_model
+
+    infer_shapes_model(model)
+
+Both annotation APIs modify the model in place. Copy the model first with
+``ModelProto.CopyFrom`` when the original must remain unchanged.
 
 Incremental and custom inference
----------------------------------
-
-``set_type``, ``set_shape``, and ``run_node`` provide incremental inference.
-The public ``context`` also exposes the wheel's native constraint,
-shape-value, event, and custom-callback APIs:
+-------------------------------
 
 .. code-block:: python
+
+    from onnx_light.onnx_core.shape_inference import SymTensor
+
+    context = ShapesContext()
+    context.set_opset_version("", 18)
+    context.set("X", SymTensor(TensorProto.FLOAT, ["N", 3]))
+    context.compute_shape_node(helper.make_node("Identity", ["X"], ["Y"]))
+    assert context.get("Y").shape.dims() == ["N", 3]
 
     def infer_custom(context, node):
         context.set(str(node.output[0]), context.get(str(node.input[0])))
 
-    inference.context.set_custom_shape_inference_function(
+    context.set_custom_shape_inference_function(
         "custom", "IdentityLike", infer_custom
     )
 
-An independent model requires a new adapter or a call to
-``reset_types_and_shapes()`` first. Resetting clears the native descriptors,
-constraints, and custom callbacks; custom callbacks must then be registered
-again.
-
-Limitations and unknown values
--------------------------------
-
-Anonymous dimensions are returned as ``None`` rather than invented Python
-symbols. ``value_as_shape(name)``
-returns only shape values computed by the native engine, or ``None``.
-Equality constraints are registered and resolved by ``ShapesContext``.
-The published 0.1.27 wheel does not propagate shape-tensor values through every
-operator (for example, ``Identity``, ``Mul``, and ``Slice`` leave them unavailable).
-The adapter does not fill those gaps with a Python evaluator. Native expression
-evaluation supports the wheel's exact-division syntax, such as ``N/:2``.
-Updating an element type or shape preserves the descriptor's native shape values
-and minimum/maximum value bounds.
-
-``Squeeze`` with omitted axes removes singleton dimensions. However, an empty
-axes tensor supplied as a graph input does not currently produce that same
-inferred shape, even when the axes input has a declared shape of ``[0]``.
-
-The current wheel represents unknown rank and scalar rank with the same native
-descriptor. Shape inference therefore rejects graph inputs without a
-declared rank rather than silently treating them as scalars. Unknown dimensions
-within a known rank remain supported.
-
-Unsupported operators and native inference errors propagate; ``exc=False``
-does not enable a fallback engine or swallow them. ``TYPE`` still uses the
-native symbolic engine, so its operator coverage is the wheel's coverage rather
-than that of the legacy Python type helper.
+Use a new context for an independent model. For diagnostics, enable
+``context.events_enabled`` before inference and inspect ``context.events()``
+and ``context.constraints()`` afterwards.

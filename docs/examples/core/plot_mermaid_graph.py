@@ -16,7 +16,7 @@ The function:
   initializers are yellow, operators are light-grey, outputs are light-blue),
 * inlines small scalar constants and 1-D initializers whose length is ≤ 9
   directly onto the node label so the graph stays compact,
-* uses :class:`NativeShapeInference <yobx.xshape.NativeShapeInference>`
+* uses onnx-light's native shape inference
   to annotate every edge with its inferred dtype and shape (when available),
 * handles ``Scan`` / ``Loop`` / ``If`` sub-graphs by drawing dotted edges for
   outer-scope values consumed by the sub-graph.

@@ -8,7 +8,7 @@ Description
 +++++++++++
 
 See :func:`yobx.helpers.onnx_helper.pretty_onnx` and
-:class:`yobx.xshape.NativeShapeInference`.
+``onnx_light.onnx_core.shape_inference.ShapesContext``.
 
 .. runpython::
 

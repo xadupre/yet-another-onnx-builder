@@ -4,7 +4,8 @@ from yobx._onnx_shim import onnx
 import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
 from yobx.ext_test_case import ExtTestCase
-from yobx.xshape import NativeShapeInference
+from onnx_light.onnx_core.expressions import evaluate_expression
+from onnx_light.onnx_core.shape_inference import ShapesContext
 
 TFLOAT = onnx.TensorProto.FLOAT
 
@@ -26,11 +27,21 @@ class TestExampleShapeExpressions(ExtTestCase):
             opset_imports=[oh.make_opsetid("", 18)],
             ir_version=10,
         )
-        builder = NativeShapeInference()
-        builder.run_model(model)
-        self.assertEqual(builder.get_shape("X"), ("batch", "seq1"))
-        self.assertEqual(builder.get_shape("Y"), ("batch", "seq2"))
-        self.assertEqual(builder.get_shape("Z"), ("batch", "seq1+seq2"))
+        builder = ShapesContext()
+        builder.set_opset_version("", 18)
+        builder.compute_shape_model(model)
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in builder.get("X").shape.dims()),
+            ("batch", "seq1"),
+        )
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in builder.get("Y").shape.dims()),
+            ("batch", "seq2"),
+        )
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in builder.get("Z").shape.dims()),
+            ("batch", "seq1+seq2"),
+        )
 
     def test_concat_evaluate_shape(self):
         model = oh.make_model(
@@ -46,10 +57,17 @@ class TestExampleShapeExpressions(ExtTestCase):
             opset_imports=[oh.make_opsetid("", 18)],
             ir_version=10,
         )
-        builder = NativeShapeInference()
-        builder.run_model(model)
+        builder = ShapesContext()
+        builder.set_opset_version("", 18)
+        builder.compute_shape_model(model)
         context = dict(batch=2, seq1=5, seq2=7)
-        self.assertEqual(builder.evaluate_shape("Z", context), (2, 12))
+        self.assertEqual(
+            tuple(
+                evaluate_expression(dim, context) if isinstance(dim, str) else dim
+                for dim in builder.get("Z").shape.dims()
+            ),
+            (2, 12),
+        )
 
     def test_reshape_exact_division_expression(self):
         model = oh.make_model(
@@ -63,10 +81,20 @@ class TestExampleShapeExpressions(ExtTestCase):
             opset_imports=[oh.make_opsetid("", 18)],
             ir_version=10,
         )
-        builder = NativeShapeInference()
-        builder.run_model(model)
-        self.assertEqual(builder.get_shape("Xr"), ("a", "b", 2, "c/:2"))
-        self.assertEqual(builder.evaluate_shape("Xr", dict(a=3, b=4, c=6)), (3, 4, 2, 3))
+        builder = ShapesContext()
+        builder.set_opset_version("", 18)
+        builder.compute_shape_model(model)
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in builder.get("Xr").shape.dims()),
+            ("a", "b", 2, "c/:2"),
+        )
+        self.assertEqual(
+            tuple(
+                evaluate_expression(dim, dict(a=3, b=4, c=6)) if isinstance(dim, str) else dim
+                for dim in builder.get("Xr").shape.dims()
+            ),
+            (3, 4, 2, 3),
+        )
 
     def test_split_ceil_division_expression(self):
         model = oh.make_model(
@@ -88,17 +116,51 @@ class TestExampleShapeExpressions(ExtTestCase):
             opset_imports=[oh.make_opsetid("", 18)],
             ir_version=10,
         )
-        builder = NativeShapeInference()
-        builder.run_model(model)
-        self.assertEqual(builder.get_shape("xy"), ("a", "b+c"))
-        self.assertEqual(builder.get_shape("S1"), ("a", "(1+b+c)//2"))
-        self.assertEqual(builder.get_shape("S2"), ("a", "(b+c)//2"))
+        builder = ShapesContext()
+        builder.set_opset_version("", 18)
+        builder.compute_shape_model(model)
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in builder.get("xy").shape.dims()),
+            ("a", "b+c"),
+        )
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in builder.get("S1").shape.dims()),
+            ("a", "(1+b+c)//2"),
+        )
+        self.assertEqual(
+            tuple(None if dim == "" else dim for dim in builder.get("S2").shape.dims()),
+            ("a", "(b+c)//2"),
+        )
         context = dict(a=3, b=4, c=6)
-        self.assertEqual(builder.evaluate_shape("S1", context), (3, 5))
-        self.assertEqual(builder.evaluate_shape("S2", context), (3, 5))
+        self.assertEqual(
+            tuple(
+                evaluate_expression(dim, context) if isinstance(dim, str) else dim
+                for dim in builder.get("S1").shape.dims()
+            ),
+            (3, 5),
+        )
+        self.assertEqual(
+            tuple(
+                evaluate_expression(dim, context) if isinstance(dim, str) else dim
+                for dim in builder.get("S2").shape.dims()
+            ),
+            (3, 5),
+        )
         odd_context = dict(a=3, b=4, c=7)
-        self.assertEqual(builder.evaluate_shape("S1", odd_context), (3, 6))
-        self.assertEqual(builder.evaluate_shape("S2", odd_context), (3, 5))
+        self.assertEqual(
+            tuple(
+                evaluate_expression(dim, odd_context) if isinstance(dim, str) else dim
+                for dim in builder.get("S1").shape.dims()
+            ),
+            (3, 6),
+        )
+        self.assertEqual(
+            tuple(
+                evaluate_expression(dim, odd_context) if isinstance(dim, str) else dim
+                for dim in builder.get("S2").shape.dims()
+            ),
+            (3, 5),
+        )
 
 
 if __name__ == "__main__":

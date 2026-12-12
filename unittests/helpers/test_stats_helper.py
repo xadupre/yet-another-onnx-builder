@@ -72,6 +72,53 @@ class TestStatsHelper(ExtTestCase):
         self.assertEqual(stats["node_count_per_op_type"], {"MatMul": 1})
         self.assertEqual(stats["node_stats"][0]["outputs"], [("Z", ("batch", 16))])
 
+    def test_native_symbolic_shapes_preserve_model(self):
+        model = oh.make_model(
+            oh.make_graph(
+                [oh.make_node("Concat", ["X", "Y"], ["Z"], axis=1)],
+                "concat",
+                [
+                    oh.make_tensor_value_info("X", TFLOAT, ["batch", "left"]),
+                    oh.make_tensor_value_info("Y", TFLOAT, ["batch", "right"]),
+                ],
+                [oh.make_tensor_value_info("Z", TFLOAT, None)],
+            ),
+            opset_imports=[oh.make_opsetid("", 18)],
+        )
+        original = model.SerializeToString()
+        stats = ModelStatistics(model)
+        stats.compute()
+        self.assertEqual(stats.shape_fn("Z"), ("batch", "left+right"))
+        self.assertEqual(model.SerializeToString(), original)
+
+    def test_native_unknown_dimensions_and_scalar(self):
+        for shape in ((None, 3), ()):
+            with self.subTest(shape=shape):
+                model = oh.make_model(
+                    oh.make_graph(
+                        [oh.make_node("Identity", ["X"], ["Z"])],
+                        "identity",
+                        [oh.make_tensor_value_info("X", TFLOAT, shape)],
+                        [oh.make_tensor_value_info("Z", TFLOAT, None)],
+                    ),
+                    opset_imports=[oh.make_opsetid("", 18)],
+                )
+                stats = ModelStatistics(model)
+                stats.compute()
+                self.assertEqual(stats.shape_fn("Z"), shape)
+
+    def test_native_inference_failure_propagates(self):
+        model = _make_dynamic_model()
+        model.graph.node[0].op_type = "Unsupported"
+        with self.assertRaises(ValueError):
+            model_statistics(model)
+
+    def test_native_unknown_rank_is_not_a_scalar(self):
+        model = _make_dynamic_model()
+        model.graph.input[0].type.tensor_type.ClearField("shape")
+        with self.assertRaisesRegex(ValueError, "unknown rank"):
+            model_statistics(model)
+
     def test_node_stats_entries(self):
         model = _make_mlp_model()
         stats = model_statistics(model)

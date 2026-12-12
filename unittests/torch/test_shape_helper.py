@@ -55,7 +55,7 @@ class TestNativeDeclaredShapeCompatibility(ExtTestCase):
 
     def _infer_identity(self, input_shape, output_shape):
         from onnx_light.onnx import TensorProto, helper
-        from yobx.xshape import NativeShapeInference
+        from onnx_light.onnx_core.shape_inference import ShapesContext
 
         model = helper.make_model(
             helper.make_graph(
@@ -66,40 +66,40 @@ class TestNativeDeclaredShapeCompatibility(ExtTestCase):
             ),
             opset_imports=[helper.make_opsetid("", 18)],
         )
-        inference = NativeShapeInference()
-        inference.run_model(model)
+        inference = ShapesContext()
+        inference.compute_shape_model(model)
         return inference
 
     def test_compare_both_static_compatible(self):
         """Preserves matching static output annotations."""
         inference = self._infer_identity((1, 2), (1, 2))
-        self.assertEqual(inference.get_shape("Y"), (1, 2))
+        self.assertEqual(tuple(inference.get("Y").shape.dims()), (1, 2))
 
     def test_compare_both_static_incompatible(self):
         """Replaces a stale static annotation with the native inferred shape."""
         inference = self._infer_identity((1, 2), (1, 3))
-        self.assertEqual(inference.get_shape("Y"), (1, 2))
+        self.assertEqual(tuple(inference.get("Y").shape.dims()), (1, 2))
 
     def test_compare_int_str_compatible(self):
         """Resolves a symbolic output annotation against a static dimension."""
         inference = self._infer_identity((1, 2), (1, "D"))
-        self.assertEqual(inference.get_shape("Y"), (1, 2))
-        self.assertIn(2, inference.get_registered_constraints()["D"])
+        self.assertEqual(tuple(inference.get("Y").shape.dims()), (1, 2))
+        self.assertTrue(inference.has_constraint("D", "2"))
 
     def test_compare_same_dynamic_name(self):
         """Preserves identical symbolic dimension names."""
         inference = self._infer_identity(("D", 2), ("D", 2))
-        self.assertEqual(inference.get_shape("Y"), ("D", 2))
+        self.assertEqual(tuple(inference.get("Y").shape.dims()), ("D", 2))
 
     def test_compare_different_dynamic_names(self):
         """Records native equality constraints between different symbolic names."""
         inference = self._infer_identity(("D1",), ("D2",))
-        self.assertTrue(inference.context.has_constraint("D1", "D2"))
+        self.assertTrue(inference.has_constraint("D1", "D2"))
 
     def test_compare_rank_mismatch(self):
         """Replaces an output annotation whose rank disagrees with inference."""
         inference = self._infer_identity((1, 2), (1, 2, 3))
-        self.assertEqual(inference.get_shape("Y"), (1, 2))
+        self.assertEqual(tuple(inference.get("Y").shape.dims()), (1, 2))
 
 
 if __name__ == "__main__":

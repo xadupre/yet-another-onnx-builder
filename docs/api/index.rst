@@ -12,7 +12,6 @@ API
    helpers/index
    reference/index
    xbuilder/index
-   xshape/index
    xtracing/index
 
 .. toctree::

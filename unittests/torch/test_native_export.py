@@ -513,7 +513,7 @@ class TestNativeTorchExport(unittest.TestCase):
             import sys
             blocked = (
                 "onnx", "yobx.xoptim", "yobx.torch.interpreter.interpreter",
-                "yobx.xshape.shape_type_compute",
+                "yobx.xshape",
             )
             class RejectLegacyEngines(importlib.abc.MetaPathFinder, importlib.abc.Loader):
                 def find_spec(self, fullname, path=None, target=None):

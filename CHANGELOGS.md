@@ -21,9 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `yobx.builder.onnxlight`; removed the unused `InferShapesOptions`.
 - Removed `yobx.xshape.shape_type_compute`: Torch converters now use native
   onnx-light shape and type inference, with device metadata tracked by the Torch builder.
-- Folded the legacy `ShapeBuilder` into `NativeShapeInference`. The historical
-  imports remain aliases, but the unused attribute and node-formatting helpers
-  were removed.
+- Removed `yobx.xshape`, including `NativeShapeInference`, the `ShapeBuilder`
+  compatibility alias, and `InferenceMode`. Model inspection and examples use
+  onnx-light's `ShapesContext` and `infer_shapes_model` directly.
 - Removed unused Python shape compatibility and reshape utilities from
   `yobx.xshape`; Torch-specific shape predicates now live under `yobx.torch`.
 
