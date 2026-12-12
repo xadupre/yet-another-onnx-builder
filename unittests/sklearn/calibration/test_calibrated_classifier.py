@@ -135,18 +135,25 @@ class TestSklearnCalibratedClassifierCV(ExtTestCase):
                 self._check(clf, self._X_multi)
 
     @requires_sklearn("1.8")
+    def test_temperature_binary(self):
+        clf = CalibratedClassifierCV(LogisticRegression(), cv=2, method="temperature").fit(
+            self._X_bin, self._y_bin
+        )
+        self._check(clf, self._X_bin)
+
+    @requires_sklearn("1.8")
     def test_temperature_multiclass_string_labels(self):
         y = np.array(["a", "bb", "c"])[self._y_multi]
         clf = CalibratedClassifierCV(
             LogisticRegression(max_iter=500), cv=3, method="temperature"
         ).fit(self._X_multi, y)
-        onx = to_onnx(clf, (self._X_multi,), target_opset=21)
+        # Uses held-out inputs to avoid a near tie in the top two probabilities.
+        X = self._X_multi + np.array([0.25, 0], dtype=np.float32)
+        onx = to_onnx(clf, (X,), target_opset=21)
         for runtime in [ExtendedReferenceEvaluator(onx), self.check_ort(onx)]:
-            label, proba = runtime.run(None, {"X": self._X_multi})
-            self.assertEqual(clf.predict(self._X_multi).tolist(), label.tolist())
-            self.assertEqualArray(
-                clf.predict_proba(self._X_multi).astype(np.float32), proba, atol=1e-5
-            )
+            label, proba = runtime.run(None, {"X": X})
+            self.assertEqual(clf.predict(X).tolist(), label.tolist())
+            self.assertEqualArray(clf.predict_proba(X).astype(np.float32), proba, atol=1e-5)
 
 
 if __name__ == "__main__":
