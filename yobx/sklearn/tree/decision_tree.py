@@ -9,8 +9,8 @@ from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ._categorical import (
     NODE_MODE_MEMBER,
     categorical_memberships,
+    encode_categorical_input,
     membership_attribute,
-    with_categorical_input,
 )
 
 _LEAF = -1  # sklearn's TREE_LEAF constant
@@ -562,13 +562,13 @@ def _emit_decision_leaf_for_tree(
 
 
 @register_sklearn_converter((DecisionTreeClassifier,))
-@with_categorical_input
 def sklearn_decision_tree_classifier(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
     outputs: List[str],
     estimator: DecisionTreeClassifier,
     X: str,
+    *columns: str,
     name: str = "decision_tree_classifier",
 ) -> Tuple[str, str]:
     """
@@ -582,7 +582,8 @@ def sklearn_decision_tree_classifier(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``DecisionTreeClassifier``
     :param outputs: desired names (label, probabilities)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix names for the added nodes
     :return: tuple ``(label_result_name, proba_result_name)``
     """
@@ -590,6 +591,7 @@ def sklearn_decision_tree_classifier(
         estimator, DecisionTreeClassifier
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     classes = estimator.classes_
     n_classes = len(classes)
@@ -718,13 +720,13 @@ def _sklearn_decision_tree_classifier_v5(
 
 
 @register_sklearn_converter((DecisionTreeRegressor,))
-@with_categorical_input
 def sklearn_decision_tree_regressor(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
     outputs: List[str],
     estimator: DecisionTreeRegressor,
     X: str,
+    *columns: str,
     name: str = "decision_tree_regressor",
 ) -> str:
     """
@@ -743,7 +745,8 @@ def sklearn_decision_tree_regressor(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``DecisionTreeRegressor``
     :param outputs: desired output names (predictions)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix names for the added nodes
     :return: output tensor name
     """
@@ -751,6 +754,7 @@ def sklearn_decision_tree_regressor(
         estimator, DecisionTreeRegressor
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     tree = estimator.tree_
 

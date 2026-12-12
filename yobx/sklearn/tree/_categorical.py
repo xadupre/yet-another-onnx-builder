@@ -1,10 +1,9 @@
-from functools import wraps
-
 import numpy as np
 import onnx_light.onnx.helper as oh
-from sklearn.base import is_regressor
+from sklearn.base import BaseEstimator, is_regressor
 from yobx._onnx_shim import onnx
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ...typing import GraphBuilderExtendedProtocol
 
 NODE_MODE_MEMBER = 6  # ai.onnx.ml TreeEnsemble BRANCH_MEMBER
 
@@ -58,58 +57,52 @@ def _encode_column(g, column, categories, name):
     )
 
 
-def with_categorical_input(converter):
-    """Applies sklearn's fitted ordinal encoding before the tree converter runs."""
+def encode_categorical_input(
+    g: GraphBuilderExtendedProtocol, estimator: BaseEstimator, X: str, *columns: str, name: str
+) -> str:
+    """Returns the input matrix with categorical features encoded as fitted ordinals."""
+    counts = getattr(estimator, "_categorical_counts", None)
+    if counts is None:
+        if columns:
+            raise ValueError("Expected one input matrix for a tree without categorical features.")
+        return X
+    if g.get_opset("ai.onnx.ml") < 5:
+        raise NotImplementedError("Native categorical trees require ai.onnx.ml opset 5.")
+    if is_regressor(estimator) and estimator.n_outputs_ > 1:
+        raise NotImplementedError("Multi-output categorical tree regression is not supported.")
+    encoder = getattr(estimator, "_categorical_encoder", None)
+    if encoder is None:
+        raise NotImplementedError("Native categorical trees require a fitted category encoder.")
 
-    @wraps(converter)
-    def wrapped(g, sts, outputs, estimator, X, *columns, **kwargs):
-        counts = getattr(estimator, "_categorical_counts", None)
-        if counts is None:
-            return converter(g, sts, outputs, estimator, X, *columns, **kwargs)
-        if g.get_opset("ai.onnx.ml") < 5:
-            raise NotImplementedError("Native categorical trees require ai.onnx.ml opset 5.")
-        if is_regressor(estimator) and estimator.n_outputs_ > 1:
-            raise NotImplementedError(
-                "Multi-output categorical tree regression is not supported."
-            )
-        encoder = getattr(estimator, "_categorical_encoder", None)
-        if encoder is None:
-            raise NotImplementedError(
-                "Native categorical trees require a fitted category encoder."
-            )
+    name = f"{name}_categorical"
+    features = (X, *columns)
+    matrix = len(features) == 1 and len(counts) > 1
+    if matrix:
+        features = (X,) * len(counts)
+    elif len(features) != len(counts):
+        raise NotImplementedError("Expected one input matrix or one input per tree feature.")
 
-        name = f"{kwargs.get('name', 'tree')}_categorical"
-        features = (X, *columns)
-        matrix = len(features) == 1 and len(counts) > 1
-        if matrix:
-            features = (X,) * len(counts)
-        elif len(features) != len(counts):
-            raise NotImplementedError("Expected one input matrix or one input per tree feature.")
-
-        encoded_features = []
-        fitted_categories = iter(encoder.categories_)
-        for i, (column, n_categories) in enumerate(zip(features, counts)):
-            is_string = g.get_type(column) == onnx.TensorProto.STRING
-            if matrix and not is_string:
-                column = g.op.Gather(column, np.array([i], dtype=np.int64), axis=1, name=name)
-            if n_categories >= 0:
-                column = _encode_column(g, column, next(fitted_categories)[:n_categories], name)
-            elif is_string:
-                raise NotImplementedError("Numeric tree features require numeric ONNX inputs.")
-            else:
-                column = g.op.Cast(column, to=onnx.TensorProto.FLOAT, name=name)
-            if matrix and is_string:
-                # Encode strings before gathering so Gather only sees numeric data.
-                column = g.op.Gather(column, np.array([i], dtype=np.int64), axis=1, name=name)
-            encoded_features.append(column)
-        encoded = (
-            encoded_features[0]
-            if len(encoded_features) == 1
-            else g.op.Concat(*encoded_features, axis=1, name=name)
-        )
-        return converter(g, sts, outputs, estimator, encoded, **kwargs)
-
-    return wrapped
+    encoded_features = []
+    fitted_categories = iter(encoder.categories_)
+    for i, (column, n_categories) in enumerate(zip(features, counts)):
+        is_string = g.get_type(column) == onnx.TensorProto.STRING
+        if matrix and not is_string:
+            column = g.op.Gather(column, np.array([i], dtype=np.int64), axis=1, name=name)
+        if n_categories >= 0:
+            column = _encode_column(g, column, next(fitted_categories)[:n_categories], name)
+        elif is_string:
+            raise NotImplementedError("Numeric tree features require numeric ONNX inputs.")
+        else:
+            column = g.op.Cast(column, to=onnx.TensorProto.FLOAT, name=name)
+        if matrix and is_string:
+            # Encode strings before gathering so Gather only sees numeric data.
+            column = g.op.Gather(column, np.array([i], dtype=np.int64), axis=1, name=name)
+        encoded_features.append(column)
+    return (
+        encoded_features[0]
+        if len(encoded_features) == 1
+        else g.op.Concat(*encoded_features, axis=1, name=name)
+    )
 
 
 def categorical_memberships(tree):

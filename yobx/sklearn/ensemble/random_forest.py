@@ -14,8 +14,8 @@ from ..register import register_sklearn_converter
 from ..tree._categorical import (
     NODE_MODE_MEMBER,
     categorical_memberships,
+    encode_categorical_input,
     membership_attribute,
-    with_categorical_input,
 )
 from ..tree.decision_tree import (
     _LEAF,
@@ -439,13 +439,13 @@ def _emit_multioutput_forest(g, outputs, estimator, X, name):
 
 
 @register_sklearn_converter((RandomForestClassifier,))
-@with_categorical_input
 def sklearn_random_forest_classifier(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
     outputs: List[str],
     estimator: RandomForestClassifier,
     X: str,
+    *columns: str,
     name: str = "random_forest_classifier",
 ) -> Tuple[str, str]:
     """
@@ -464,7 +464,8 @@ def sklearn_random_forest_classifier(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``RandomForestClassifier``
     :param outputs: desired output names (label, probabilities)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: tuple ``(label_result_name, proba_result_name)``
     """
@@ -472,6 +473,7 @@ def sklearn_random_forest_classifier(
         estimator, RandomForestClassifier
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     classes = estimator.classes_
     n_classes = len(classes)
@@ -602,13 +604,13 @@ def _sklearn_random_forest_classifier_v5(
 
 
 @register_sklearn_converter((RandomForestRegressor,))
-@with_categorical_input
 def sklearn_random_forest_regressor(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
     outputs: List[str],
     estimator: RandomForestRegressor,
     X: str,
+    *columns: str,
     name: str = "random_forest_regressor",
 ) -> str:
     """
@@ -624,7 +626,8 @@ def sklearn_random_forest_regressor(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``RandomForestRegressor``
     :param outputs: desired output names (predictions)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: output tensor name
     """
@@ -632,6 +635,7 @@ def sklearn_random_forest_regressor(
         estimator, RandomForestRegressor
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     n_estimators = estimator.n_estimators
     estimators = estimator.estimators_
@@ -729,13 +733,13 @@ def _sklearn_random_forest_regressor_v5(
 
 
 @register_sklearn_converter((ExtraTreesClassifier,))
-@with_categorical_input
 def sklearn_extra_trees_classifier(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
     outputs: List[str],
     estimator: ExtraTreesClassifier,
     X: str,
+    *columns: str,
     name: str = "extra_trees_classifier",
 ) -> Tuple[str, str]:
     """
@@ -754,7 +758,8 @@ def sklearn_extra_trees_classifier(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``ExtraTreesClassifier``
     :param outputs: desired output names (label, probabilities)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: tuple ``(label_result_name, proba_result_name)``
     """
@@ -762,6 +767,7 @@ def sklearn_extra_trees_classifier(
         estimator, ExtraTreesClassifier
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     classes = estimator.classes_
     n_classes = len(classes)
@@ -821,13 +827,13 @@ def sklearn_extra_trees_classifier(
 
 
 @register_sklearn_converter((ExtraTreesRegressor,))
-@with_categorical_input
 def sklearn_extra_trees_regressor(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
     outputs: List[str],
     estimator: ExtraTreesRegressor,
     X: str,
+    *columns: str,
     name: str = "extra_trees_regressor",
 ) -> str:
     """
@@ -847,7 +853,8 @@ def sklearn_extra_trees_regressor(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``ExtraTreesRegressor``
     :param outputs: desired output names (predictions)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: output tensor name
     """
@@ -855,6 +862,7 @@ def sklearn_extra_trees_regressor(
         estimator, ExtraTreesRegressor
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     n_estimators = estimator.n_estimators
     estimators = estimator.estimators_
