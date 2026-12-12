@@ -274,9 +274,10 @@ jobs:
             ruff==0.17.6 xlsxwriter==3.3.5 scikit-learn==1.9.1
           pip install git+https://github.com/onnx/sklearn-onnx.git@main
           pip install git+https://github.com/onnx/onnxmltools.git@main
+          pip install xgboost==3.4.1
 
       - name: Show skl2onnx and onnxmltools versions
         run: pip show skl2onnx onnxmltools
 
       - name: Run sklearn converter parity tests
-        run: python -m pytest --durations=10 unittests/parity/with_skl2onnx
+        run: python -m pytest --durations=10 unittests/parity/with_skl2onnx unittests/parity/with_onnxmltools

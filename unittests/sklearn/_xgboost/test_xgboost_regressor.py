@@ -257,6 +257,28 @@ class TestXGBoostRegressor(ExtTestCase):
         expected = pipe.predict(X).astype(np.float32).reshape(-1, 1)
         self.assertEqualArray(expected, predictions, atol=1e-4)
 
+    def test_xgb_regressor_early_stopping_num_parallel_tree(self):
+        """Every boosting round up to best_iteration keeps all its parallel trees."""
+        from xgboost import XGBRegressor
+
+        rng = np.random.default_rng(0)
+        X = rng.standard_normal((200, 4)).astype(np.float32)
+        y = (2 * X[:, 0] + X[:, 1] ** 2).astype(np.float32)
+        reg = XGBRegressor(
+            n_estimators=100,
+            num_parallel_tree=3,
+            max_depth=3,
+            learning_rate=0.5,
+            early_stopping_rounds=3,
+        )
+        reg.fit(X[:150], y[:150], eval_set=[(X[150:], y[150:])], verbose=False)
+        self.assertLess(reg.best_iteration + 1, reg.get_booster().num_boosted_rounds())
+
+        onx = to_onnx(reg, (X,), target_opset=21)
+        predictions = ExtendedReferenceEvaluator(onx).run(None, {"X": X})[0]
+        expected = reg.predict(X).astype(np.float32).reshape(-1, 1)
+        self.assertEqualArray(expected, predictions, atol=1e-4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

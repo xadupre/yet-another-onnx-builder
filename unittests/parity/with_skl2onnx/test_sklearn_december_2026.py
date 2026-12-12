@@ -1,7 +1,7 @@
 import unittest
 import numpy as np
 from onnx_light.onnx import TensorProto, helper, shape_inference
-from sklearn.datasets import load_breast_cancer, load_digits, load_iris
+from sklearn.datasets import load_breast_cancer, load_digits, load_iris, load_wine
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import (
     ExtraTreesClassifier,
@@ -39,7 +39,7 @@ from unittests.parity.with_skl2onnx._common import TARGET_OPSET
 
 
 class TestSklearnDecember2026(ExtTestCase):
-    """Checks the sklearn-onnx regressions merged from December 1 to 8, 2026."""
+    """Checks the sklearn-onnx regressions merged from December 1 to 12, 2026."""
 
     def _run_model(self, estimator, example, query, target_opset=TARGET_OPSET, options=None):
         graph = to_onnx(estimator, (example,), target_opset=target_opset, convert_options=options)
@@ -738,6 +738,60 @@ class TestSklearnDecember2026(ExtTestCase):
                     self._check_transform(
                         Normalizer(norm=norm).fit(x), x[:1], x, target_opset=opset
                     )
+
+    def test_polynomial_features_bias_only(self):
+        # onnx/sklearn-onnx#1284
+        for dtype in (np.float32, np.float64, np.int64):
+            x = np.array([[0, 2], [3, -4], [5, 6]], dtype=dtype)
+            for degree, interaction_only in ((0, False), ((0, 0), False), ((3, 3), True)):
+                model = PolynomialFeatures(degree=degree, interaction_only=interaction_only).fit(
+                    x
+                )
+                for opset in (9, 18, TARGET_OPSET):
+                    with self.subTest(dtype=dtype, degree=degree, opset=opset):
+                        _, results = self._run_model(model, x, x, target_opset=opset)
+                        expected = model.transform(x)
+                        for backend, actual in results:
+                            with self.subTest(backend=backend):
+                                self.assertEqual(actual[0].dtype, expected.dtype)
+                                self.assertEqual(actual[0].shape, (x.shape[0], 1))
+                                np.testing.assert_array_equal(actual[0], expected)
+
+    def test_decision_tree_multioutput_nan(self):
+        # onnx/sklearn-onnx#1333
+        x = np.array([[0], [1], [2], [3], [np.nan], [np.nan]], dtype=np.float32)
+        y = np.array([[0, 1], [0, 1], [1, 0], [1, 0], [0, 1], [0, 1]])
+        model = DecisionTreeClassifier(max_depth=1, random_state=0).fit(x, y)
+        self.assertEqual(model.tree_.missing_go_to_left[0], 1)
+        query = np.array([[np.nan], [0], [3]], dtype=np.float32)
+        _, results = self._run_model(model, x, query)
+        for backend, actual in results:
+            with self.subTest(backend=backend):
+                np.testing.assert_array_equal(actual[0], model.predict(query))
+                np.testing.assert_allclose(
+                    actual[1], np.stack(model.predict_proba(query)), atol=1e-6
+                )
+
+    def test_stacking_classifier_predict_features(self):
+        # onnx/sklearn-onnx#1337
+        x, y = load_wine(return_X_y=True)
+        x = x.astype(np.float32)
+        y = 10 + 5 * y
+        for passthrough in (False, True):
+            model = StackingClassifier(
+                estimators=[
+                    ("shallow", DecisionTreeClassifier(max_depth=2, random_state=0)),
+                    ("deep", DecisionTreeClassifier(max_depth=4, random_state=0)),
+                ],
+                final_estimator=DecisionTreeClassifier(max_depth=3, random_state=0),
+                stack_method="predict",
+                passthrough=passthrough,
+            ).fit(x, y)
+            _, results = self._run_model(model, x[:1], x)
+            for backend, actual in results:
+                with self.subTest(passthrough=passthrough, backend=backend):
+                    np.testing.assert_array_equal(actual[0], model.predict(x))
+                    np.testing.assert_allclose(actual[1], model.predict_proba(x), atol=1e-6)
 
 
 if __name__ == "__main__":
