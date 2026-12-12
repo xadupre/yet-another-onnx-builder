@@ -3,7 +3,17 @@ from typing import Dict, List, Tuple
 import numpy as np
 from yobx._onnx_shim import onnx
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.ensemble import (
+    AdaBoostClassifier,
+    ExtraTreesClassifier,
+    GradientBoostingClassifier,
+    HistGradientBoostingClassifier,
+    RandomForestClassifier,
+)
 from sklearn.isotonic import IsotonicRegression
+from sklearn.pipeline import Pipeline
+from sklearn.svm import NuSVC, SVC
+from sklearn.tree import DecisionTreeClassifier, ExtraTreeClassifier
 
 from ...helpers.onnx_helper import np_dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
 from ...typing import GraphBuilderExtendedProtocol
@@ -392,6 +402,29 @@ def _temperature_dtype(calibrator, dtype: np.dtype) -> np.dtype:
     return np.dtype(np.float64)
 
 
+def _sigmoid_response_dtype(base_est, dtype: np.dtype) -> np.dtype:
+    """Returns the dtype of the estimator's probability response."""
+    base_est = unwrap_frozen_estimator(base_est)
+    if isinstance(base_est, Pipeline):
+        base_est = unwrap_frozen_estimator(base_est.steps[-1][1])
+    if isinstance(
+        base_est,
+        (
+            AdaBoostClassifier,
+            DecisionTreeClassifier,
+            ExtraTreeClassifier,
+            ExtraTreesClassifier,
+            GradientBoostingClassifier,
+            HistGradientBoostingClassifier,
+            NuSVC,
+            RandomForestClassifier,
+            SVC,
+        ),
+    ):
+        return np.dtype(np.float64)
+    return dtype
+
+
 @register_sklearn_converter(CalibratedClassifierCV)
 def sklearn_calibrated_classifier_cv(
     g: GraphBuilderExtendedProtocol,
@@ -509,13 +542,19 @@ def sklearn_calibrated_classifier_cv(
         fold_dtype = (
             _temperature_dtype(calibrators[0], dtype) if method == "temperature" else dtype
         )
+        if (
+            prefer_proba
+            and method == "sigmoid"
+            and hasattr(unwrap_frozen_estimator(base_est), "predict_proba")
+        ):
+            fold_dtype = _sigmoid_response_dtype(base_est, dtype)
         predictions, uses_proba = _get_base_predictions(
             g, sts, base_est, X, fold_dtype, n_classes, fold_name, prefer_proba
         )
         if prefer_proba and uses_proba and method == "sigmoid":
-            probabilities = _clip_probabilities(g, predictions, dtype, fold_name)
+            probabilities = _clip_probabilities(g, predictions, fold_dtype, fold_name)
             complement = g.op.Sub(
-                np.array([1], dtype=dtype), probabilities, name=f"{fold_name}_one_minus_p"
+                np.array([1], dtype=fold_dtype), probabilities, name=f"{fold_name}_one_minus_p"
             )
             odds = g.op.Div(probabilities, complement, name=f"{fold_name}_odds")
             predictions = g.op.Log(odds, name=f"{fold_name}_logit")
@@ -534,12 +573,12 @@ def sklearn_calibrated_classifier_cv(
         elif is_binary:
             # predictions: (N,) — the single raw score / positive-class prob.
             cal_prob = _apply_calibrator(
-                g, predictions, calibrators[0], dtype, f"{fold_name}_cal0"
+                g, predictions, calibrators[0], fold_dtype, f"{fold_name}_cal0"
             )  # (N,)
 
             # Reconstruct [1 - cal_prob, cal_prob] → (N, 2).
             one_minus = g.op.Sub(
-                np.array([1], dtype=dtype), cal_prob, name=f"{fold_name}_one_minus"
+                np.array([1], dtype=fold_dtype), cal_prob, name=f"{fold_name}_one_minus"
             )
             cal_2d_0 = g.op.Unsqueeze(
                 one_minus, np.array([1], dtype=np.int64), name=f"{fold_name}_unsq0"
@@ -563,7 +602,7 @@ def sklearn_calibrated_classifier_cv(
                     name=f"{fold_name}_pred_k{k}",
                 )
                 cal_k = _apply_calibrator(
-                    g, pred_k, calibrator, dtype, f"{fold_name}_cal_k{k}"
+                    g, pred_k, calibrator, fold_dtype, f"{fold_name}_cal_k{k}"
                 )  # (N,)
                 cal_k_2d = g.op.Unsqueeze(
                     cal_k, np.array([1], dtype=np.int64), name=f"{fold_name}_unsq_k{k}"
@@ -579,14 +618,16 @@ def sklearn_calibrated_classifier_cv(
                 keepdims=1,
                 name=f"{fold_name}_row_sum",
             )  # (N, 1)
-            zero_sum = g.op.Equal(row_sum, np.array(0, dtype=dtype), name=f"{fold_name}_zero_sum")
+            zero_sum = g.op.Equal(
+                row_sum, np.array(0, dtype=fold_dtype), name=f"{fold_name}_zero_sum"
+            )
             denominator = g.op.Where(
-                zero_sum, np.array(1, dtype=dtype), row_sum, name=f"{fold_name}_denominator"
+                zero_sum, np.array(1, dtype=fold_dtype), row_sum, name=f"{fold_name}_denominator"
             )
             normalized = g.op.Div(fold_proba_unnorm, denominator, name=f"{fold_name}_divide")
             fold_proba = g.op.Where(
                 zero_sum,
-                np.array(1 / n_classes, dtype=dtype),
+                np.array(1 / n_classes, dtype=fold_dtype),
                 normalized,
                 name=f"{fold_name}_norm",
             )
