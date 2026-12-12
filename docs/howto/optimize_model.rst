@@ -98,7 +98,7 @@ legacy Python pattern group or a custom pattern object is supplied.
 How to inspect what the optimizer did
 -------------------------------------
 
-Calling :meth:`to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>` with
+Calling :meth:`to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>` with
 ``return_optimize_report=True`` returns an artifact whose report contains one
 row per native rewrite, with timings and the number of nodes added or removed.
 The rows can be aggregated with :mod:`pandas` to get a per-pattern summary.

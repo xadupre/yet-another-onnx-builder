@@ -1,4 +1,4 @@
-from ..helpers import string_sig
+from ...helpers import string_sig
 
 
 class FunctionOptions:

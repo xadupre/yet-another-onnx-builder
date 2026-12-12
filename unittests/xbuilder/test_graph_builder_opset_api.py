@@ -1,6 +1,6 @@
 """
 Tests for the opset query API (``main_opset``, ``get_opset``, ``set_opset``)
-on :class:`~yobx.xbuilder.GraphBuilder`.
+on :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 
 This validates the API described in ``docs/design/sklearn/expected_api.rst``
 under the "Opset API" section.
@@ -8,11 +8,11 @@ under the "Opset API" section.
 
 import unittest
 from yobx.ext_test_case import ExtTestCase
-from yobx.xbuilder import GraphBuilder
+from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 
 class TestGraphBuilderOpsetApi(ExtTestCase):
-    """Validates opset API on :class:`~yobx.xbuilder.GraphBuilder`."""
+    """Validates opset API on :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`."""
 
     # ------------------------------------------------------------------
     # main_opset

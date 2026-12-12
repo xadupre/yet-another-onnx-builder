@@ -45,11 +45,11 @@ def _make_llama_attention(
 
 def _to_model(attn, hs, cos, sin, mask=None, target_opset=22):
     """
-    Convenience wrapper: creates a :class:`~yobx.xbuilder.GraphBuilder`,
+    Convenience wrapper: creates a :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`,
     declares graph inputs, calls :func:`llama_attention_to_onnx`, declares
     the graph output, and returns the resulting :class:`onnx.ModelProto`.
     """
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
     from yobx.torch.in_transformers.classes.llama_attention import llama_attention_to_onnx
     from yobx.torch.torch_helper import torch_dtype_to_onnx_dtype
 
@@ -473,7 +473,7 @@ class TestLlamaAttentionConverter(ExtTestCase):
 
     def test_com_microsoft_output_metadata(self):
         """Preserves contrib output types and shapes before downstream inference."""
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.torch.in_transformers.classes.llama_attention import llama_attention_to_onnx
         from yobx.torch.torch_helper import torch_dtype_to_onnx_dtype
 

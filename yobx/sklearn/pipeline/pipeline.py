@@ -2,7 +2,7 @@ from typing import Tuple, Dict, List, Optional, Union
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline, FeatureUnion
 from ...typing import GraphBuilderExtendedProtocol
-from ...xbuilder import FunctionOptions
+from ...builder.onnxlight import FunctionOptions
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ..sklearn_helper import get_output_names
 from ..convert import wrap_step_as_function, wrap_step
@@ -25,16 +25,16 @@ def sklearn_pipeline(
     The converter iterates over the pipeline steps and chains each step's
     converter output into the next step's input.  Intermediate tensor names
     are generated with
-    :meth:`GraphBuilder.unique_name <yobx.xbuilder.GraphBuilder.unique_name>`
+    :meth:`GraphBuilder.unique_name <yobx.builder.onnxlight.OnnxLightGraphBuilder.unique_name>`
     to avoid collisions.
 
-    When ``sts`` contains a :class:`~yobx.xbuilder.FunctionOptions`
+    When ``sts`` contains a :class:`~yobx.builder.onnxlight.FunctionOptions`
     under the ``_FUNCTION_OPTIONS_KEY`` key each step is exported as a
     separate ONNX local function instead of being inlined into the graph.
 
     :param g: the graph builder to add nodes to
     :param sts: shapes and types defined by :epkg:`scikit-learn`; also carries
-        an optional :class:`~yobx.xbuilder.FunctionOptions` value under
+        an optional :class:`~yobx.builder.onnxlight.FunctionOptions` value under
         the key :data:`~yobx.sklearn.convert._FUNCTION_OPTIONS_KEY`
     :param outputs: desired output tensor names for the pipeline result
     :param estimator: a fitted :class:`sklearn.pipeline.Pipeline`

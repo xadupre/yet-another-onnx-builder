@@ -217,7 +217,7 @@ def _to_onnx(*args, exporter: str = "yobx", **kwargs):
     model_id = kwargs.pop("model_id", None)
     config_overrides = kwargs.pop("config_overrides", None)
     if exporter == "yobx":
-        from ..xbuilder import OptimizationOptions
+        from ..builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
         from . import to_onnx
 
         new_kwargs = {}

@@ -12,7 +12,7 @@ and always produces a graph that is valid for the chosen opset.
 
 :class:`~yobx.builder.spox.SpoxGraphBuilder` implements the same
 :class:`~yobx.typing.GraphBuilderExtendedProtocol` as the default
-:class:`~yobx.xbuilder.GraphBuilder`, but delegates every operator
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`, but delegates every operator
 construction call to the corresponding :epkg:`spox` opset module.
 Existing :mod:`yobx.sklearn` converters work without modification: the
 only change is passing ``builder_cls=SpoxGraphBuilder`` to

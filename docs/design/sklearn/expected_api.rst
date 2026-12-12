@@ -5,7 +5,7 @@ Expected API
 ============
 
 :func:`yobx.sklearn.to_onnx` accepts a ``builder_cls`` parameter that
-defaults to :class:`yobx.xbuilder.GraphBuilder`.  Any object can be
+defaults to :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder`.  Any object can be
 substituted as long as it exposes the two-part API described on this page.
 
 The API is split into two groups that mirror the cross-references used in
@@ -16,7 +16,7 @@ the source code:
 * **Shape / type API** (:ref:`builder-api`) — methods to attach and query
   shape and type metadata on intermediate tensors.
 
-The native :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>` implements
+The native :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>` implements
 this API using ``onnx-light``. The historical onnxscript and spox bridges
 are retired because they require the removed reference ONNX dependency.
 
@@ -75,14 +75,14 @@ Minimal example
 
 The snippet below builds the same ``Sub`` / ``Div`` graph emitted by the
 ``StandardScaler`` converter, using the default
-:class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`:
+:class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`:
 
 .. runpython::
     :showcode:
 
     import numpy as np
     from yobx._onnx_shim import onnx
-    from yobx.xbuilder import GraphBuilder, OptimizationOptions
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder, OnnxLightOptimizationOptions as OptimizationOptions
     from yobx.helpers.onnx_helper import pretty_onnx
 
     TFLOAT = onnx.TensorProto.FLOAT
@@ -149,7 +149,7 @@ version with ``g.get_opset(domain)``.
 .. code-block:: python
 
     from yobx.typing import GraphBuilderExtendedProtocol
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     def convert_my_estimator(g: GraphBuilderExtendedProtocol, sts, outputs, estimator, X):
         # Read the main opset to pick the right operator variant.
@@ -249,7 +249,7 @@ The canonical pattern at the end of every converter is:
     return result
 
 The helper :meth:`set_type_shape_unary_op
-<yobx.xbuilder.GraphBuilder.set_type_shape_unary_op>` combines the three
+<yobx.builder.onnxlight.OnnxLightGraphBuilder.set_type_shape_unary_op>` combines the three
 ``set_*`` calls into one call.
 
 Convert Options
@@ -370,7 +370,7 @@ Alternative implementations
 Any class that satisfies the two-part API above can be passed as
 ``builder_cls`` and must return native ``onnx-light`` protobufs.
 The supported implementation is
-:class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`, which includes native
+:class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`, which includes native
 optimization passes. The following example selects it explicitly:
 
 .. runpython::
@@ -380,7 +380,7 @@ optimization passes. The following example selects it explicitly:
     from yobx._onnx_shim import onnx
     from sklearn.preprocessing import StandardScaler
     from yobx.sklearn import to_onnx
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
     from yobx.helpers.onnx_helper import pretty_onnx
 
     rng = np.random.default_rng(0)
@@ -398,5 +398,5 @@ optimization passes. The following example selects it explicitly:
     a custom converter.
 
     :ref:`l-design-graph-builder` — the full :class:`GraphBuilder
-    <yobx.xbuilder.GraphBuilder>` reference, including optimization
+    <yobx.builder.onnxlight.OnnxLightGraphBuilder>` reference, including optimization
     passes and dynamic shapes.

@@ -7,7 +7,7 @@ Alternative GraphBuilderExtendedProtocol
 :class:`GraphBuilderExtendedProtocol <yobx.typing.GraphBuilderExtendedProtocol>`
 is the interface that every graph builder used by the :mod:`yobx.sklearn`
 converters must satisfy. The supported implementation is
-:class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`, which builds graphs using
+:class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`, which builds graphs using
 native ``onnx-light`` protobuf objects, shape inference, and optimization.
 
 The historical
@@ -32,7 +32,7 @@ Selecting the native builder
 ============================
 
 The ``builder_cls`` argument selects the implementation explicitly.
-Passing :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>` is equivalent
+Passing :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>` is equivalent
 to using the default converter configuration.
 
 .. runpython::
@@ -42,7 +42,7 @@ to using the default converter configuration.
     from yobx._onnx_shim import onnx
     from sklearn.preprocessing import StandardScaler
     from yobx.sklearn import to_onnx
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
     from yobx.helpers.onnx_helper import pretty_onnx
 
     rng = np.random.default_rng(0)
@@ -67,7 +67,7 @@ The same native implementation handles complete pipelines through
     from sklearn.pipeline import Pipeline
     from sklearn.linear_model import LogisticRegression
     from yobx.sklearn import to_onnx
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
     from yobx.helpers.onnx_helper import pretty_onnx
 
     rng = np.random.default_rng(0)

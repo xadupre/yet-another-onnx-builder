@@ -29,7 +29,7 @@ A converter follows the same contract as all built-in ones:
 ================  =====================================================
 Parameter         Description
 ================  =====================================================
-``g``             :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>` —
+``g``             :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>` —
                   call ``g.op.<OpType>(…)`` to emit ONNX nodes.
 ``sts``           ``Dict`` of metadata (empty ``{}`` in the default
                   path; reserved for future shape propagation).
@@ -172,7 +172,7 @@ means you no longer have to pass ``extra_converters`` at every call site:
     from sklearn.base import BaseEstimator, TransformerMixin
     from yobx.sklearn.register import register_sklearn_converter
     from yobx.typing import GraphBuilderExtendedProtocol
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 
     class ScaleByConstant(TransformerMixin, BaseEstimator):

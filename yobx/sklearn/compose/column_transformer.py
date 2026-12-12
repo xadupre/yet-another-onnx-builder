@@ -4,7 +4,7 @@ from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline, FeatureUnion
 from sklearn.preprocessing import FunctionTransformer
 from ...typing import GraphBuilderExtendedProtocol
-from ...xbuilder import FunctionOptions
+from ...builder.onnxlight import FunctionOptions
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ..convert import wrap_step_as_function, wrap_step
 

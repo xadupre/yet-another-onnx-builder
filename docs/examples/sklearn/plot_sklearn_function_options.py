@@ -13,7 +13,7 @@ or to target a runtime that supports ONNX local functions natively.
 
 The ``function_options`` argument of :func:`yobx.sklearn.to_onnx` lets you
 wrap each estimator's conversion as a separate **ONNX local function** inside
-the model proto.  Pass a :class:`~yobx.xbuilder.FunctionOptions` instance to
+the model proto.  Pass a :class:`~yobx.builder.onnxlight.FunctionOptions` instance to
 enable the feature:
 
 * Every *leaf* estimator becomes an ONNX ``FunctionProto`` whose name is the
@@ -37,7 +37,7 @@ from sklearn.preprocessing import MinMaxScaler, StandardScaler
 
 from yobx.doc import plot_dot
 from yobx.sklearn import to_onnx
-from yobx.xbuilder import FunctionOptions
+from yobx.builder.onnxlight import FunctionOptions
 
 # %%
 # 1. Build and fit the models
@@ -80,7 +80,7 @@ pipe_ct = Pipeline(
 # 2. Create FunctionOptions
 # --------------------------
 #
-# :class:`~yobx.xbuilder.FunctionOptions` controls how functions are created:
+# :class:`~yobx.builder.onnxlight.FunctionOptions` controls how functions are created:
 #
 # * ``name`` — a placeholder name that is required by the class but overridden
 #   per estimator (each function gets the estimator's class name).

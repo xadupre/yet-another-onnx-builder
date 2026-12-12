@@ -1,7 +1,7 @@
 from typing import Callable, List, Optional, Tuple, Union
 from sklearn.base import BaseEstimator
 from .graph_builder import SklearnOnnxLightGraphBuilder
-from ..xbuilder.function_options import FunctionOptions
+from ..builder.onnxlight import FunctionOptions
 from .sklearn_helper import get_output_names, TraceableMixin
 
 
@@ -30,7 +30,7 @@ def wrap_step_as_function(
     ONNX local function registered in *g*.
 
     :param g: the main graph builder
-    :param fopts: :class:`~yobx.xbuilder.FunctionOptions` carrying the target
+    :param fopts: :class:`~yobx.builder.onnxlight.FunctionOptions` carrying the target
         domain and other options; the ``name`` field is ignored — the function
         name is always derived from the estimator's class name
     :param estimator: the fitted estimator to convert

@@ -8,7 +8,7 @@ import numpy as np
 from .. import DEFAULT_TARGET_OPSET
 from ..container import ExportArtifact
 from ..helpers.onnx_helper import np_dtype_to_tensor_dtype
-from ..xbuilder import GraphBuilder
+from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ._lowerings import DynamicSources, lower_jaxpr
 
 

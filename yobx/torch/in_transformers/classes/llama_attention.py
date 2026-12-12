@@ -1,8 +1,9 @@
 """
 Direct ONNX converter for `transformers.models.llama.modeling_llama.LlamaAttention`.
 
-This converter appends ONNX nodes to an existing :class:`~yobx.xbuilder.GraphBuilder`
-from a fitted `transformers.models.llama.modeling_llama.LlamaAttention` module,
+This converter appends ONNX nodes to an existing
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` from a fitted
+`transformers.models.llama.modeling_llama.LlamaAttention` module,
 without going through :func:`torch.export.export`.
 
 Three computation backends are supported, selected automatically based on
@@ -53,7 +54,7 @@ Example:
     from onnx_light.onnx import TensorProto
     from transformers import LlamaConfig
     from transformers.models.llama.modeling_llama import LlamaAttention
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
     from yobx.torch.in_transformers.models import llama_attention_to_onnx
 
     config = LlamaConfig(
@@ -500,7 +501,7 @@ def llama_attention_to_onnx(
     Example::
 
         from onnx_light.onnx import TensorProto
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         from yobx.torch.in_transformers.models import llama_attention_to_onnx
 
         g = GraphBuilder({"": 22}, verbose=0)

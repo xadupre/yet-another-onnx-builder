@@ -70,7 +70,7 @@ def _transpose_last_two(
 ) -> str:
     """Emit an ONNX ``Transpose`` node that swaps the last two dimensions of *inp*.
 
-    :param g: the active :class:`~yobx.xbuilder.GraphBuilder` instance used to
+    :param g: the active :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` instance used to
         emit ONNX nodes.
     :param name: base name for the new ONNX node (typically the TF op name).
     :param inp: the TF input tensor whose last two axes are to be swapped;
@@ -99,7 +99,7 @@ def convert_matmul(
     """
     Converts TF ``MatMul`` / ``BatchMatMulV2`` / ``BatchMatMul`` → ONNX ``MatMul``.
 
-    :param g: the active :class:`~yobx.xbuilder.GraphBuilder` instance.
+    :param g: the active :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` instance.
     :param sts: metadata dictionary (unused, always ``{}``).
     :param outputs: list of pre-allocated output tensor names; ``outputs[0]``
         receives the result of the multiplication.

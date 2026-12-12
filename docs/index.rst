@@ -42,7 +42,7 @@ to `ONNX <https://onnx.ai>`_ format and manipulating ONNX graphs programmaticall
 It can export from many libraries. Each converters relies on a common GraphBuilder API
 (:class:`~yobx.typing.GraphBuilderExtendedProtocol`)
 to build the final ONNX model. The default implementation,
-:class:`~yobx.xbuilder.GraphBuilder`, uses :epkg:`onnx-light` for native graph
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`, uses :epkg:`onnx-light` for native graph
 construction, pattern optimization, and symbolic shape inference.
 It can also be replaced by an implementation of your own that satisfies
 the protocol and returns native onnx-light protobufs.

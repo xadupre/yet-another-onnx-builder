@@ -9,7 +9,7 @@ import onnx_light.onnx.numpy_helper as onh
 from onnx_light.onnx import TensorProto
 from onnx_light.onnx.helper import make_tensor
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
-from ...xbuilder.graph_builder import GraphBuilder
+from ...builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 T = str
 

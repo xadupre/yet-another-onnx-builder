@@ -132,9 +132,9 @@ class GraphBuilderProtocol(Protocol):
     """Protocol describing the expected API for graph builders.
 
     Any class that implements this protocol can be used as a graph builder
-    when converting models to ONNX format.  Both :class:`yobx.xbuilder.GraphBuilder`
-    and :class:`yobx.builder.onnxscript.OnnxScriptGraphBuilder` satisfy this
-    protocol.
+    when converting models to ONNX format.  Both
+    :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` and
+    :class:`yobx.builder.onnxscript.OnnxScriptGraphBuilder` satisfy this protocol.
 
     Builders whose ``to_onnx`` method accepts ``return_optimize_report`` can
     declare ``supports_optimization_report = True``. Converters then forward
@@ -380,8 +380,8 @@ class GraphBuilderProtocol(Protocol):
 class OpsetProtocol(Protocol):
     """Protocol describing the API of an opset helper object.
 
-    Both :class:`~yobx.xbuilder.graph_builder_opset.Opset` (used by
-    :class:`~yobx.xbuilder.GraphBuilder`) and the internal opset helper
+    Both :class:`~yobx.builder.onnxlight.bridge_graph_builder.OnnxLightGraphBuilderOpset`
+    (used by :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`) and the internal opset helper
     in :class:`~yobx.builder.onnxscript.OnnxScriptGraphBuilder` satisfy this
     protocol.
 
@@ -409,7 +409,7 @@ class GraphBuilderExtendedProtocol(GraphBuilderProtocol, Protocol):
     shape/type inference for common operator patterns.
 
     This protocol extends :class:`GraphBuilderProtocol` with additional methods
-    present on :class:`yobx.xbuilder.GraphBuilder` and
+    present on :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` and
     :class:`yobx.builder.onnxscript.OnnxScriptGraphBuilder` that are useful for
     advanced graph construction:
 

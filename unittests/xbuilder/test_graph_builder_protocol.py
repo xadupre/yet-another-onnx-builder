@@ -1,7 +1,7 @@
 """
 Tests for the :class:`~yobx.typing.GraphBuilderProtocol`.
 
-Verifies that both :class:`~yobx.xbuilder.GraphBuilder` and
+Verifies that both :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` and
 :class:`~yobx.builder.onnxscript.OnnxScriptGraphBuilder` satisfy the protocol
 via ``isinstance`` checks (``runtime_checkable`` is *not* used for
 :class:`GraphBuilderProtocol` because Protocol's structural check only covers
@@ -18,25 +18,19 @@ from yobx.typing import (
     OpsetProtocol,
 )
 from yobx.ext_test_case import ExtTestCase, requires_onnxscript
-from yobx.xbuilder import GraphBuilder
+from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
 TFLOAT = TensorProto.FLOAT
 
 
 class TestGraphBuilderProtocolExists(ExtTestCase):
-    """Protocol class is importable from both yobx.typing and yobx.xbuilder."""
+    """Protocol classes are defined in yobx.typing."""
 
     def test_import_from_typing(self):
         self.assertIsNotNone(GraphBuilderProtocol)
 
-    def test_import_from_xbuilder(self):
-        self.assertIs(GraphBuilderProtocol, GraphBuilderProtocol)
-
     def test_extended_import_from_typing(self):
         self.assertIsNotNone(GraphBuilderExtendedProtocol)
-
-    def test_extended_import_from_xbuilder(self):
-        self.assertIs(GraphBuilderExtendedProtocol, GraphBuilderExtendedProtocol)
 
     def test_protocol_has_required_methods(self):
         required = [
@@ -404,11 +398,6 @@ class TestGraphBuilderTorchProtocol(ExtTestCase):
 
     def test_import_from_typing(self):
         self.assertIsNotNone(GraphBuilderTorchProtocol)
-
-    def test_import_from_xbuilder(self):
-        from yobx.xbuilder import GraphBuilderTorchProtocol as T
-
-        self.assertIs(T, GraphBuilderTorchProtocol)
 
     def test_is_subprotocol_of_extended(self):
         # GraphBuilderTorchProtocol must list GraphBuilderExtendedProtocol in

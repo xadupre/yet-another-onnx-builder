@@ -5,7 +5,7 @@ from yobx.ext_test_case import ExtTestCase, requires_torch, requires_onnxruntime
 from yobx.reference import ExtendedReferenceEvaluator
 from yobx.torch import ExportOptions
 from yobx.torch.interpreter import to_onnx
-from yobx.xbuilder import OptimizationOptions
+from yobx.builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
 
 
 class TestOnnxExportShape(ExtTestCase):

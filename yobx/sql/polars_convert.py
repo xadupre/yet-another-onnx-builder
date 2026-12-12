@@ -27,7 +27,7 @@ import numpy as np
 
 from .. import DEFAULT_TARGET_OPSET
 from ..container import ExportArtifact
-from ..xbuilder import GraphBuilder
+from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from .coverage import not_implemented_error
 from .sql_convert import sql_to_onnx
 
@@ -464,7 +464,7 @@ def lazyframe_to_onnx(
     :param target_opset: ONNX opset version to target (default:
         :data:`yobx.DEFAULT_TARGET_OPSET`).
     :param builder_cls: the graph-builder class (or factory callable) to use.
-        Defaults to :class:`~yobx.xbuilder.GraphBuilder`.
+        Defaults to :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
     :param filename: if set, the exported ONNX model is saved to this path and
         the :class:`~yobx.container.ExportReport` is written as a companion
         Excel file (same base name with ``.xlsx`` extension).

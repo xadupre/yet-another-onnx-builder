@@ -6,8 +6,8 @@ from sklearn.utils.validation import check_is_fitted
 from .. import DEFAULT_TARGET_OPSET
 from ..typing import ConvertOptionsProtocol
 from ..container import ExportArtifact
-from ..xbuilder import OptimizationOptions
-from ..xbuilder.function_options import FunctionOptions
+from ..builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
+from ..builder.onnxlight import FunctionOptions
 from ..helpers.to_onnx_helper import register_inputs
 from .register import get_sklearn_converter, sklearn_exportable_methods
 from .sklearn_helper import get_output_names
@@ -69,7 +69,7 @@ def to_onnx(
         may include optimized kernels specific to :epkg:`onnxruntime`.
     :param verbose: verbosity
     :param builder_cls: by default the graph builder is a
-        :class:`yobx.xbuilder.GraphBuilder` but any builder can
+        :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` but any builder can
         be used as long it implements the apis :ref:`builder-api`
         and :ref:`builder-api-make`
     :param extra_converters: optional mapping from estimator type to converter
@@ -82,7 +82,7 @@ def to_onnx(
         as external data
     :param external_threshold: if ``large_model`` is True, every tensor whose
         element count exceeds this threshold is stored as external data
-    :param function_options: when a :class:`~yobx.xbuilder.FunctionOptions`
+    :param function_options: when a :class:`~yobx.builder.onnxlight.FunctionOptions`
         is provided every non-container estimator is exported as a separate ONNX
         local function.  :class:`~sklearn.pipeline.Pipeline` and
         :class:`~sklearn.compose.ColumnTransformer` are treated as
@@ -90,7 +90,7 @@ def to_onnx(
         wrapped as a function instead of the container itself.  Function
         names for each step are always derived from the estimator's class
         name; the ``name`` field of the provided
-        :class:`~yobx.xbuilder.FunctionOptions` is not used by this helper
+        :class:`~yobx.builder.onnxlight.FunctionOptions` is not used by this helper
         to customize function naming.  Pass ``None`` (the default) to disable
         function wrapping and produce a flat graph.
         when *large_model* is True

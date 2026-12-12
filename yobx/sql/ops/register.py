@@ -18,7 +18,7 @@ as other converters in this package::
 
 where
 
-* *g* — the :class:`~yobx.xbuilder.GraphBuilder` to add ONNX nodes to.
+* *g* — the :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` to add ONNX nodes to.
 * *sts* — shape/type context dict (may be empty; forwarded verbatim).
 * *outputs* — the expected output column names (keys of the returned col_map).
 * *op* — the SQL operation object being converted.

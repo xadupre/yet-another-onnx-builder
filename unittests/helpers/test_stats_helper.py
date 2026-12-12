@@ -101,9 +101,9 @@ class TestStatsHelper(ExtTestCase):
     def test_model_statistics_from_graph_builder(self):
         """ModelStatistics accepts a GraphBuilderExtendedProtocol directly."""
         try:
-            from yobx.xbuilder import GraphBuilder
+            from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
         except ImportError:
-            self.skipTest("yobx.xbuilder not available")
+            self.skipTest("onnx-light graph builder not available")
 
         gb = GraphBuilder(17)
         gb.make_tensor_input("X", TFLOAT, (4, 8))

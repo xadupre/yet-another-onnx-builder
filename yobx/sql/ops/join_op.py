@@ -9,7 +9,7 @@ from typing import Dict, List, Optional
 import numpy as np
 from onnx_light.onnx import TensorProto
 
-from ...xbuilder import GraphBuilder
+from ...builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ...xtracing.parse import JoinOp
 from .register import register_sql_op_converter
 

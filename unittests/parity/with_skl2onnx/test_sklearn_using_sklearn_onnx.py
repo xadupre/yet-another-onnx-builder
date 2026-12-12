@@ -13,7 +13,7 @@ class TestSklearnUsingSklearnOnnx(ExtTestCase):
         from typing import Dict, List, Tuple
         from yobx._onnx_shim import onnx
         from sklearn.neural_network import MLPClassifier
-        from yobx.xbuilder import FunctionOptions
+        from yobx.builder.onnxlight import FunctionOptions
         from skl2onnx import convert_sklearn
         from skl2onnx.common.data_types import DoubleTensorType, FloatTensorType
 

@@ -129,9 +129,12 @@ def decompose_einsum(
         model = graph.to_onnx("Z", *input_names, dtype=dtype, verbose=verbose, **kwargs)
 
     # Optimize: apply GraphBuilder pattern rewrites, identity removal, and
-    # constant folding.  Import deferred to avoid a circular import with
-    # yobx.xbuilder.
-    from yobx.xbuilder import GraphBuilder, OptimizationOptions
+    # constant folding. Import deferred to avoid a circular import with
+    # yobx.builder.onnxlight.
+    from yobx.builder.onnxlight import (
+        OnnxLightGraphBuilder as GraphBuilder,
+        OnnxLightOptimizationOptions as OptimizationOptions,
+    )
 
     gb = GraphBuilder(
         model, verbose=0, optimization_options=OptimizationOptions(patterns=patterns)

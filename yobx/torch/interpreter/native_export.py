@@ -11,7 +11,7 @@ from onnx_light.onnx import helper
 from ...builder.onnxlight import OnnxLightOptimizationOptions
 from ...container import ExportArtifact, FunctionPieces
 from ...helpers.mini_onnx_builder import proto_from_array
-from ...xbuilder.function_options import FunctionOptions
+from ...builder.onnxlight import FunctionOptions
 from ..export_options import ConvertingLibrary, ExportOptions, TracingMode
 from ..torch_helper import torch_dtype_to_onnx_dtype
 from .graph_builder import TorchOnnxLightGraphBuilder

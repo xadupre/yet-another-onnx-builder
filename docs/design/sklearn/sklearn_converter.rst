@@ -6,7 +6,7 @@ Sklearn Converter
 
 :func:`yobx.sklearn.to_onnx` converts a fitted :epkg:`scikit-learn`
 estimator into an :class:`onnx.ModelProto`.  The conversion is
-powered by :class:`yobx.xbuilder.GraphBuilder` and follows a
+powered by :class:`yobx.builder.onnxlight.OnnxLightGraphBuilder` and follows a
 **registry-based** design: each estimator class maps to a dedicated
 converter function that emits the required ONNX nodes.
 
@@ -32,13 +32,13 @@ High-level workflow
 2. It calls :func:`register_sklearn_converters
    <yobx.sklearn.register_sklearn_converters>` (idempotent) to populate
    the global registry on first use.
-3. It constructs a :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>` and
+3. It constructs a :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>` and
    declares one graph input per dummy array via
-   :meth:`make_tensor_input <yobx.xbuilder.GraphBuilder.make_tensor_input>`.
+   :meth:`make_tensor_input <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_input>`.
 4. It looks up the converter for ``type(estimator)`` and calls it.
 5. Each graph output is declared with
-   :meth:`make_tensor_output <yobx.xbuilder.GraphBuilder.make_tensor_output>`.
-6. :meth:`GraphBuilder.to_onnx <yobx.xbuilder.GraphBuilder.to_onnx>`
+   :meth:`make_tensor_output <yobx.builder.onnxlight.OnnxLightGraphBuilder.make_tensor_output>`.
+6. :meth:`GraphBuilder.to_onnx <yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx>`
    finalises and returns the model.
 
 .. runpython::
@@ -75,7 +75,7 @@ Pass a single class or a tuple of classes as the first argument:
 
     from yobx.sklearn.register import register_sklearn_converter
     from yobx.typing import GraphBuilderExtendedProtocol
-    from yobx.xbuilder import GraphBuilder
+    from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
     @register_sklearn_converter(MyEstimator)
     def convert_my_estimator(
@@ -108,7 +108,7 @@ Every converter follows the same contract:
 =============  =====================================================
 Parameter      Description
 =============  =====================================================
-``g``          :class:`GraphBuilder <yobx.xbuilder.GraphBuilder>`
+``g``          :class:`GraphBuilder <yobx.builder.onnxlight.OnnxLightGraphBuilder>`
                — call ``g.op.<OpType>(…)`` to emit ONNX nodes.
 ``sts``        unused
 ``outputs``    ``List[str]`` of pre-allocated output tensor names

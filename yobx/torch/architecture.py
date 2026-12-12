@@ -15,7 +15,7 @@ from onnx_light.onnx import helper
 from ..builder.onnxlight import OnnxLightGraphBuilder
 from ..container import ExportArtifact, ExtendedModelContainer
 from ..container.model_container import make_large_tensor_proto
-from ..xbuilder.function_options import FunctionOptions
+from ..builder.onnxlight import FunctionOptions
 from ._architecture_tracing import (
     _CompiledInvocation,
     _MetadataInterpreter,

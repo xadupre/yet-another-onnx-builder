@@ -4,7 +4,7 @@ from typing import Any, Dict, List
 import numpy as np
 from yobx.ext_test_case import ExtTestCase, requires_torch, skipif_ci_windows, ignore_warnings
 from yobx.reference import ExtendedReferenceEvaluator
-from yobx.xbuilder import GraphBuilder
+from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from yobx.torch import ExportOptions
 from yobx.torch.interpreter import to_onnx, Dispatcher
 

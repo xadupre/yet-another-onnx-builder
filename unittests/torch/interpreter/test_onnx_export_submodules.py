@@ -10,7 +10,7 @@ from yobx.ext_test_case import (
     requires_transformers,
     ignore_warnings,
 )
-from yobx.xbuilder import FunctionOptions
+from yobx.builder.onnxlight import FunctionOptions
 from yobx.torch.interpreter import to_onnx
 from yobx.reference import ExtendedReferenceEvaluator
 

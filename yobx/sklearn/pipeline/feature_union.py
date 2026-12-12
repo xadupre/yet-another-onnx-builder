@@ -2,7 +2,7 @@ from typing import Dict, List, Optional
 from sklearn.compose import ColumnTransformer
 from sklearn.pipeline import Pipeline, FeatureUnion
 from ...typing import GraphBuilderExtendedProtocol
-from ...xbuilder import FunctionOptions
+from ...builder.onnxlight import FunctionOptions
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ..convert import wrap_step_as_function, wrap_step
 
@@ -36,7 +36,7 @@ def sklearn_feature_union(
 
     :param g: the graph builder to add nodes to
     :param sts: shapes and types defined by :epkg:`scikit-learn`; also carries
-        an optional :class:`~yobx.xbuilder.FunctionOptions` value under
+        an optional :class:`~yobx.builder.onnxlight.FunctionOptions` value under
         the key :data:`~yobx.sklearn.convert._FUNCTION_OPTIONS_KEY`
     :param outputs: desired output tensor names for the union result
     :param estimator: a fitted :class:`sklearn.pipeline.FeatureUnion`

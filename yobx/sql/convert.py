@@ -20,7 +20,7 @@ from .. import DEFAULT_TARGET_OPSET
 from ..container import ExportArtifact
 from ..helpers.onnx_helper import np_dtype_to_tensor_dtype
 from ..helpers.to_onnx_helper import _dataframe_to_dtypes, _is_dataframe
-from ..xbuilder import GraphBuilder
+from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ..xtracing import TracedDataFrame, trace_dataframe, trace_numpy_function
 from .polars_convert import lazyframe_to_onnx
 from .sql_convert import sql_to_onnx, sql_to_onnx_graph  # noqa: F401 – re-exported
@@ -123,7 +123,7 @@ def dataframe_to_onnx(
         body via :class:`~yobx.xtracing.parse.FuncCallExpr` nodes if the
         traced function constructs them directly (advanced usage).
     :param builder_cls: graph-builder class or factory callable.  Defaults to
-        :class:`~yobx.xbuilder.GraphBuilder`.
+        :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
     :param filename: if set, the exported ONNX model is saved to this path and
         the :class:`~yobx.container.ExportReport` is written as a companion
         Excel file (same base name with ``.xlsx`` extension).
@@ -244,7 +244,7 @@ def trace_numpy_to_onnx(
     Trace a numpy function and return the equivalent ONNX model.
 
     This is the high-level entry point.  Internally it creates a fresh
-    :class:`~yobx.xbuilder.GraphBuilder`, registers the graph inputs derived
+    :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`, registers the graph inputs derived
     from the *inputs* sample arrays, delegates the actual tracing to
     :func:`~yobx.xtracing.tracing.trace_numpy_function`, registers the graph
     outputs, and exports to :class:`onnx.ModelProto`.
@@ -284,7 +284,7 @@ def trace_numpy_to_onnx(
         :attr:`~yobx.container.ExportArtifact.report` attribute populated with
         per-pattern optimization statistics
     :param builder_cls: graph-builder class or factory used for tracing.
-        Defaults to :class:`~yobx.xbuilder.GraphBuilder`.
+        Defaults to :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
     :return: an :class:`~yobx.container.ExportArtifact` representing the
         traced function.
 
@@ -480,7 +480,7 @@ def to_onnx(
             )
 
     :param builder_cls: the graph-builder class (or factory callable) to use.
-        Defaults to :class:`~yobx.xbuilder.GraphBuilder`.  Any class that
+        Defaults to :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.  Any class that
         implements the :ref:`builder-api` can be supplied here, e.g. a custom
         subclass that adds extra optimisation passes.
     :param filename: if set, the exported ONNX model is saved to this path and

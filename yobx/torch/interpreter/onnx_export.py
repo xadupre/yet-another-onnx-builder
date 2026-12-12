@@ -9,7 +9,10 @@ from onnx_light.onnx import ModelProto, ValueInfoProto
 from yobx.container.model_container import ModelContainer
 from ...container import ExportArtifact, ExportReport
 from ...helpers import string_type
-from ...xbuilder.graph_builder import OptimizationOptions, FunctionOptions
+from ...builder.onnxlight import (
+    OnnxLightOptimizationOptions as OptimizationOptions,
+    FunctionOptions,
+)
 from ..export_options import ConvertingLibrary, ExportOptions
 from .graph_builder import TorchOnnxLightGraphBuilder
 

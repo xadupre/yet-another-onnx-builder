@@ -671,7 +671,7 @@ class GraphTracer:
         :meth:`_handle_scan`), an ``aten.sym_size.int`` FX node is emitted so
         that the ONNX interpreter receives a proper ONNX tensor name rather than a
         raw symbolic string.  This is required by
-        :meth:`~yobx.xbuilder.graph_builder.GraphBuilder.make_shape_from_results`
+        :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.make_shape_from_results`
         for building the ``ConstantOfShape`` input in ``torch.zeros`` / ``torch.full``
         / ``torch.ones`` with dynamic sizes.
 

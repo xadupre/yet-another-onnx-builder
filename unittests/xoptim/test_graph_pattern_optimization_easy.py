@@ -14,7 +14,10 @@ from onnx_light import onnx
 from onnx_light.onnx import TensorProto, helper as oh, numpy_helper as onh
 from onnx_light.onnx.reference import ReferenceEvaluator
 from yobx.ext_test_case import ExtTestCase, requires_onnxruntime
-from yobx.xbuilder.graph_builder import GraphBuilder, OptimizationOptions
+from yobx.builder.onnxlight import (
+    OnnxLightGraphBuilder as GraphBuilder,
+    OnnxLightOptimizationOptions as OptimizationOptions,
+)
 
 TFLOAT = TensorProto.FLOAT
 TFLOAT16 = TensorProto.FLOAT16

@@ -40,9 +40,9 @@ The pipeline has three main stages:
    ``nostrict``, ``tracing``, ``new-tracing``, ``jit``, ``dynamo``, ``fake``, …).
 2. **Interpret** — :class:`~yobx.torch.interpreter.interpreter.FxGraphInterpreter`
    walks the FX graph node by node and emits the corresponding ONNX operators
-   into a :class:`~yobx.xbuilder.GraphBuilder`.
+   into a :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 3. **Optimise** — the accumulated ONNX graph is folded, simplified, and
-   serialised by :meth:`~yobx.xbuilder.GraphBuilder.to_onnx`.
+   serialised by :meth:`~yobx.builder.onnxlight.OnnxLightGraphBuilder.to_onnx`.
 
 The remaining pages in this section document supporting concerns: how custom
 pytree nodes must be registered before export (:ref:`l-design-flatten`), which

@@ -30,7 +30,7 @@ The conversion pipeline consists of two stages:
 
 2. **Emission** (:func:`~yobx.sql.sql_to_onnx`) — iterates over the
    operations in execution order and appends ONNX nodes to a
-   :class:`~yobx.xbuilder.GraphBuilder`.
+   :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 
 .. code-block:: text
 

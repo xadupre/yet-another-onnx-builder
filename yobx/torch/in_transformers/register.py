@@ -4,7 +4,7 @@ Registry for direct ONNX converters of Hugging Face *transformers* modules.
 This module provides a lightweight, class-keyed registry analogous to
 :mod:`yobx.sklearn.register`.  Each entry maps a *transformers* module
 class to a callable that appends the corresponding ONNX nodes to a
-:class:`~yobx.xbuilder.GraphBuilder`.
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 
 The registry is populated lazily via
 :func:`~yobx.torch.in_transformers.register_transformer_converters`, which

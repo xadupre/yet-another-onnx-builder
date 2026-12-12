@@ -142,7 +142,7 @@ class MockScope:
 
     Provides :meth:`get_unique_variable_name`, the only method called by
     typical skl2onnx converter functions.  Name uniqueness is guaranteed by
-    delegating to the :class:`~yobx.xbuilder.GraphBuilder` instance (*g*).
+    delegating to the :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` instance (*g*).
     """
 
     def __init__(self, g: GraphBuilderExtendedProtocol) -> None:
@@ -216,7 +216,7 @@ class MockContainer:
 
     Instead of accumulating nodes and initializers, this class delegates
     every :meth:`add_node` / :meth:`add_initializer` call directly to the
-    :class:`~yobx.xbuilder.GraphBuilder` (*g*) that was provided at
+    :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` (*g*) that was provided at
     construction time.
     """
 

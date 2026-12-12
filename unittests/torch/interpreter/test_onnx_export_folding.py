@@ -1,7 +1,7 @@
 import unittest
 from yobx.ext_test_case import ExtTestCase, requires_torch
 from yobx.torch.interpreter import to_onnx
-from yobx.xbuilder import OptimizationOptions
+from yobx.builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
 from yobx.reference import ExtendedReferenceEvaluator
 
 

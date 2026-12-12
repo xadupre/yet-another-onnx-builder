@@ -381,7 +381,7 @@ class TestSqlToOnnxReturnedModel(ExtTestCase):
     def test_builder_cls_used(self):
         """builder_cls should be instantiated instead of the default GraphBuilder."""
         from yobx.container import ExportArtifact
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         instantiated = []
 
@@ -401,7 +401,7 @@ class TestSqlToOnnxGraph(ExtTestCase):
 
     def _build_and_run(self, query, dtypes, feeds, *, right_dtypes=None):
         """Call sql_to_onnx_graph, finalise the model, run with reference evaluator."""
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         g = GraphBuilder(18, ir_version=10)
         out_names = sql_to_onnx_graph(g, None, [], query, dtypes, right_input_dtypes=right_dtypes)
@@ -411,7 +411,7 @@ class TestSqlToOnnxGraph(ExtTestCase):
 
     def test_returns_list_of_output_names(self):
         dtypes = {"a": np.float32, "b": np.float32}
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         g = GraphBuilder(18, ir_version=10)
         out_names = sql_to_onnx_graph(g, None, [], "SELECT a, b FROM t", dtypes)
@@ -443,7 +443,7 @@ class TestSqlToOnnxGraph(ExtTestCase):
     def test_existing_input_reused(self):
         """sql_to_onnx_graph must not duplicate an input already in the builder."""
         from onnx_light.onnx import TensorProto
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         g = GraphBuilder(18, ir_version=10)
         g.make_tensor_input("a", TensorProto.FLOAT, ("N",))
@@ -469,7 +469,7 @@ class TestSqlToOnnxGraph(ExtTestCase):
 
     def test_output_names_from_alias(self):
         """Output tensor names should reflect SELECT aliases when they don't conflict."""
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         g = GraphBuilder(18, ir_version=10)
         dtypes = {"a": np.float32, "b": np.float32}
@@ -479,7 +479,7 @@ class TestSqlToOnnxGraph(ExtTestCase):
 
     def test_output_names_fallback_on_collision(self):
         """When the alias conflicts with an input name, fall back to indexed name."""
-        from yobx.xbuilder import GraphBuilder
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 
         g = GraphBuilder(18, ir_version=10)
         dtypes = {"a": np.float32}
