@@ -9,6 +9,7 @@ Covers:
 
 import unittest
 import numpy as np
+from sklearn import linear_model
 from sklearn.linear_model import (
     ARDRegression,
     BayesianRidge,
@@ -186,6 +187,14 @@ class TestSklearnLinearRegressorConverters(ExtTestCase):
         X = np.array([[1, 2], [3, 4], [5, 6], [7, 8]], dtype=np.float32)
         y = np.array([1.0, 2.0, 3.0, 4.0])
         self._check_single_regressor(SGDRegressor(random_state=0, max_iter=2000), X, y)
+
+    def test_passive_aggressive_regressor(self):
+        estimator_type = getattr(linear_model, "PassiveAggressiveRegressor", None)
+        if estimator_type is None:
+            self.skipTest("PassiveAggressiveRegressor is unavailable")
+        X = np.array([[1, 2], [3, 4], [5, 6], [7, 8]], dtype=np.float32)
+        y = np.array([1.0, 2.0, 3.0, 4.0])
+        self._check_single_regressor(estimator_type(random_state=0), X, y)
 
     # --------------------------------------------------------------------- #
     # Multi-output regressors                                                #
@@ -368,6 +377,14 @@ class TestSklearnLinearClassifierConverters(ExtTestCase):
         """SGDClassifier with hinge loss (no predict_proba) → label only."""
         m = SGDClassifier(loss="hinge", random_state=0, max_iter=1000)
         self._check_label_only_classifier(m, self._X_multi, self._y_multi)
+
+    def test_passive_aggressive_classifier(self):
+        estimator_type = getattr(linear_model, "PassiveAggressiveClassifier", None)
+        if estimator_type is None:
+            self.skipTest("PassiveAggressiveClassifier is unavailable")
+        self._check_label_only_classifier(
+            estimator_type(random_state=0), self._X_bin, self._y_bin
+        )
 
     def test_sgd_classifier_log_loss_binary(self):
         """SGDClassifier with log_loss (has predict_proba) → label + proba."""

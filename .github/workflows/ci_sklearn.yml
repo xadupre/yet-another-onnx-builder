@@ -92,7 +92,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        sklearn-version: ["1.4.2", "1.8.0", "1.9.1"]
+        sklearn-version: ["1.4.2", "1.8.0", "1.9.1", "1.10.0"]
         include:
           - sklearn-version: "1.4.2"
             category-encoders-version: "2.7.0"
@@ -103,6 +103,9 @@ jobs:
           - sklearn-version: "1.9.1"
             category-encoders-version: "2.11.2"
             scikit-survival-version: "0.28.0"
+          - sklearn-version: "1.10.0"
+            category-encoders-version: "2.11.2"
+            # scikit-survival 0.28.0 requires scikit-learn < 1.10.
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.12
@@ -114,19 +117,28 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e ".[category_encoders,dev,imblearn,lightgbm,perpetual,sklearn,sksurv,statsmodels,xgboost]" \
+          pip install -e ".[category_encoders,dev,imblearn,lightgbm,perpetual,sklearn,statsmodels,xgboost]" \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
             scikit-learn==1.9.1 category-encoders==2.11.2 black==26.10.1 matplotlib==3.11.2 \
             openpyxl==3.1.5 pandas==3.1.2 pytest==9.2.0 py-cpuinfo==9.0.0 \
             pytest-coverage==0.0 pytest-subtests==0.15.0 ruff==0.17.6 xlsxwriter==3.3.5 \
-            imbalanced-learn==0.14.2 lightgbm==4.7.0 perpetual==2.5.0 scikit-survival==0.28.0 \
+            imbalanced-learn==0.14.2 lightgbm==4.7.0 perpetual==2.5.0 \
             statsmodels==0.15.0 xgboost==3.4.1
 
       - name: Install exact compatibility versions
+        env:
+          SKSURV_VERSION: ${{ matrix.scikit-survival-version }}
         run: |
-          pip install --no-deps "scikit-learn==${{ matrix.sklearn-version }}" \
+          survival=()
+          if [[ -n "$SKSURV_VERSION" ]]; then
+            python -m pip install scikit-survival==0.28.0 scikit-learn==1.9.1
+            survival=("scikit-survival==$SKSURV_VERSION")
+          fi
+          python -m pip install --no-deps "scikit-learn==${{ matrix.sklearn-version }}" \
             "category-encoders==${{ matrix.category-encoders-version }}" \
-            "scikit-survival==${{ matrix.scikit-survival-version }}"
+            "${survival[@]}"
+          python -c 'import sklearn, sys; assert sklearn.__version__ == sys.argv[1], sklearn.__version__' \
+            "${{ matrix.sklearn-version }}"
 
       - name: pip freeze
         run: pip freeze
@@ -167,7 +179,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        sklearn-version: ["1.4.2", "1.8.0", "1.9.1"]
+        sklearn-version: ["1.4.2", "1.8.0", "1.9.1", "1.10.0"]
         include:
           - sklearn-version: "1.4.2"
             category-encoders-version: "2.7.0"
@@ -178,6 +190,9 @@ jobs:
           - sklearn-version: "1.9.1"
             category-encoders-version: "2.11.2"
             scikit-survival-version: "0.28.0"
+          - sklearn-version: "1.10.0"
+            category-encoders-version: "2.11.2"
+            # scikit-survival 0.28.0 requires scikit-learn < 1.10.
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.12
@@ -189,19 +204,28 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e ".[category_encoders,dev,imblearn,lightgbm,perpetual,sklearn,sksurv,statsmodels,xgboost]" \
+          pip install -e ".[category_encoders,dev,imblearn,lightgbm,perpetual,sklearn,statsmodels,xgboost]" \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
             scikit-learn==1.9.1 category-encoders==2.11.2 black==26.10.1 matplotlib==3.11.2 \
             openpyxl==3.1.5 pandas==3.1.2 pytest==9.2.0 py-cpuinfo==9.0.0 \
             pytest-coverage==0.0 pytest-subtests==0.15.0 ruff==0.17.6 xlsxwriter==3.3.5 \
-            imbalanced-learn==0.14.2 lightgbm==4.7.0 perpetual==2.5.0 scikit-survival==0.28.0 \
+            imbalanced-learn==0.14.2 lightgbm==4.7.0 perpetual==2.5.0 \
             statsmodels==0.15.0 xgboost==3.4.1
 
       - name: Install exact compatibility versions
+        env:
+          SKSURV_VERSION: ${{ matrix.scikit-survival-version }}
         run: |
-          pip install --no-deps "scikit-learn==${{ matrix.sklearn-version }}" \
+          survival=()
+          if [[ -n "$SKSURV_VERSION" ]]; then
+            python -m pip install scikit-survival==0.28.0 scikit-learn==1.9.1
+            survival=("scikit-survival==$SKSURV_VERSION")
+          fi
+          python -m pip install --no-deps "scikit-learn==${{ matrix.sklearn-version }}" \
             "category-encoders==${{ matrix.category-encoders-version }}" \
-            "scikit-survival==${{ matrix.scikit-survival-version }}"
+            "${survival[@]}"
+          python -c 'import sklearn, sys; assert sklearn.__version__ == sys.argv[1], sklearn.__version__' \
+            "${{ matrix.sklearn-version }}"
 
       - name: pip freeze
         run: pip freeze
@@ -214,8 +238,8 @@ jobs:
       - name: Run sklearn files with coverage, not pytest
         if: matrix.sklearn-version == '1.9.1'
         run: |
-          PYTHONWARNINGS="ignore::FutureWarning,ignore::RuntimeWarning" coverage run -m unittest discover -s unittests/sklearn
-          coverage xml
+          PYTHONWARNINGS="ignore::FutureWarning,ignore::RuntimeWarning" python -m coverage run -m unittest discover -s unittests/sklearn
+          python -m coverage xml
 
       - name: Upload coverage to Codecov
         if: matrix.sklearn-version == '1.9.1'

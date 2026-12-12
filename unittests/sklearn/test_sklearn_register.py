@@ -1,7 +1,7 @@
 import os
 import unittest
 import yobx.sklearn as yskl
-from yobx.ext_test_case import ExtTestCase, requires_sklearn
+from yobx.ext_test_case import ExtTestCase, has_sksurv, requires_sklearn
 from yobx.sklearn import register_sklearn_converters
 from yobx.sklearn.register import get_sklearn_estimator_coverage
 
@@ -70,7 +70,7 @@ class TestSklearnRegister(ExtTestCase):
             "lightgbm": (3, 3),
             "perpetual": (2, 2),
             "category_encoders": (10, 21),
-            "sksurv": (10, 30),
+            "sksurv": (10, 30) if has_sksurv() else (0, 0),
             "statsmodels": (1, 5),
         }
         for lib, (mine, maxe) in boundaries.items():

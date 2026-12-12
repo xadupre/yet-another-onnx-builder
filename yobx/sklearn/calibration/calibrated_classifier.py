@@ -3,10 +3,21 @@ from typing import Dict, List, Tuple
 import numpy as np
 from yobx._onnx_shim import onnx
 from sklearn.calibration import CalibratedClassifierCV
+from sklearn.ensemble import (
+    AdaBoostClassifier,
+    ExtraTreesClassifier,
+    GradientBoostingClassifier,
+    HistGradientBoostingClassifier,
+    RandomForestClassifier,
+)
 from sklearn.isotonic import IsotonicRegression
+from sklearn.pipeline import Pipeline
+from sklearn.svm import NuSVC, SVC
+from sklearn.tree import DecisionTreeClassifier, ExtraTreeClassifier
 
 from ...helpers.onnx_helper import np_dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
 from ...typing import GraphBuilderExtendedProtocol
+from .. import has_sklearn
 from ..register import get_sklearn_converter, register_sklearn_converter
 from .decision_function import emit_decision_function, unwrap_frozen_estimator
 
@@ -141,11 +152,13 @@ def _apply_temperature_scaling(
     uses_proba: bool,
     dtype: np.dtype,
     name: str,
+    prefer_proba: bool,
 ) -> str:
     """
     Applies temperature scaling: ``softmax(beta_ * logits)``.
 
-    The logits are obtained from the base estimator's predictions following
+    Since scikit-learn 1.10, probabilities are clipped and transformed to
+    centered log probabilities. The legacy path follows
     ``sklearn.calibration._convert_to_logits``:
 
     * binary ``decision_function`` scores ``d`` (shape ``(N,)``) become
@@ -170,9 +183,23 @@ def _apply_temperature_scaling(
     :param uses_proba: whether *predictions* come from ``predict_proba``
     :param dtype: numpy float dtype of *predictions*
     :param name: node name prefix
+    :param prefer_proba: whether to use the scikit-learn 1.10 probability transform
     :return: name of the calibrated probabilities, shape ``(N, C)``
     """
-    if is_binary:
+    if uses_proba and prefer_proba:
+        probabilities = _clip_probabilities(g, predictions, dtype, name)
+        if is_binary:
+            column = g.op.Unsqueeze(
+                probabilities, np.array([1], dtype=np.int64), name=f"{name}_unsq"
+            )
+            complement = g.op.Sub(np.array([1], dtype=dtype), column, name=f"{name}_one_minus")
+            probabilities = g.op.Concat(complement, column, axis=1, name=f"{name}_proba2")
+        log_proba = g.op.Log(probabilities, name=f"{name}_log_proba")
+        mean = g.op.ReduceMeanAnyOpset(
+            log_proba, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_mean_log"
+        )
+        logits = g.op.Sub(log_proba, mean, name=f"{name}_center_logits")
+    elif is_binary:
         column = g.op.Unsqueeze(predictions, np.array([1], dtype=np.int64), name=f"{name}_unsq")
         if uses_proba:
             complement = g.op.Sub(np.array([1], dtype=dtype), column, name=f"{name}_one_minus")
@@ -195,6 +222,19 @@ def _apply_temperature_scaling(
         name=f"{name}_above_one",
     )
     return g.op.Where(above_one, one, proba, name=f"{name}_clamp")
+
+
+def _clip_probabilities(
+    g: GraphBuilderExtendedProtocol, probabilities: str, dtype: np.dtype, name: str
+) -> str:
+    """Clips probabilities to the open unit interval before computing logits."""
+    eps = np.finfo(dtype).eps
+    return g.op.Clip(
+        probabilities,
+        np.array(eps, dtype=dtype),
+        np.array(1 - eps, dtype=dtype),
+        name=f"{name}_clip_proba",
+    )
 
 
 def _convert_probabilities_to_logits(
@@ -286,18 +326,17 @@ def _get_base_predictions(
     dtype: np.dtype,
     n_classes: int,
     name: str,
+    prefer_proba: bool,
 ) -> Tuple[str, bool]:
     """
     Computes the base estimator's raw predictions that will be fed to the
-    calibrators, matching sklearn's ``_get_response_values`` with
-    ``response_method=["decision_function", "predict_proba"]``.
+    calibrators, matching sklearn's version-specific response method priority.
 
-    * If the estimator exposes ``decision_function``, its output is
+    * If ``decision_function`` is selected, its output is
       computed with :func:`emit_decision_function
       <yobx.sklearn.calibration.decision_function.emit_decision_function>`.
-    * Otherwise (e.g. :class:`~sklearn.ensemble.RandomForestClassifier`),
-      the estimator's ``predict_proba`` output is used. In the binary case,
-      only the probability of the positive class is kept.
+    * If ``predict_proba`` is selected, only the probability of the positive
+      class is kept in the binary case.
 
     :param g: graph builder
     :param sts: shapes/types mapping
@@ -306,6 +345,7 @@ def _get_base_predictions(
     :param dtype: numpy float dtype of the returned predictions
     :param n_classes: number of classes in the outer classifier
     :param name: node name prefix
+    :param prefer_proba: whether to use ``predict_proba`` when both methods exist
     :return: tuple ``(predictions_tensor_name, uses_proba)``
 
         * ``predictions_tensor_name`` — for binary: shape ``(N,)``; for
@@ -319,11 +359,11 @@ def _get_base_predictions(
     is_binary = n_classes == 2
     base_est = unwrap_frozen_estimator(base_est)
 
-    if hasattr(base_est, "decision_function"):
-        # sklearn prefers decision_function over predict_proba.
+    has_proba = hasattr(base_est, "predict_proba")
+    if (not prefer_proba or not has_proba) and hasattr(base_est, "decision_function"):
         return emit_decision_function(g, sts, base_est, X, dtype, f"{name}_decision"), False
 
-    if not hasattr(base_est, "predict_proba"):
+    if not has_proba:
         raise NotImplementedError(
             f"Base estimator {type(base_est).__name__!r} exposes neither "
             "decision_function nor predict_proba."
@@ -362,6 +402,29 @@ def _temperature_dtype(calibrator, dtype: np.dtype) -> np.dtype:
     return np.dtype(np.float64)
 
 
+def _sigmoid_response_dtype(base_est, dtype: np.dtype) -> np.dtype:
+    """Returns the dtype of the estimator's probability response."""
+    base_est = unwrap_frozen_estimator(base_est)
+    if isinstance(base_est, Pipeline):
+        base_est = unwrap_frozen_estimator(base_est.steps[-1][1])
+    if isinstance(
+        base_est,
+        (
+            AdaBoostClassifier,
+            DecisionTreeClassifier,
+            ExtraTreeClassifier,
+            ExtraTreesClassifier,
+            GradientBoostingClassifier,
+            HistGradientBoostingClassifier,
+            NuSVC,
+            RandomForestClassifier,
+            SVC,
+        ),
+    ):
+        return np.dtype(np.float64)
+    return dtype
+
+
 @register_sklearn_converter(CalibratedClassifierCV)
 def sklearn_calibrated_classifier_cv(
     g: GraphBuilderExtendedProtocol,
@@ -380,14 +443,10 @@ def sklearn_calibrated_classifier_cv(
     are averaged to produce the final estimate (a single fold is used when
     ``ensemble=False`` or with a :class:`sklearn.frozen.FrozenEstimator`).
 
-    The raw predictions fed to the calibrators mirror sklearn's
-    ``_get_response_values`` priority: **decision_function** is used when the
-    base estimator has one (linear models, :class:`~sklearn.svm.SVC`,
-    :class:`~sklearn.svm.NuSVC`,
-    :class:`~sklearn.ensemble.GradientBoostingClassifier`,
-    :class:`~sklearn.ensemble.HistGradientBoostingClassifier`,
-    pipelines ending with one of them), and **predict_proba** is used
-    otherwise (e.g. :class:`~sklearn.ensemble.RandomForestClassifier`).
+    Before scikit-learn 1.10, **decision_function** takes priority over
+    **predict_proba**. From 1.10 onward, **predict_proba** takes priority and
+    feeds isotonic calibration directly or is converted to logits for sigmoid
+    and temperature scaling.
 
     **Sigmoid calibration**:
 
@@ -471,6 +530,7 @@ def sklearn_calibrated_classifier_cv(
     classes = estimator.classes_
     n_classes = len(classes)
     is_binary = n_classes == 2
+    prefer_proba = has_sklearn("1.10")
 
     fold_probas: List[str] = []
 
@@ -478,12 +538,28 @@ def sklearn_calibrated_classifier_cv(
         fold_name = f"{name}__fold{fold_idx}"
         base_est = cal_clf.estimator
         calibrators = cal_clf.calibrators
-
-        if getattr(cal_clf, "method", None) == "temperature":
-            fold_dtype = _temperature_dtype(calibrators[0], dtype)
-            predictions, uses_proba = _get_base_predictions(
-                g, sts, base_est, X, fold_dtype, n_classes, fold_name
+        method = cal_clf.method
+        fold_dtype = (
+            _temperature_dtype(calibrators[0], dtype) if method == "temperature" else dtype
+        )
+        if (
+            prefer_proba
+            and method == "sigmoid"
+            and hasattr(unwrap_frozen_estimator(base_est), "predict_proba")
+        ):
+            fold_dtype = _sigmoid_response_dtype(base_est, dtype)
+        predictions, uses_proba = _get_base_predictions(
+            g, sts, base_est, X, fold_dtype, n_classes, fold_name, prefer_proba
+        )
+        if prefer_proba and uses_proba and method == "sigmoid":
+            probabilities = _clip_probabilities(g, predictions, fold_dtype, fold_name)
+            complement = g.op.Sub(
+                np.array([1], dtype=fold_dtype), probabilities, name=f"{fold_name}_one_minus_p"
             )
+            odds = g.op.Div(probabilities, complement, name=f"{fold_name}_odds")
+            predictions = g.op.Log(odds, name=f"{fold_name}_logit")
+
+        if method == "temperature":
             fold_proba = _apply_temperature_scaling(
                 g,
                 predictions,
@@ -492,21 +568,17 @@ def sklearn_calibrated_classifier_cv(
                 uses_proba,
                 fold_dtype,
                 f"{fold_name}_temperature",
+                prefer_proba,
             )
         elif is_binary:
-            # Get raw predictions from the base estimator (decision_function or
-            # predict_proba), matching sklearn's _get_response_values priority.
-            predictions, _ = _get_base_predictions(
-                g, sts, base_est, X, dtype, n_classes, fold_name
-            )
             # predictions: (N,) — the single raw score / positive-class prob.
             cal_prob = _apply_calibrator(
-                g, predictions, calibrators[0], dtype, f"{fold_name}_cal0"
+                g, predictions, calibrators[0], fold_dtype, f"{fold_name}_cal0"
             )  # (N,)
 
             # Reconstruct [1 - cal_prob, cal_prob] → (N, 2).
             one_minus = g.op.Sub(
-                np.array([1], dtype=dtype), cal_prob, name=f"{fold_name}_one_minus"
+                np.array([1], dtype=fold_dtype), cal_prob, name=f"{fold_name}_one_minus"
             )
             cal_2d_0 = g.op.Unsqueeze(
                 one_minus, np.array([1], dtype=np.int64), name=f"{fold_name}_unsq0"
@@ -519,9 +591,6 @@ def sklearn_calibrated_classifier_cv(
             )  # (N, 2)
 
         else:
-            predictions, _ = _get_base_predictions(
-                g, sts, base_est, X, dtype, n_classes, fold_name
-            )
             # predictions: (N, C) — one column per class.
             cal_cols: List[str] = []
             for k, calibrator in enumerate(calibrators):
@@ -533,7 +602,7 @@ def sklearn_calibrated_classifier_cv(
                     name=f"{fold_name}_pred_k{k}",
                 )
                 cal_k = _apply_calibrator(
-                    g, pred_k, calibrator, dtype, f"{fold_name}_cal_k{k}"
+                    g, pred_k, calibrator, fold_dtype, f"{fold_name}_cal_k{k}"
                 )  # (N,)
                 cal_k_2d = g.op.Unsqueeze(
                     cal_k, np.array([1], dtype=np.int64), name=f"{fold_name}_unsq_k{k}"
@@ -549,12 +618,25 @@ def sklearn_calibrated_classifier_cv(
                 keepdims=1,
                 name=f"{fold_name}_row_sum",
             )  # (N, 1)
-            fold_proba = g.op.Div(fold_proba_unnorm, row_sum, name=f"{fold_name}_norm")  # (N, C)
+            zero_sum = g.op.Equal(
+                row_sum, np.array(0, dtype=fold_dtype), name=f"{fold_name}_zero_sum"
+            )
+            denominator = g.op.Where(
+                zero_sum, np.array(1, dtype=fold_dtype), row_sum, name=f"{fold_name}_denominator"
+            )
+            normalized = g.op.Div(fold_proba_unnorm, denominator, name=f"{fold_name}_divide")
+            fold_proba = g.op.Where(
+                zero_sum,
+                np.array(1 / n_classes, dtype=fold_dtype),
+                normalized,
+                name=f"{fold_name}_norm",
+            )
 
-        # sklearn accumulates the fold probabilities in float64.
-        fold_proba = g.op.Cast(
-            fold_proba, to=onnx.TensorProto.DOUBLE, name=f"{fold_name}_cast_double"
-        )
+        # Since 1.10, temperature scaling preserves the calibrated probability dtype.
+        if not (prefer_proba and method == "temperature"):
+            fold_proba = g.op.Cast(
+                fold_proba, to=onnx.TensorProto.DOUBLE, name=f"{fold_name}_cast_double"
+            )
         # Unsqueeze to (1, N, C) for stacking across folds.
         fold_proba_3d = g.op.Unsqueeze(
             fold_proba, np.array([0], dtype=np.int64), name=f"{fold_name}_unsq_fold"
