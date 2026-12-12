@@ -190,14 +190,16 @@ def to_dot(model: Union[onnx.ModelProto, ExportArtifact]) -> str:
         if init.name in name_to_ids:
             # hide optional inputs
             continue
-        shape = tuple(init.dims)
-        if len(shape) == 0 or (len(shape) == 1 and shape[0] < 10):  # type: ignore[operator]
+        init_shape = tuple(init.dims)
+        if len(init_shape) == 0 or (
+            len(init_shape) == 1 and init_shape[0] < 10
+        ):  # type: ignore[operator]
             a = onh.to_array(init)
             tiny_inits[init.name] = (
-                str(a) if len(shape) == 0 else f"[{', '.join([str(i) for i in a])}]"
+                str(a) if len(init_shape) == 0 else f"[{', '.join([str(i) for i in a])}]"
             )
         else:
-            ls = f"{onnx_dtype_name(init.data_type)}({', '.join(map(str,shape))})"
+            ls = f"{onnx_dtype_name(init.data_type)}({', '.join(map(str,init_shape))})"
             rows.append(f'  i_{_mkn(init)} [label="{init.name}\\n{ls}", fillcolor="#cccc00"];')
             name_to_ids[init.name] = f"i_{_mkn(init)}"
             edge_label[init.name] = ls
