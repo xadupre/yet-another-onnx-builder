@@ -38,6 +38,11 @@ def to_onnx(
     By default, the first dimension is considered as dynamic,
     the others are static.
 
+    With the default builder, converted nodes, including those in local functions,
+    record the qualified converter name and estimator class in their ``converter``
+    and ``estimator`` metadata properties. A fused node inherits provenance from
+    the converter that produced its result.
+
     :param estimator: estimator
     :param args: dummy inputs; each element may be a numpy array, a
         :class:`pandas.DataFrame`, an
