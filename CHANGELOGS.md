@@ -36,6 +36,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Bug Fixes
 
+- `StackingClassifier` maps the final estimator's encoded labels back to
+  `classes_`; XGBoost converters keep only the rounds up to `best_iteration`
+  after early stopping; `PolynomialFeatures` converts with opsets below 13.
 - Fixes scikit-learn converters to match skl2onnx's recent tests: Pipeline subclasses,
   `SGDClassifier(loss='modified_huber')`, log-link `HistGradientBoostingRegressor`,
   voting with dropped estimators, OvO string labels, `Normalizer`, `OrdinalEncoder`,
