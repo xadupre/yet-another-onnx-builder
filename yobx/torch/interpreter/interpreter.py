@@ -12,13 +12,13 @@ from ...container.model_container import _get_type
 from ...helpers import string_type, make_hash, flatten_object
 from ...builder.onnxlight import FunctionOptions
 from ...typing import GraphBuilderTorchProtocol
-from ...xbuilder._virtual_tensor import VirtualTensor
 from ..shape_helper import DYNAMIC_SHAPE
 from ...helpers.onnx_helper import onnx_dtype_name
 from ..torch_helper import torch_dtype_to_onnx_dtype, onnx_dtype_to_torch_dtype
 from ..export_options import ExportOptions
 from . import LOCAL_DOMAIN
 from ._exceptions import FunctionNotFoundError
+from ._virtual_tensor import VirtualTensor
 from .graph_builder import TorchOnnxLightGraphBuilder as GraphBuilder
 from .aten_functions import find_function
 from .aten_functions_transformers import find_function as find_transformers_function

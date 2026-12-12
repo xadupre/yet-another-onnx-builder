@@ -138,10 +138,11 @@ class TestTorchSymIntTorch(ExtTestCase):
         self.assertIn("s0", result)
 
 
+@requires_torch()
 class TestWrapDimNameAsString(ExtTestCase):
     @classmethod
     def setUpClass(cls):
-        from yobx.xbuilder._wrap_dim import WrapDim
+        from yobx.torch.interpreter._wrap_dim import WrapDim
 
         cls.WrapDim = WrapDim
 
@@ -166,7 +167,7 @@ class TestWrapDimNameAsStringTorch(ExtTestCase):
     @classmethod
     def setUpClass(cls):
         import torch
-        from yobx.xbuilder._wrap_dim import WrapDim
+        from yobx.torch.interpreter._wrap_dim import WrapDim
 
         cls.torch = torch
         cls.WrapDim = WrapDim
