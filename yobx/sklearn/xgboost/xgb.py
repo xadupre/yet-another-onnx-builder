@@ -176,6 +176,24 @@ def _get_tree_info(booster) -> Optional[List[int]]:
         return None
 
 
+def _get_prediction_booster(estimator):
+    """
+    Returns the booster used by ``estimator.predict``.
+
+    After early stopping, :epkg:`xgboost` only uses the boosting rounds up to
+    ``best_iteration``, each round contains ``num_parallel_tree`` trees per target.
+    Slicing the booster keeps exactly these trees.
+
+    :param estimator: fitted :epkg:`xgboost` estimator
+    :return: :class:`xgboost.Booster`
+    """
+    booster = estimator.get_booster()
+    best_iteration = getattr(booster, "best_iteration", None)
+    if best_iteration is not None and best_iteration + 1 < booster.num_boosted_rounds():
+        return booster[: best_iteration + 1]
+    return booster
+
+
 def _get_num_parallel_tree(booster) -> int:
     """Return the ``num_parallel_tree`` value from an XGBoost booster config.
 
@@ -738,7 +756,7 @@ def sklearn_xgb_classifier(
     :param name: prefix for node names added to the graph
     :return: tuple ``(label_result_name, proba_result_name)``
     """
-    booster = estimator.get_booster()
+    booster = _get_prediction_booster(estimator)
     n_classes: int = int(estimator.n_classes_)
     is_binary: bool = n_classes == 2
     objective: str = estimator.objective or "binary:logistic"
@@ -845,7 +863,7 @@ def sklearn_xgb_regressor(
     :return: output tensor name (shape ``[N, n_targets]``)
     :raises NotImplementedError: if the model's objective is not supported
     """
-    booster = estimator.get_booster()
+    booster = _get_prediction_booster(estimator)
     objective: str = estimator.objective or "reg:squarederror"
 
     # Validate early so the error message is clear before we build any graph.
@@ -944,7 +962,7 @@ def sklearn_xgb_ranker(
     :return: output tensor name (shape ``[N, 1]``)
     :raises NotImplementedError: if the model's objective is not supported
     """
-    booster = estimator.get_booster()
+    booster = _get_prediction_booster(estimator)
     objective: str = estimator.objective or "rank:pairwise"
 
     # Strip any extra parameters (e.g. "rank:pairwise") and validate.

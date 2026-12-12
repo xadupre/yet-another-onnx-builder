@@ -263,6 +263,27 @@ class TestSklearnStackingClassifier(ExtTestCase):
         self.assertEqualArray(expected_label, ort_results[0])
         self.assertEqualArray(expected_proba, ort_results[1], atol=1e-5)
 
+    def test_stacking_classifier_decodes_labels(self):
+        """The final estimator is trained on encoded labels."""
+        X, y = _make_multiclass_data()
+        for labels in (10 + 5 * y, np.array(["a", "b", "c"])[y]):
+            for stack_method in ("predict", "predict_proba"):
+                with self.subTest(dtype=labels.dtype, stack_method=stack_method):
+                    est = StackingClassifier(
+                        estimators=[
+                            ("dt", DecisionTreeClassifier(max_depth=2, random_state=0)),
+                            ("lr", LogisticRegression(max_iter=200)),
+                        ],
+                        final_estimator=DecisionTreeClassifier(max_depth=3, random_state=0),
+                        stack_method=stack_method,
+                    ).fit(X, labels)
+                    onx = to_onnx(est, (X,), target_opset=18)
+                    label, proba = self.check_ort(onx).run(None, {"X": X})
+                    self.assertEqual(label.tolist(), est.predict(X).tolist())
+                    self.assertEqualArray(
+                        est.predict_proba(X).astype(np.float32), proba, atol=1e-5
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()

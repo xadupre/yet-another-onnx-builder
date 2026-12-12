@@ -76,7 +76,7 @@ def sklearn_polynomial_features(
     zero_mask_3d = powers.reshape(1, n_output_features, n_features_in) == 0
 
     # 1. Expand X from (N, F) → (N, 1, F)
-    x_3d = g.op.Unsqueeze(X, np.array([1], dtype=np.int64), name=f"{name}_unsq")
+    x_3d = g.op.UnsqueezeAnyOpset(X, np.array([1], dtype=np.int64), name=f"{name}_unsq")
 
     # 2. Replace X with 1 where the exponent is 0 to avoid 0^0 ambiguity.
     #    Where broadcasts: (1, K, F), (1, K, F), (N, 1, F) → (N, K, F)

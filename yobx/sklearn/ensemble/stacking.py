@@ -8,6 +8,7 @@ from ..register import register_sklearn_converter, get_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ..sklearn_helper import get_n_expected_outputs
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from .voting import _build_label_output
 
 
 @register_sklearn_converter(StackingRegressor)
@@ -117,8 +118,22 @@ def sklearn_stacking_classifier(
     if estimator.passthrough:
         meta_features = g.op.Concat(meta_features, X, axis=1, name=f"{name}_passthrough")
 
+    # scikit-learn trains the final estimator on label-encoded targets,
+    # its labels are indices into estimator.classes_.
+    classes = estimator.classes_
+    final_classes = getattr(estimator.final_estimator_, "classes_", None)
+    decode = (
+        isinstance(classes, np.ndarray)
+        and classes.ndim == 1
+        and isinstance(final_classes, np.ndarray)
+        and not np.array_equal(final_classes, classes)
+    )
+    final_outputs = [g.unique_name(f"{name}_encoded_label"), *outputs[1:]] if decode else outputs
+
     fct = get_sklearn_converter(type(estimator.final_estimator_))
-    fct(g, sts, outputs, estimator.final_estimator_, meta_features, name=f"{name}__final")
+    fct(g, sts, final_outputs, estimator.final_estimator_, meta_features, name=f"{name}__final")
+    if decode:
+        _build_label_output(g, final_outputs[0], classes, outputs, f"{name}_decode")
 
     if len(outputs) == 1:
         return outputs[0]

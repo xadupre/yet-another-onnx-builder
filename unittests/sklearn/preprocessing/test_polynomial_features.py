@@ -156,6 +156,22 @@ class TestPolynomialFeatures(ExtTestCase):
         ort_result = sess.run(None, {"X": X})[0]
         self.assertEqualArray(expected, ort_result.ravel(), atol=1e-4)
 
+    def test_polynomial_features_opset9(self):
+        """Unsqueeze takes its axes as an attribute before opset 13."""
+        from sklearn.preprocessing import PolynomialFeatures
+        from yobx.sklearn import to_onnx
+
+        X = np.array([[0, 2], [3, -4], [5, 6]], dtype=np.float32)
+        for degree in (0, 2):
+            with self.subTest(degree=degree):
+                pf = PolynomialFeatures(degree=degree).fit(X)
+                onx = to_onnx(pf, (X,), target_opset=9)
+                expected = pf.transform(X).astype(np.float32)
+                result = ExtendedReferenceEvaluator(onx).run(None, {"X": X})[0]
+                self.assertEqualArray(expected, result, atol=1e-5)
+                ort_result = self.check_ort(onx).run(None, {"X": X})[0]
+                self.assertEqualArray(expected, ort_result, atol=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
