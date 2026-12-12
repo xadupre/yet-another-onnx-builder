@@ -14,7 +14,7 @@ if "IterativeImputer" not in vars(impute):
 from sklearn.impute import IterativeImputer  # noqa: E402
 
 
-@register_sklearn_converter(IterativeImputer)
+@register_sklearn_converter(IterativeImputer, sklearn_version="1.9.1")
 def sklearn_iterative_imputer(
     g: GraphBuilderExtendedProtocol,
     sts: dict,
@@ -30,10 +30,10 @@ def sklearn_iterative_imputer(
     order. Each step clips its regression predictions to the fitted bounds
     and replaces only the entries that were originally missing.
 
-    Supports float32 and float64 tensors and inner estimators with a registered
-    converter that emits one prediction per row. Posterior sampling, missing
-    indicators, and features that were entirely missing during fit are not
-    supported.
+    Requires scikit-learn 1.9.1 or later. Supports float32 and float64 tensors
+    and inner estimators with a registered converter that emits one prediction
+    per row. Posterior sampling, missing indicators, and features that were
+    entirely missing during fit are not supported.
     """
     check_is_fitted(estimator, "imputation_sequence_")
     if estimator.sample_posterior:

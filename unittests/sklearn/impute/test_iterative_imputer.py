@@ -23,7 +23,9 @@ class TestIterativeImputer(ExtTestCase):
             for batch in batches:
                 expected = model.transform(batch)
                 result = evaluator.run(None, {"X": batch})[0]
-                self.assertEqualArray(expected, result, atol=1e-5)
+                # Float32 rounding differences scale with the imputed values.
+                rtol = 1e-6 if expected.dtype == np.float32 else 0
+                self.assertEqualArray(expected, result, atol=1e-5, rtol=rtol)
 
     def test_bayesian_ridge(self):
         from sklearn.impute import IterativeImputer
