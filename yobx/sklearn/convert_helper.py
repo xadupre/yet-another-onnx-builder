@@ -146,8 +146,8 @@ def wrap_step(
         )
     if isinstance(estimator, TraceableMixin):
         return converter(g, sts, output_names, estimator, *input_names, name=name)
-    # In that case, we need to concatenate input_names if there are multiple.
-    if len(input_names) > 1:
+    # Native categorical trees encode the individual inputs before concatenating.
+    if len(input_names) > 1 and getattr(estimator, "_categorical_counts", None) is None:
         conc = g.op.Concat(*input_names, axis=1, name=f"{name}_concat")
         input_names = [conc]
     return converter(g, sts, output_names, estimator, *input_names, name=name)

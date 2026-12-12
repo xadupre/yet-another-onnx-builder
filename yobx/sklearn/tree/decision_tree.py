@@ -6,6 +6,12 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ._categorical import (
+    NODE_MODE_MEMBER,
+    categorical_memberships,
+    membership_attribute,
+    with_categorical_input,
+)
 
 _LEAF = -1  # sklearn's TREE_LEAF constant
 
@@ -170,6 +176,7 @@ def _extract_tree_attributes_v5(
     children_right = tree.children_right
     feature = tree.feature
     threshold = _tree_thresholds(tree, dtype)
+    memberships = categorical_memberships(tree)
     value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
     n_nodes = tree.node_count
     missing_go_to_left = getattr(tree, "missing_go_to_left", np.zeros(n_nodes, dtype=np.uint8))
@@ -205,6 +212,7 @@ def _extract_tree_attributes_v5(
     nodes_falsenodeids_: List[int] = []
     nodes_falseleafs_: List[int] = []
     nodes_missing_value_tracks_true_: List[int] = []
+    membership_values: List[float] = []
 
     for tree_idx in range(n_trees):
         node_offset = tree_idx * n_internal
@@ -230,11 +238,16 @@ def _extract_tree_attributes_v5(
                 right = int(children_right[nid])
 
                 nodes_featureids_.append(int(feature[nid]))
-                nodes_splits_.append(float(threshold[nid]))
-                nodes_modes_.append(int(_NODE_MODE_LEQ))
+                if nid in memberships:
+                    nodes_splits_.append(0.0)
+                    nodes_modes_.append(NODE_MODE_MEMBER)
+                    membership_values.extend(memberships[nid])
+                else:
+                    nodes_splits_.append(float(threshold[nid]))
+                    nodes_modes_.append(int(_NODE_MODE_LEQ))
                 nodes_missing_value_tracks_true_.append(int(missing_go_to_left[nid]))
 
-                # True branch → left child (sklearn: feature <= threshold)
+                # True branch → left child.
                 left_is_leaf = children_left[left] == _LEAF
                 if left_is_leaf:
                     nodes_truenodeids_.append(leaf_offset + leaf_node_to_idx[left])
@@ -315,6 +328,7 @@ def _extract_tree_attributes_v5(
         nodes_missing_value_tracks_true=nodes_missing_value_tracks_true_,
         leaf_targetids=leaf_targetids_,
         leaf_weights=leaf_weights_tensor,
+        **membership_attribute(membership_values, itype),
     )
 
 
@@ -548,6 +562,7 @@ def _emit_decision_leaf_for_tree(
 
 
 @register_sklearn_converter((DecisionTreeClassifier,))
+@with_categorical_input
 def sklearn_decision_tree_classifier(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
@@ -703,6 +718,7 @@ def _sklearn_decision_tree_classifier_v5(
 
 
 @register_sklearn_converter((DecisionTreeRegressor,))
+@with_categorical_input
 def sklearn_decision_tree_regressor(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,

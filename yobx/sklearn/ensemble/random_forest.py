@@ -11,6 +11,12 @@ from sklearn.ensemble import (
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ..register import register_sklearn_converter
+from ..tree._categorical import (
+    NODE_MODE_MEMBER,
+    categorical_memberships,
+    membership_attribute,
+    with_categorical_input,
+)
 from ..tree.decision_tree import (
     _LEAF,
     _NODE_MODE_LEQ,
@@ -199,6 +205,8 @@ def _extract_forest_attributes_v5(
     all_nodes_trueleafs: List[int] = []
     all_nodes_falsenodeids: List[int] = []
     all_nodes_falseleafs: List[int] = []
+    all_nodes_missing_tracks_true: List[int] = []
+    membership_values: List[float] = []
 
     all_leaf_targetids: List[int] = []
     all_leaf_weights: List[float] = []
@@ -215,8 +223,12 @@ def _extract_forest_attributes_v5(
         children_right = tree.children_right
         feature = tree.feature
         threshold = _tree_thresholds(tree, dtype)
+        memberships = categorical_memberships(tree)
         value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
         n_nodes = tree.node_count
+        missing_go_to_left = getattr(
+            tree, "missing_go_to_left", np.zeros(n_nodes, dtype=np.uint8)
+        )
 
         # Partition nodes into internal (has children) vs leaf (no children).
         internal_nodes: List[int] = []
@@ -257,6 +269,7 @@ def _extract_forest_attributes_v5(
                 all_nodes_trueleafs.append(1)
                 all_nodes_falsenodeids.append(this_leaf_offset)
                 all_nodes_falseleafs.append(1)
+                all_nodes_missing_tracks_true.append(0)
         else:
             for tree_idx in range(n_trees_per_est):
                 node_offset = cumulative_internal_offset + tree_idx * n_internal
@@ -267,10 +280,16 @@ def _extract_forest_attributes_v5(
                     right = int(children_right[nid])
 
                     all_nodes_featureids.append(int(feature[nid]))
-                    all_nodes_splits.append(float(threshold[nid]))
-                    all_nodes_modes.append(int(_NODE_MODE_LEQ))
+                    if nid in memberships:
+                        all_nodes_splits.append(0.0)
+                        all_nodes_modes.append(NODE_MODE_MEMBER)
+                        membership_values.extend(memberships[nid])
+                    else:
+                        all_nodes_splits.append(float(threshold[nid]))
+                        all_nodes_modes.append(int(_NODE_MODE_LEQ))
+                    all_nodes_missing_tracks_true.append(int(missing_go_to_left[nid]))
 
-                    # True branch → left child (sklearn: feature <= threshold)
+                    # True branch → left child.
                     left_is_leaf = children_left[left] == _LEAF
                     if left_is_leaf:
                         all_nodes_truenodeids.append(leaf_offset + leaf_node_to_idx[left])
@@ -345,8 +364,10 @@ def _extract_forest_attributes_v5(
         nodes_trueleafs=all_nodes_trueleafs,
         nodes_falsenodeids=all_nodes_falsenodeids,
         nodes_falseleafs=all_nodes_falseleafs,
+        nodes_missing_value_tracks_true=all_nodes_missing_tracks_true,
         leaf_targetids=all_leaf_targetids,
         leaf_weights=leaf_weights_tensor,
+        **membership_attribute(membership_values, itype),
     )
 
 
@@ -418,6 +439,7 @@ def _emit_multioutput_forest(g, outputs, estimator, X, name):
 
 
 @register_sklearn_converter((RandomForestClassifier,))
+@with_categorical_input
 def sklearn_random_forest_classifier(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
@@ -580,6 +602,7 @@ def _sklearn_random_forest_classifier_v5(
 
 
 @register_sklearn_converter((RandomForestRegressor,))
+@with_categorical_input
 def sklearn_random_forest_regressor(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
@@ -706,6 +729,7 @@ def _sklearn_random_forest_regressor_v5(
 
 
 @register_sklearn_converter((ExtraTreesClassifier,))
+@with_categorical_input
 def sklearn_extra_trees_classifier(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
@@ -797,6 +821,7 @@ def sklearn_extra_trees_classifier(
 
 
 @register_sklearn_converter((ExtraTreesRegressor,))
+@with_categorical_input
 def sklearn_extra_trees_regressor(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,

@@ -138,14 +138,24 @@ def register_inputs(
             g.make_tensor_input(name, elem_type, tuple(arg_shape), device=-1)
             expanded_names.append(name)
         elif _is_dataframe(arg):
-            # Each DataFrame column becomes a separate 1-D ONNX graph input.
+            # Each DataFrame column becomes a separate (batch, 1) ONNX graph input.
             ds = dynamic_shapes[i] if dynamic_shapes else {0: "batch"}
             batch_dim = ds.get(0, "batch")
             col_shape = (batch_dim, 1)
 
             columns = _dataframe_columns(arg)
             for col in columns:
-                col_elem_type = np_dtype_to_tensor_dtype(arg[col].dtype)
+                series = arg[col]
+                categories = getattr(series.dtype, "categories", None)
+                dtype = series.dtype if categories is None else categories.dtype
+                if dtype.kind == "O":
+                    values = series.dropna().unique() if categories is None else categories
+                    if all(isinstance(value, str) for value in values):
+                        dtype = np.dtype(np.str_)
+                elif categories is not None and dtype.kind in "biu" and series.isna().any():
+                    # A numeric category column needs a floating ONNX type to carry NaN.
+                    dtype = np.dtype(np.float64)
+                col_elem_type = np_dtype_to_tensor_dtype(dtype)
                 col_name = (
                     str(col).replace(" ", "_").replace("(", "").replace(")", "").replace(",", "_")
                 )

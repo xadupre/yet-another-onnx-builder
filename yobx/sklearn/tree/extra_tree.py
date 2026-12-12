@@ -4,6 +4,7 @@ from sklearn.tree import ExtraTreeClassifier, ExtraTreeRegressor
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ._categorical import with_categorical_input
 from .decision_tree import (
     _extract_tree_attributes,
     _extract_tree_attributes_v5,
@@ -15,6 +16,7 @@ from .decision_tree import (
 
 
 @register_sklearn_converter((ExtraTreeClassifier,))
+@with_categorical_input
 def sklearn_extra_tree_classifier(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
@@ -103,6 +105,7 @@ def sklearn_extra_tree_classifier(
 
 
 @register_sklearn_converter((ExtraTreeRegressor,))
+@with_categorical_input
 def sklearn_extra_tree_regressor(
     g: GraphBuilderExtendedProtocol,
     sts: Dict,
