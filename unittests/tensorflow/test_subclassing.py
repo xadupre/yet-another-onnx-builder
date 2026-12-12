@@ -14,9 +14,9 @@ Covers Keras subclassed models (TF 2.x only):
 import unittest
 import numpy as np
 import tensorflow as tf
-from yobx.ext_test_case import ExtTestCase, requires_tensorflow, has_onnxruntime
+from yobx.ext_test_case import requires_tensorflow, has_onnxruntime
 from yobx.reference.reference_inference_session import ReferenceInferenceSession
-from yobx.tensorflow import to_onnx
+from unittests.tensorflow._common import TensorFlowExportTestCase
 
 
 def _ort_run(onx, feeds):
@@ -153,7 +153,7 @@ class VariationalAutoEncoder(tf.keras.Model):
 
 
 @requires_tensorflow("2.18")
-class TestSubclassingModels(ExtTestCase):
+class TestSubclassingModels(TensorFlowExportTestCase):
     """Tests adapted from tensorflow-onnx test_subclassing.py."""
 
     # ------------------------------------------------------------------
@@ -167,7 +167,7 @@ class TestSubclassingModels(ExtTestCase):
         data = np.random.rand(2, 32, 32, 1).astype(np.float32)
         _ = lenet(data)  # build the model
 
-        onx = to_onnx(lenet, (data,), target_opset=21)
+        onx = self.export(lenet, (data,), target_opset=21)
 
         op_types = [n.op_type for n in onx.graph.node]
         self.assertIn("Conv", op_types)
@@ -190,7 +190,7 @@ class TestSubclassingModels(ExtTestCase):
         np_input = np.random.normal(size=(2, 20)).astype(np.float32)
         _ = mlp(np_input)  # build the model
 
-        onx = to_onnx(mlp, (np_input,), target_opset=21)
+        onx = self.export(mlp, (np_input,), target_opset=21)
 
         op_types = [n.op_type for n in onx.graph.node]
         self.assertTrue({"MatMul", "Gemm"}.intersection(op_types), op_types)
@@ -220,7 +220,7 @@ class TestSubclassingModels(ExtTestCase):
         x = np.random.normal(size=(3, 2, 20)).astype(np.float32)
         y = np.random.normal(size=(3, 2, 20)).astype(np.float32)
 
-        onx = to_onnx(op_func, (x, y), target_opset=21, input_names=["X", "Y"])
+        onx = self.export(op_func, (x, y), target_opset=21, input_names=["X", "Y"])
 
         op_types = [n.op_type for n in onx.graph.node]
         self.assertIn("MatMul", op_types)
@@ -247,7 +247,7 @@ class TestSubclassingModels(ExtTestCase):
         x = np.random.normal(size=(7, original_dim)).astype(np.float32)
         _ = vae(x)  # build the model
 
-        onx = to_onnx(vae, (x,), target_opset=21)
+        onx = self.export(vae, (x,), target_opset=21, parity="shape")
 
         op_types = [n.op_type for n in onx.graph.node]
         self.assertIn("RandomNormalLike", op_types)
@@ -278,7 +278,7 @@ class TestSubclassingModels(ExtTestCase):
 
         const_in = np.array([2, 4, 6, 8, 10]).astype(np.int32)
 
-        onx = to_onnx(tf_where_fn, (const_in,), target_opset=21)
+        onx = self.export(tf_where_fn, (const_in,), target_opset=21)
 
         op_types = [n.op_type for n in onx.graph.node]
         self.assertIn("Where", op_types)
