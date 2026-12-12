@@ -22,7 +22,9 @@ def _node_source(node):
     return (props["converter"], props.get("estimator")) if "converter" in props else None
 
 
-def _label_nodes(nodes, sources, fallback=None, names=None):
+def _label_nodes(
+    nodes, sources, fallback=None, names=None, graph_sources=None, names_by_path=None, path=()
+):
     for node in nodes:
         source = _node_source(node)
         if source is None:
@@ -37,9 +39,45 @@ def _label_nodes(nodes, sources, fallback=None, names=None):
                     node.metadata_props.add(key="estimator", value=source[1])
         for attr in node.attribute:
             if attr.HasField("g"):
-                _label_nodes(attr.g.node, {}, source)
+                child_path = (*path, str(attr.g.name))
+                _label_nodes(
+                    attr.g.node,
+                    (graph_sources or {}).get(child_path, {}),
+                    source,
+                    (names_by_path or {}).get(child_path),
+                    graph_sources,
+                    names_by_path,
+                    child_path,
+                )
             for graph in attr.graphs:
-                _label_nodes(graph.node, {}, source)
+                child_path = (*path, str(graph.name))
+                _label_nodes(
+                    graph.node,
+                    (graph_sources or {}).get(child_path, {}),
+                    source,
+                    (names_by_path or {}).get(child_path),
+                    graph_sources,
+                    names_by_path,
+                    child_path,
+                )
+
+
+def _collect_graph_sources(graph, sources, graph_sources, nodes_by_path, path=()):
+    graph_sources[path] = sources
+    nodes_by_path[path] = list(graph.node)
+    for node in graph.node:
+        source = _node_source(node)
+        if source:
+            for output in node.output:
+                if output:
+                    sources[str(output)] = source
+        for attr in node.attribute:
+            if attr.HasField("g"):
+                child_path = (*path, str(attr.g.name))
+                _collect_graph_sources(attr.g, {}, graph_sources, nodes_by_path, child_path)
+            for child in attr.graphs:
+                child_path = (*path, str(child.name))
+                _collect_graph_sources(child, {}, graph_sources, nodes_by_path, child_path)
 
 
 class SklearnOnnxLightGraphBuilder(OnnxLightGraphBuilder):
@@ -50,6 +88,7 @@ class SklearnOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         self._converter = None
         self._root_converter = None
         self._converter_by_output = {}
+        self._initializer_sources = {}
         descriptor = getattr(target_opset_or_existing_proto, "DESCRIPTOR", None)
         if (
             not isinstance(target_opset_or_existing_proto, onnx.ModelProto)
@@ -86,6 +125,13 @@ class SklearnOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                     self._converter_by_output[output] = self._converter
         return outputs
 
+    def make_initializer(self, *args, **kwargs):
+        """Records the active converter for each initializer."""
+        name = super().make_initializer(*args, **kwargs)
+        if self._converter:
+            self._initializer_sources[name] = self._converter
+        return name
+
     def _native_model(self):
         model = super()._native_model()
         if self._converter_by_output:
@@ -95,37 +141,60 @@ class SklearnOnnxLightGraphBuilder(OnnxLightGraphBuilder):
     def _function_artifact(self, options, optimize, inline):
         artifact = super()._function_artifact(options, optimize, inline)
         if self._root_converter:
-            # Initializers lowered to Constant nodes also belong to this converter.
-            _label_nodes(artifact.proto.node, {}, self._root_converter)
+            _label_nodes(artifact.proto.node, self._initializer_sources, self._root_converter)
         return artifact
 
     def _export_native(self, optimize, inline):
+        original_model = self._native_model()
         model, rewrites, report = super()._export_native(optimize, inline)
         if self._root_converter is None:
             return model, rewrites, report
 
-        sources = self._converter_by_output.copy()
-        names = {}
+        root_sources = self._converter_by_output | self._initializer_sources
+        sources_by_path = {}
+        nodes_by_path = {}
+        _collect_graph_sources(original_model.graph, root_sources, sources_by_path, nodes_by_path)
+        names_by_path = {}
         for rewrite in rewrites.rewrites:
-            if rewrite.graph_path:
-                continue
+            path = tuple(map(str, rewrite.graph_path))
+            sources = sources_by_path.setdefault(path, {})
+            nodes = nodes_by_path.get(path, [])
+            matched_sources = [
+                _node_source(nodes[index]) or _output_source(nodes[index], sources)
+                for index in rewrite.matched_nodes
+                if 0 <= index < len(nodes)
+            ]
             # A fusion takes the provenance of the converter producing its result.
             # Newly inserted intermediate nodes inherit the same source.
             source = next(
                 (
                     origin
                     for node in rewrite.added_nodes
-                    if (origin := _output_source(node, sources))
+                    if (origin := (_node_source(node) or _output_source(node, sources)))
                 ),
-                self._root_converter,
+                next((origin for origin in matched_sources if origin), self._root_converter),
             )
             for node in rewrite.added_nodes:
                 if node.name:
-                    names[str(node.name)] = _output_source(node, sources) or source
+                    names_by_path.setdefault(path, {})[str(node.name)] = (
+                        _node_source(node) or _output_source(node, sources) or source
+                    )
                 for output in node.output:
                     if output:
                         sources.setdefault(str(output), source)
-        _label_nodes(model.graph.node, sources, names=names)
+            for index in sorted(rewrite.matched_nodes, reverse=True):
+                if 0 <= index < len(nodes):
+                    del nodes[index]
+            for index, node in zip(rewrite.added_nodes_positions, rewrite.added_nodes):
+                nodes.insert(min(index, len(nodes)), node)
+        _label_nodes(
+            model.graph.node,
+            sources_by_path.get((), root_sources),
+            fallback=self._root_converter,
+            names=names_by_path.get(()),
+            graph_sources=sources_by_path,
+            names_by_path=names_by_path,
+        )
         for function in model.functions:
             original = self._functions.get((str(function.domain), str(function.name)))
             # The native builder can re-materialize constants without their metadata.

@@ -2,7 +2,8 @@ import unittest
 import numpy as np
 from onnx_light.onnx import TensorProto, helper
 from sklearn.impute import KNNImputer
-from sklearn.linear_model import LogisticRegression
+from sklearn.linear_model import LinearRegression, LogisticRegression
+from sklearn.multioutput import MultiOutputRegressor
 from sklearn.pipeline import make_pipeline, make_union
 from sklearn.preprocessing import StandardScaler
 from yobx.builder.onnxlight import FunctionOptions
@@ -82,6 +83,27 @@ class TestSklearnPipeline(ExtTestCase):
         self.assertEqual([f.name for f in functions], ["StandardScaler"])
         self.assert_converter(functions[0].node, StandardScaler)
 
+    def test_nested_estimator_initializer_metadata(self):
+        x = np.arange(12, dtype=np.float32).reshape(6, 2)
+        y = np.column_stack((x[:, 0] + x[:, 1], x[:, 0] - x[:, 1]))
+        estimator = MultiOutputRegressor(LinearRegression()).fit(x, y)
+        options = FunctionOptions(name="steps", domain="local")
+        model = to_onnx(
+            estimator, (x[:1],), target_opset=TARGET_OPSET, function_options=options
+        ).proto
+        function = next(f for f in model.functions if f.domain == "local")
+        weight_constants = [
+            node
+            for node in function.node
+            if node.op_type == "Constant"
+            and any(
+                prop.key == "onnx_light.node_tag" and prop.value == "weight"
+                for prop in node.metadata_props
+            )
+        ]
+        self.assertEqual(len(weight_constants), 4)
+        self.assert_converter(weight_constants, LinearRegression)
+
     def test_custom_converter_preserves_subgraph_documentation(self):
         def convert(g, sts, outputs, estimator, x, *, name):
             def branch(op_type):
@@ -118,6 +140,49 @@ class TestSklearnPipeline(ExtTestCase):
         self.assertEqual(
             sources,
             {"Abs": f"{convert.__module__}.{convert.__qualname__}", "Neg": "custom.inner"},
+        )
+
+    def test_nested_rewrite_preserves_branch_converter_metadata(self):
+        def convert(g, sts, outputs, estimator, x, *, name):
+            max_node = helper.make_node("Max", [x, "zero"], ["M"])
+            max_node.metadata_props.add(key="converter", value="custom.branch")
+            then_branch = helper.make_graph(
+                [max_node, helper.make_node("Relu", ["M"], ["Y"])],
+                "then",
+                [],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, ("batch", 2))],
+                [helper.make_tensor("zero", TensorProto.FLOAT, [1], [0.0])],
+            )
+            else_branch = helper.make_graph(
+                [helper.make_node("Identity", [x], ["Y"])],
+                "else",
+                [],
+                [helper.make_tensor_value_info("Y", TensorProto.FLOAT, ("batch", 2))],
+            )
+            cond = g.op.Greater(g.op.ReduceSumAnyOpset(x, keepdims=0), np.float32(0))
+            return g.op.If(
+                cond, then_branch=then_branch, else_branch=else_branch, outputs=outputs
+            )
+
+        x = np.arange(8, dtype=np.float32).reshape(4, 2)
+        model = to_onnx(
+            StandardScaler().fit(x),
+            (x[:1],),
+            target_opset=TARGET_OPSET,
+            extra_converters={StandardScaler: convert},
+        ).proto
+        then_branch = next(
+            attr.g
+            for node in model.graph.node
+            if node.op_type == "If"
+            for attr in node.attribute
+            if attr.name == "then_branch"
+        )
+        rewritten = next(node for node in then_branch.node if "M" in node.output)
+        self.assertEqual(rewritten.op_type, "Relu")
+        self.assertEqual(
+            next(prop.value for prop in rewritten.metadata_props if prop.key == "converter"),
+            "custom.branch",
         )
 
 
