@@ -430,8 +430,8 @@ class TestTensorflowBinaryOpConverters(TensorFlowExportTestCase):
 
     def test_truncate_mod(self):
         """TF TruncateMod → ONNX Mod(fmod=1)."""
-        a = (np.random.rand(3, 4).astype(np.float32) * 10 + 1).astype(np.float32)
-        b = (np.random.rand(3, 4).astype(np.float32) * 3 + 1).astype(np.float32)
+        a = np.array([[5.5, -5.5], [-5.5, 5.5]], dtype=np.float32)
+        b = np.array([2.0, -2.0], dtype=np.float32)
         onx = self._run_binary_op(tf.truncatemod, a, b)
         self.assertIn("Mod", [n.op_type for n in onx.graph.node])
 

@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 import tensorflow as tf
+from packaging.version import Version
 from onnx_light.onnx import TensorProto
 
 from yobx.ext_test_case import requires_onnxruntime, requires_tensorflow, requires_tf2onnx
@@ -15,6 +16,8 @@ from unittests.tensorflow import (
 )
 from unittests.tensorflow._common import ParityMode, TensorFlowExportTestCase
 
+# tf2onnx releases up to this version leave these TensorFlow ops unconverted.
+TF2ONNX_LAST_RELEASE = "1.17.0"
 UNSUPPORTED_TF2ONNX_OPS = {"Erfc", "Expm1", "Log1p", "TruncateMod"}
 
 
@@ -47,9 +50,10 @@ class Tf2OnnxParityTestCase(TensorFlowExportTestCase):
         unsupported = UNSUPPORTED_TF2ONNX_OPS.intersection(
             node.op_type for node in reference.graph.node if not node.domain
         )
-        if unsupported:
-            pytest.xfail(
-                f"tf2onnx leaves unconverted TensorFlow ops: {', '.join(sorted(unsupported))}"
+        if unsupported and Version(tf2onnx.__version__) <= Version(TF2ONNX_LAST_RELEASE):
+            pytest.skip(
+                f"tf2onnx {tf2onnx.__version__} leaves unconverted TensorFlow ops: "
+                f"{', '.join(sorted(unsupported))}"
             )
 
         reference_infos = {info.name: info for info in reference.graph.input}
