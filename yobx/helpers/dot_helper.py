@@ -37,10 +37,10 @@ def _make_edge_label(value_info: onnx.ValueInfoProto, multi_line: bool = False) 
     if itype == onnx.TensorProto.UNDEFINED:
         return ""
     tensor_type = value_info.type.tensor_type
-    shape = (
-        tuple(d.dim_param if d.dim_param else d.dim_value for d in tensor_type.shape.dim)
-        if tensor_type.HasField("shape")
-        else ()
+    if not tensor_type.HasField("shape"):
+        return f"{onnx_dtype_name(itype)}(unknown rank)"
+    shape = tuple(
+        d.dim_param if d.dim_param else d.dim_value for d in tensor_type.shape.dim
     )
     res = [
         str(a)
