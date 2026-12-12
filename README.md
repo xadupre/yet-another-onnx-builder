@@ -199,7 +199,8 @@ native timing and rewrite counts in `artifact.report.extra`.
 
 `ExportArtifact` retains native protobufs through export, saving and loading;
 it does not convert them to reference ONNX objects. Model shape inference uses
-`NativeShapeInference`, backed by `ShapesContext`.
+onnx-light's `ShapesContext` and `infer_shapes_model` directly, without an
+additional yobx inference adapter.
 There is no environment-variable switch back to reference ONNX.
 
 Native options and legacy Python optimization options are not interchangeable;

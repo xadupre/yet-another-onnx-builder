@@ -19,7 +19,9 @@ from onnx_light.onnx import (
     SparseTensorProto,
     TensorProto,
 )
+from onnx_light.onnx_core.shape_inference import ShapesContext
 from ..typing import GraphBuilderExtendedProtocol
+from .onnx_helper import check_model_input_ranks
 
 
 class ModelStatistics:
@@ -34,8 +36,7 @@ class ModelStatistics:
     :meth:`~yobx.typing.GraphBuilderProtocol.to_onnx`.
 
     :param model: ONNX model or graph builder
-    :param verbose: verbosity level passed to :class:`NativeShapeInference`
-        (ignored when *model* is a graph builder)
+    :param verbose: verbosity level (reserved for diagnostics)
 
     Usage::
 
@@ -63,7 +64,6 @@ class ModelStatistics:
             self._builder = None
             self.model = model
         self.verbose = verbose
-        self._bs: Any = None
         self._shape_map: Dict[str, Optional[Tuple]] = {}
         self._node_count: Dict[str, int] = {}
         self._node_stats: List[Dict[str, Any]] = []
@@ -86,8 +86,7 @@ class ModelStatistics:
                         self._collect_names(g, all_names)
 
     def _build_shape_map(self) -> None:
-        """Populates :attr:`_shape_map` from the builder (if provided) or by
-        running :class:`NativeShapeInference` on the stored model."""
+        """Populates the shape map from the builder or native inference."""
         all_names: set = set()
         self._collect_names(self.model.graph, all_names)
 
@@ -99,16 +98,16 @@ class ModelStatistics:
                 sh = self._builder.get_shape(name)
                 self._shape_map[name] = tuple(int(d) if isinstance(d, int) else d for d in sh)
         else:
-            from ..xshape import NativeShapeInference
-
-            self._bs = NativeShapeInference(verbose=self.verbose)
-            self._bs.run_model(self.model)
+            check_model_input_ranks(self.model)
+            context = ShapesContext()
+            context.compute_shape_model(self.model)
 
             for name in all_names:
-                if not self._bs.has_shape(name):
+                if not context.has(name):
                     continue
-                sh = self._bs.get_shape(name)
-                self._shape_map[name] = tuple(int(d) if isinstance(d, int) else d for d in sh)
+                self._shape_map[name] = tuple(
+                    None if dim == "" else dim for dim in context.get(name).shape.dims()
+                )
 
     def shape_fn(self, name: str) -> Optional[Tuple]:
         """Returns the inferred shape of *name*, or ``None`` if unknown."""

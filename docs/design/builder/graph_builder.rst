@@ -192,7 +192,8 @@ Shape and type tracking
 :class:`GraphBuilder` tracks shapes and types through its native onnx-light
 builder as nodes are added. These descriptors are used during optimization
 and to populate ``value_info`` in the exported proto. To infer shapes for an
-existing ONNX model, use :class:`~yobx.xshape.NativeShapeInference`.
+existing ONNX model, use onnx-light's native ``ShapesContext`` or
+``infer_shapes_model`` directly.
 See :ref:`l-design-expected-api` for the builder protocol.
 
 Native optimization
@@ -510,7 +511,7 @@ problems:
      - Prints a message every time a node producing ``<name>`` is added.
 
 In addition,
-:meth:`get_debug_msg <yobx.xshape.NativeShapeInference.get_debug_msg>`
+:meth:`get_debug_msg <yobx.builder.onnxlight.OnnxLightGraphBuilder.get_debug_msg>`
 returns a detailed text dump of the builder's internal state (known shapes,
 types, ranks, constants, and node list) which can be printed or logged whenever
 an assertion fails.

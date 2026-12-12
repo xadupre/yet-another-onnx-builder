@@ -5,7 +5,7 @@ import onnx_light
 from onnx_light.onnx.backend import collect_test_cases
 from packaging.version import Version
 
-from yobx.xshape import NativeShapeInference
+from onnx_light.onnx_core.shape_inference import ShapesContext
 
 
 class TestNativeBackendShapes(unittest.TestCase):
@@ -27,8 +27,9 @@ class TestNativeBackendShapes(unittest.TestCase):
                     ) < Version("0.1.31"):
                         self.skipTest("xadupre/onnx-light#5175")
                     model = case.model
-                    inference = NativeShapeInference()
-                    inference.run_model(model)
+                    inference = ShapesContext()
+                    inference.set_opset_version("", 18)
+                    inference.compute_shape_model(model)
                     for output in model.graph.output:
                         tensor = output.type.tensor_type
                         if tensor.HasField("shape"):
@@ -36,7 +37,13 @@ class TestNativeBackendShapes(unittest.TestCase):
                                 str(dim.dim_param) if dim.dim_param else dim.dim_value
                                 for dim in tensor.shape.dim
                             )
-                            self.assertEqual(inference.get_shape(str(output.name)), expected)
+                            self.assertEqual(
+                                tuple(
+                                    None if dim == "" else dim
+                                    for dim in inference.get(str(output.name)).shape.dims()
+                                ),
+                                expected,
+                            )
 
 
 if __name__ == "__main__":

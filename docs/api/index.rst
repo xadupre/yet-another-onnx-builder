@@ -11,7 +11,6 @@ API
    container/index
    helpers/index
    reference/index
-   xshape/index
    xtracing/index
 
 .. toctree::

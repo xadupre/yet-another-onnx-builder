@@ -32,10 +32,10 @@ class TestNativeOnly(unittest.TestCase):
             )
             from yobx.builder.onnxlight import OnnxLightGraphBuilderOpset as Opset
             from yobx.container import ExportArtifact
-            import yobx.xshape
-
-            assert not hasattr(yobx.xshape, "Basic" + "ShapeBuilder")
             assert importlib.util.find_spec("yobx.xbuilder") is None
+            shape_package = pathlib.Path(yobx.__file__).parent / "xshape"
+            assert not (shape_package / "native_shape_inference.py").exists()
+            assert not (shape_package / "shape_builder.py").exists()
             builder = GraphBuilder(
                 18, ir_version=8,
                 optimization_options=OptimizationOptions(patterns=["TransposeTranspose"])
