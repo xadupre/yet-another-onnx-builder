@@ -267,8 +267,7 @@ def getitem(  # noqa: F821
     a :class:`slice`, a :class:`tuple`, or a list.
 
     :param g: the graph builder
-    :param sts: known shapes and types; when ``None`` the function sets type and
-        shape on the output itself
+    :param sts: known shapes and types
     :param outputs: list of output tensor names; ``outputs[0]`` is the result
     :param node: the :class:`torch.fx.Node` representing the subscript operation
     :returns: name of the result tensor (or ONNX node)
@@ -279,7 +278,10 @@ def getitem(  # noqa: F821
     node_output, index = args
     result_name = node_output.name
     val = node.meta.get("val", None)
-    if val is not None:
+
+    def annotate(result):
+        if val is None:
+            return result
         if isinstance(val, g.torch.Tensor):
             shape = val.shape
             dtype = _get_type(val.dtype)
@@ -321,16 +323,21 @@ def getitem(  # noqa: F821
                 f"Unexpected type {type(val)} in node {node!r}"
                 f"\n{g.pretty_text(add_fx_graph=True)}"
             )
+        return result
 
     if hasattr(index, "name"):
         # A dynamic index (torch.fx.Node)
-        return g.make_node("Gather", [result_name, index.name], [outputs[0]], name="getitemA")
+        return annotate(
+            g.make_node("Gather", [result_name, index.name], [outputs[0]], name="getitemA")
+        )
 
     if isinstance(index, int):
         name_index = f"{result_name}#{index}"
         if g.has_name(name_index):
             # The user wants to get a tensor from a tuple of tensors.
-            return g.make_node("Identity", [name_index], [outputs[0]], name="getitemB_tuple")
+            return annotate(
+                g.make_node("Identity", [name_index], [outputs[0]], name="getitemB_tuple")
+            )
         # The user means to access the first element of a tensor or a sequence.
         if g.is_sequence(result_name):
             # A sequence
@@ -338,6 +345,7 @@ def getitem(  # noqa: F821
             res = g.make_node(
                 "SequenceAt", [result_name, tpos], [outputs[0]], name="getitemB_tuple"
             )
+            annotate(res)
             if not sts:
                 info = g.get_sequence(result_name)
                 dtype = info["dtype"]
@@ -362,12 +370,13 @@ def getitem(  # noqa: F821
                 name="getitemB_index",
                 outputs=[outputs[0]],
             )
+            annotate(res)
             if not sts and g.has_device(result_name):
                 g.set_device(outputs[0], g.get_device(result_name))
             return res
 
     if isinstance(index, slice):
-        return _getitem_slice(
+        res = _getitem_slice(
             g,
             sts,
             outputs,
@@ -377,6 +386,7 @@ def getitem(  # noqa: F821
             expand_axes=[],
             name="_getitem_slice1",
         )
+        return annotate(res)
 
     assert hasattr(g, "torch"), "torch module is added as an attribute to avoid import"
     if isinstance(index, g.torch.fx.immutable_collections.immutable_list):
@@ -384,7 +394,7 @@ def getitem(  # noqa: F821
         if all_int(index):
             # something like x[[0, 1]]
             axes = [0]
-            return _aten_tensor_int1(
+            res = _aten_tensor_int1(
                 g,  # type: ignore
                 sts,
                 outputs,
@@ -394,11 +404,12 @@ def getitem(  # noqa: F821
                 expand_axes=[],
                 name="_getitem_int1a",
             )
+            return annotate(res)
 
     if isinstance(index, tuple):
         assert hasattr(g, "torch"), "torch module is added as an attribute to avoid import"
         if all(isinstance(x, (slice, g.torch.fx.Node)) for x in index):
-            return _getitem_slice(
+            res = _getitem_slice(
                 g,
                 sts,
                 outputs,
@@ -408,6 +419,7 @@ def getitem(  # noqa: F821
                 expand_axes=[],
                 name="_getitem_slicen",
             )
+            return annotate(res)
 
         if all(x is Ellipsis or x is None or isinstance(x, slice) for x in index):
             # something like x[3:4]
@@ -437,7 +449,7 @@ def getitem(  # noqa: F821
                     true_slice = True
                 slices.append(ind)
             if true_slice:
-                return _getitem_slice(
+                res = _getitem_slice(
                     g,
                     sts,
                     outputs,
@@ -447,6 +459,7 @@ def getitem(  # noqa: F821
                     expand_axes=expand_axes,
                     name="_getitem_slice2",
                 )
+                return annotate(res)
             # It is just a node unsqueeze.
             res = g.op.UnsqueezeAnyOpset(
                 str(node.args[0]),
@@ -454,7 +467,7 @@ def getitem(  # noqa: F821
                 name="getitem_unsqueeze",
                 outputs=[outputs[0]],
             )
-            return res
+            return annotate(res)
 
         raise RuntimeError(
             f"getitem: unexpected tuple {tuple(type(x) for x in index)} "

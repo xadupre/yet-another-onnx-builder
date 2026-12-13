@@ -198,6 +198,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 4), device=-1)
         self.assertEqual(builder.unique_dimension_name("batch"), "batch_2")
         self.assertEqual(builder.unique_dimension_name("batch"), "batch_3")
+        builder.make_tensor_input("Y")
         builder.set_type_shape_or_rank("Y", "X")
         self.assertEqual(builder.get_shape("Y"), ("batch", 4))
         self.assertEqual(builder.get_device("Y"), -1)
@@ -1323,8 +1324,9 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         artifact = builder.to_onnx(optimize=False)
         checker.check_model(artifact.proto)
         self.assertEqual(artifact.proto.graph.output[0].type.tensor_type.elem_type, 11)
+        builder.make_tensor_input("rank_only")
         builder.set_rank("rank_only", 3)
-        builder.set_type("rank_only", 1)
+        builder.set_type("rank_only", onnx.TensorProto.FLOAT)
         self.assertTrue(builder.has_rank("rank_only"))
         self.assertEqual(builder.get_rank("rank_only"), 3)
         self.assertEqual(builder.get_shape("rank_only"), (None, None, None))
@@ -1332,6 +1334,25 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
             builder.set_rank("rank_only", 2)
         with self.assertRaises(ValueError):
             builder.set_shape("rank_only", (0, 3))
+
+    def test_reject_annotations_before_node_creation(self):
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
+        for setter, value in (
+            (builder.set_type, onnx.TensorProto.INT64),
+            (builder.set_shape, (6,)),
+            (builder.set_rank, 1),
+            (builder.set_value_shape, (6,)),
+        ):
+            with self.subTest(setter=setter.__name__), self.assertRaisesRegex(KeyError, "Y"):
+                setter("Y", value)
+        self.assertFalse(builder.has_type("Y"))
+        self.assertFalse(builder.has_shape("Y"))
+        self.assertIsNone(builder.value_as_shape("Y"))
+
+        builder.op.Identity("X", outputs=["Y"])
+        self.assertEqual(builder.get_type("Y"), onnx.TensorProto.FLOAT)
+        self.assertEqual(builder.get_shape("Y"), (2, 3))
 
     def test_initializer_names_constants_and_shapes(self):
         builder = self.make_builder(18)
@@ -1810,8 +1831,6 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(builder.get_shape("Y"), ("batch", 3))
         builder.set_shape("Y", (None, 3))
         builder.make_tensor_output("Y")
-        builder.set_type("Z", onnx.TensorProto.FLOAT)
-        builder.set_shape("Z", (None, 3))
         builder.make_node("Unknown", ["Y"], ["Z"], domain="custom")
         self.assertIs(builder.inner_builder, native_builder)
         self.assertEqual(seen, ["Y", "Z"])

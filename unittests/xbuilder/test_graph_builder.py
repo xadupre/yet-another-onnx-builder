@@ -954,9 +954,8 @@ class TestGraphBuilder(ExtTestCase):
 
     def test_set_type_shape_or_rank_with_shape_and_device(self):
         g = GraphBuilder(18)
-        g.set_type("a", TFLOAT)
-        g.set_shape("a", (2, 3))
-        g.set_device("a", -1)
+        g.make_tensor_input("a", TFLOAT, (2, 3), device=-1)
+        g.make_tensor_input("b")
 
         g.set_type_shape_or_rank("b", "a")
 
@@ -969,6 +968,8 @@ class TestGraphBuilder(ExtTestCase):
 
     def test_set_type_shape_or_rank_with_rank_only(self):
         g = GraphBuilder(18)
+        g.make_tensor_input("c")
+        g.make_tensor_input("d")
         g.set_type("c", TINT64)
         g.set_rank("c", 3)
 
@@ -1829,40 +1830,40 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
 
     def test_same_shape_static(self):
         g = GraphBuilder(18)
-        g.set_shape("X", (3, 4))
-        g.set_shape("Y", (3, 4))
+        g.make_tensor_input("X", TFLOAT, (3, 4))
+        g.make_tensor_input("Y", TFLOAT, (3, 4))
         self.assertEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_static_different(self):
         g = GraphBuilder(18)
-        g.set_shape("X", (3, 4))
-        g.set_shape("Y", (3, 5))
+        g.make_tensor_input("X", TFLOAT, (3, 4))
+        g.make_tensor_input("Y", TFLOAT, (3, 5))
         self.assertNotEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_different_rank(self):
         g = GraphBuilder(18)
-        g.set_shape("X", (3, 4))
-        g.set_shape("Y", (3, 4, 5))
+        g.make_tensor_input("X", TFLOAT, (3, 4))
+        g.make_tensor_input("Y", TFLOAT, (3, 4, 5))
         self.assertNotEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_dynamic_same_dim(self):
         g = GraphBuilder(18)
-        g.set_shape("X", ("batch", 4))
-        g.set_shape("Y", ("batch", 4))
+        g.make_tensor_input("X", TFLOAT, ("batch", 4))
+        g.make_tensor_input("Y", TFLOAT, ("batch", 4))
         self.assertEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_dynamic_linked_by_constraints(self):
         g = GraphBuilder(18)
-        g.set_shape("X", ("a", 4))
-        g.set_shape("Y", ("b", 4))
+        g.make_tensor_input("X", TFLOAT, ("a", 4))
+        g.make_tensor_input("Y", TFLOAT, ("b", 4))
         self.assertTrue(g.shapes_context.add_constraint("a", "b"))
         self.assertFalse(g.shapes_context.add_constraint("b", "a"))
         self.assertTrue(g.shapes_context.has_constraint("a", "b"))
 
     def test_same_shape_dynamic_no_constraints(self):
         g = GraphBuilder(18)
-        g.set_shape("X", ("a", 4))
-        g.set_shape("Y", ("b", 4))
+        g.make_tensor_input("X", TFLOAT, ("a", 4))
+        g.make_tensor_input("Y", TFLOAT, ("b", 4))
         self.assertNotEqual(g.get_shape("X"), g.get_shape("Y"))
         self.assertFalse(g.shapes_context.has_constraint("a", "b"))
 
@@ -2019,14 +2020,14 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         g = GraphBuilder(18, ir_version=9, as_function=True)
 
         # Case 1: name has both type and shape
-        g.set_type("x", TFLOAT)
-        g.set_shape("x", (2, 3))
+        g.make_tensor_input("x", TFLOAT, (2, 3))
         vi = g.make_tensor_value_info_from_name("x")
         self.assertEqual(vi.name, "x")
         self.assertEqual(vi.type.tensor_type.elem_type, TFLOAT)
         self.assertEqual([d.dim_value for d in vi.type.tensor_type.shape.dim], [2, 3])
 
         # Case 2: name has type and rank but no shape
+        g.make_tensor_input("y")
         g.set_type("y", TINT64)
         g.set_rank("y", 3)
         vi = g.make_tensor_value_info_from_name("y")
@@ -2192,13 +2193,10 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
 
     def test_pretty_node_shape_true(self):
         g = GraphBuilder(18, ir_version=9, as_function=True)
-        node = oh.make_node("Add", ["X", "Y"], ["Z"])
-        g.set_type("X", TFLOAT)
-        g.set_shape("X", (2, 3))
-        g.set_type("Y", TFLOAT)
-        g.set_shape("Y", (2, 3))
-        g.set_type("Z", TFLOAT)
-        g.set_shape("Z", (2, 3))
+        g.make_tensor_input("X", TFLOAT, (2, 3))
+        g.make_tensor_input("Y", TFLOAT, (2, 3))
+        g.op.Add("X", "Y", outputs=["Z"])
+        node = g.nodes[-1]
         self.assertIn("Add", str(node))
         for name in ("X", "Y", "Z"):
             self.assertEqual(g.get_type(name), TFLOAT)
@@ -2206,11 +2204,9 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
 
     def test_pretty_node_shape_op_with_shape_true(self):
         g = GraphBuilder(18, ir_version=9, as_function=True)
-        node = oh.make_node("Shape", ["X"], ["shape_out"])
-        g.set_type("X", TFLOAT)
-        g.set_shape("X", (3, 4))
-        g.set_type("shape_out", TINT64)
-        g.set_shape("shape_out", (2,))
+        g.make_tensor_input("X", TFLOAT, (3, 4))
+        g.op.Shape("X", outputs=["shape_out"])
+        node = g.nodes[-1]
         result = str(node)
         self.assertIn("Shape", result)
         self.assertEqual(g.get_shape("X"), (3, 4))
