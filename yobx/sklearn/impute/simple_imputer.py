@@ -126,7 +126,7 @@ def sklearn_simple_imputer(
     stats = statistics.astype(dtype).reshape(1, -1)
 
     missing_values = estimator.missing_values
-    if isinstance(missing_values, float) and np.isnan(missing_values):
+    if isinstance(missing_values, (float, np.floating)) and np.isnan(missing_values):
         mask = g.op.IsNaN(X, name=f"{name}_isnan")
     else:
         mv = np.array(missing_values, dtype=dtype)
