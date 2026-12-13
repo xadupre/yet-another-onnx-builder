@@ -2678,20 +2678,6 @@ class FxGraphInterpreter:
 
             self.builder._check_constants("before-make_nodes")
 
-            # Pre-register output shapes from the inner builder BEFORE make_nodes.
-            # This prevents set_shape_type_custom (called inside make_node during
-            # make_nodes) from locking in an incorrect shape computed by re-running
-            # infer_shapes on a shared function builder (e.g. when q_proj and k_proj
-            # share the same "Linear" function but have different output sizes due to
-            # GQA). Once the correct shape is set here, the set_shape call inside
-            # set_shape_type_custom becomes a silent no-op.
-            if len(output_names) == len(builder.outputs):
-                for _name, _out_name in zip(builder.output_names, output_names):
-                    if builder.has_shape(_name):
-                        _existing = builder.get_shape(_name)
-                        self.builder.register_dynamic_objects_from_shape(_existing)
-                        self.builder.set_shape(_out_name, _existing)
-
             # let's create a function under the appropriate name
             prefix = f"_sub_IM_{node.name}__"
             self.builder.make_nodes(
