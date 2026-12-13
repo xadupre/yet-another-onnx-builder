@@ -1831,25 +1831,25 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         g = GraphBuilder(18)
         g.set_shape("X", (3, 4))
         g.set_shape("Y", (3, 4))
-        self.assertEqual(g.shapes_context.get("X").shape, g.shapes_context.get("Y").shape)
+        self.assertEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_static_different(self):
         g = GraphBuilder(18)
         g.set_shape("X", (3, 4))
         g.set_shape("Y", (3, 5))
-        self.assertNotEqual(g.shapes_context.get("X").shape, g.shapes_context.get("Y").shape)
+        self.assertNotEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_different_rank(self):
         g = GraphBuilder(18)
         g.set_shape("X", (3, 4))
         g.set_shape("Y", (3, 4, 5))
-        self.assertNotEqual(g.shapes_context.get("X").shape, g.shapes_context.get("Y").shape)
+        self.assertNotEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_dynamic_same_dim(self):
         g = GraphBuilder(18)
         g.set_shape("X", ("batch", 4))
         g.set_shape("Y", ("batch", 4))
-        self.assertEqual(g.shapes_context.get("X").shape, g.shapes_context.get("Y").shape)
+        self.assertEqual(g.get_shape("X"), g.get_shape("Y"))
 
     def test_same_shape_dynamic_linked_by_constraints(self):
         g = GraphBuilder(18)
@@ -1863,7 +1863,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         g = GraphBuilder(18)
         g.set_shape("X", ("a", 4))
         g.set_shape("Y", ("b", 4))
-        self.assertNotEqual(g.shapes_context.get("X").shape, g.shapes_context.get("Y").shape)
+        self.assertNotEqual(g.get_shape("X"), g.get_shape("Y"))
         self.assertFalse(g.shapes_context.has_constraint("a", "b"))
 
     def test_set_value_shape_constraint_dim_registration(self):
@@ -2201,8 +2201,8 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         g.set_shape("Z", (2, 3))
         self.assertIn("Add", str(node))
         for name in ("X", "Y", "Z"):
-            self.assertEqual(g.shapes_context.get(name).dtype, TFLOAT)
-            self.assertEqual(g.shapes_context.get(name).shape, SymShape([2, 3]))
+            self.assertEqual(g.get_type(name), TFLOAT)
+            self.assertEqual(g.get_shape(name), (2, 3))
 
     def test_pretty_node_shape_op_with_shape_true(self):
         g = GraphBuilder(18, ir_version=9, as_function=True)
@@ -2213,8 +2213,8 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         g.set_shape("shape_out", (2,))
         result = str(node)
         self.assertIn("Shape", result)
-        self.assertEqual(g.shapes_context.get("X").shape, SymShape([3, 4]))
-        self.assertEqual(g.shapes_context.get("shape_out").shape, SymShape([2]))
+        self.assertEqual(g.get_shape("X"), (3, 4))
+        self.assertEqual(g.get_shape("shape_out"), (2,))
         self.assertEqual(g.get_type("shape_out"), TINT64)
 
     def test_do_not_turn_constant_initializers_flag_set(self):
