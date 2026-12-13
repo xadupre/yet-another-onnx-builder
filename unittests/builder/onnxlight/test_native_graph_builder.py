@@ -75,6 +75,101 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
             "X_dim_0",
         )
 
+    def test_graph_interface_does_not_build_graph(self):
+        builder = self.make_builder(18)
+
+        def fail():
+            raise AssertionError("Reading graph descriptors must not assemble the graph.")
+
+        builder.inner_builder.build_graph = fail
+        builder.inner_builder.to_onnx = fail
+        self.assertEqual(builder.input_names, [])
+        self.assertEqual(builder.output_names, [])
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 2))
+        builder.make_tensor_input("Y", onnx.TensorProto.FLOAT, ("batch", 2))
+        builder.op.Add("X", "Y", outputs=["sum"])
+        weight = builder.make_initializer("weight", numpy.ones(2, dtype=numpy.float32))
+        builder.op.Neg("sum", outputs=["negative"])
+        builder.set_shape("negative", ("result_batch", 2))
+        builder.make_tensor_output(["negative", "sum"])
+        self.assertEqual(builder.input_names, ["X", "Y"])
+        self.assertEqual(builder.output_names, ["negative", "sum"])
+        self.assertEqual([str(value.name) for value in builder.inputs], ["X", "Y"])
+        self.assertEqual([str(value.name) for value in builder.outputs], ["negative", "sum"])
+        self.assertEqual(
+            builder.outputs[0].type.tensor_type.shape.dim[0].dim_param, "result_batch"
+        )
+        inputs, outputs = builder.inputs, builder.outputs
+        self.assertIs(inputs.pop(), builder.inputs[-1])
+        self.assertIs(outputs.pop(), builder.outputs[-1])
+        self.assertEqual([str(node.op_type) for node in builder.nodes], ["Add", "Neg"])
+        self.assertIs(builder.nodes[-1], builder.last_added_node)
+        self.assertIs(builder.initializers_dict[weight], builder.initializers_dict[weight])
+        self.assertEqual(len(builder.functions), 0)
+
+    def test_function_registry_does_not_export_model(self):
+        from yobx.builder.onnxlight import FunctionOptions
+
+        child = self.make_builder(18, as_function=True)
+        child.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
+        child.make_tensor_output(child.op.Neg("X"))
+        builder = self.make_builder(18)
+
+        def fail():
+            raise AssertionError("Reading function definitions must not export the model.")
+
+        builder.inner_builder.to_onnx = fail
+        _, key = builder.make_local_function(
+            child, FunctionOptions(name="Negate", domain="local")
+        )
+        function = builder.functions[key]
+        self.assertIs(builder.functions[key], function)
+        self.assertEqual(function.node[0].op_type, "Neg")
+
+        imported = self.make_builder(
+            onnx.helper.make_model(
+                onnx.helper.make_graph(
+                    [onnx.helper.make_node(key[1], ["X"], ["Y"], domain=key[0])],
+                    "graph",
+                    [onnx.helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [2])],
+                    [onnx.helper.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, [2])],
+                ),
+                functions=[function],
+                opset_imports=[
+                    onnx.helper.make_opsetid("", 18),
+                    onnx.helper.make_opsetid(key[0], 1),
+                ],
+            )
+        )
+        imported.inner_builder.to_onnx = fail
+        self.assertIn(key, imported.functions)
+        self.assertEqual(imported.inline_functions(), 1)
+        self.assertNotIn(key, imported.functions)
+        self.assertEqual(imported.nodes[0].op_type, "Neg")
+
+    def test_imported_graph_interface_preserves_metadata(self):
+        from onnx_light.onnx import helper
+
+        input_info = helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        input_info.doc_string = "source"
+        output_info = helper.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, None)
+        output_info.doc_string = "result"
+        model = helper.make_model(
+            helper.make_graph(
+                [helper.make_node("Identity", ["X"], ["Y"])], "graph", [input_info], [output_info]
+            ),
+            opset_imports=[helper.make_opsetid("", 18)],
+        )
+        builder = self.make_builder(model)
+        self.assertEqual(builder.inputs[0].doc_string, "source")
+        self.assertEqual(builder.outputs[0].doc_string, "result")
+        self.assertEqual(builder.outputs[0].type.tensor_type.shape.dim[0].dim_param, "batch")
+        builder.set_shape("X", (5, 3))
+        builder.op.Neg("Y")
+        self.assertEqual(builder.inputs[0].doc_string, "source")
+        self.assertEqual(builder.inputs[0].type.tensor_type.shape.dim[0].dim_value, 5)
+        self.assertEqual(builder.output_names, ["Y"])
+
     def test_remove_unused_option(self):
         from yobx.builder.onnxlight import OnnxLightOptimizationOptions
 
@@ -1683,6 +1778,44 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(builder.get_shape(output), ("N", 3))
         builder.make_tensor_output(output)
         checker.check_model(builder.to_onnx(optimize=False).proto)
+
+    def test_native_shape_context_is_shared(self):
+        from onnx_light.onnx_core.shape_inference import SymTensor
+
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        native_builder = builder.inner_builder
+        native_builder.shapes.set("X", SymTensor(onnx.TensorProto.DOUBLE, ["batch", 4]))
+        output = builder.op.Neg("X")
+        self.assertEqual(builder.get_type("X"), onnx.TensorProto.DOUBLE)
+        self.assertEqual(builder.get_shape(output), ("batch", 4))
+        self.assertEqual(builder.get_type(output), onnx.TensorProto.DOUBLE)
+        builder.make_tensor_output(output)
+        model = builder.to_native(optimize=False)
+        checker.check_model(model)
+        self.assertEqual(model.graph.input[0].type.tensor_type.elem_type, onnx.TensorProto.DOUBLE)
+
+    def test_native_callback_runs_once_without_rebuilding_for_annotations(self):
+        builder = self.make_builder({"": 18, "custom": 1})
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        native_builder = builder.inner_builder
+        seen = []
+
+        def callback(context, node):
+            seen.append(str(node.output[0]))
+            context.set(str(node.output[0]), context.get(str(node.input[0])))
+
+        native_builder.shapes.set_custom_shape_inference_function("custom", "Unknown", callback)
+        builder.make_node("Unknown", ["X"], ["Y"], domain="custom")
+        self.assertEqual(builder.get_shape("Y"), ("batch", 3))
+        builder.set_shape("Y", (None, 3))
+        builder.make_tensor_output("Y")
+        builder.set_type("Z", onnx.TensorProto.FLOAT)
+        builder.set_shape("Z", (None, 3))
+        builder.make_node("Unknown", ["Y"], ["Z"], domain="custom")
+        self.assertIs(builder.inner_builder, native_builder)
+        self.assertEqual(seen, ["Y", "Z"])
+        self.assertEqual(builder.get_shape("Z"), (None, 3))
 
     def test_sql_projection_and_filter(self):
         from yobx.builder.onnxlight import OnnxLightGraphBuilder

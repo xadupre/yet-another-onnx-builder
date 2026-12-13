@@ -8,7 +8,6 @@ import numpy
 from onnx_light import onnx
 from onnx_light.onnx import helper, numpy_helper
 from onnx_light.onnx_core.expressions import rename_expression, simplify_two_expressions
-from onnx_light.onnx_core.graph_builder import GraphBuilder as NativeGraphBuilder
 
 from ...builder.onnxlight import OnnxLightGraphBuilder
 from ...container.model_container import _get_type
@@ -220,9 +219,6 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         if default_initializer is not None:
             tensor = numpy_helper.from_array(numpy.asarray(default_initializer), name=input_name)
             self._inner.make_initializer(tensor)
-            self.shapes_context.compute_shape_graph(
-                helper.make_graph([], "initializer", [], [], [tensor])
-            )
             self._shape_names.add(input_name)
         if input_name != name:
             self.make_node("Identity", [input_name], [name], name="make_tensor_input_id")
@@ -333,7 +329,8 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                 for value in normalized_inputs
             )
             and not any(
-                output and self.shapes_context.has(output) for output in normalized_outputs
+                output and (self.has_type(output) or self.has_shape(output))
+                for output in normalized_outputs
             )
         )
         result = super().make_node(
@@ -370,7 +367,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                 onnx.StringStringEntryProto(key=str(key), value=str(value))
                 for key, value in metadata_props.items()
             )
-            self._inner = NativeGraphBuilder(model)
+            self._load_native_model(model)
             self._register_native_shape_callbacks()
         return result
 
@@ -883,7 +880,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         shape = self.verify_dynamic_shape(shape, name=input_name)
         dtype = _get_type(elem_type)
         value = helper.make_tensor_sequence_value_info(input_name, dtype, shape)
-        self._inner.make_input(value)
+        self._declare_input(value)
         metadata = {
             "dtype": dtype,
             "shapes": (shape,) if shape is not None else None,
@@ -922,7 +919,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         while node_name in self._node_names:
             node_name = f"{base_name}_{index}"
             index += 1
-        self._inner.make_node(op_type, list(inputs), list(outputs), "", node_name, [])
+        self._inner.make_node(op_type, inputs, outputs, "", node_name, [])
         self._node_names.add(node_name)
         return outputs[0] if len(outputs) == 1 else tuple(outputs)
 
@@ -985,7 +982,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                 onnx.StringStringEntryProto(key=str(k), value=str(v))
                 for k, v in metadata_props.items()
             )
-            self._inner = NativeGraphBuilder(model)
+            self._load_native_model(model)
             self._register_native_shape_callbacks()
         return initializers, key
 
@@ -1085,7 +1082,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         if missing:
             model = self._native_model()
             model.functions.extend(missing)
-            self._inner = NativeGraphBuilder(model)
+            self._load_native_model(model)
             self._register_native_shape_callbacks()
         self.functions_builder.update(builder.functions_builder)
 

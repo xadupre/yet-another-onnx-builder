@@ -2199,11 +2199,12 @@ class FxGraphInterpreter:
                             allow_zero=any(isinstance(s, int) and s == 0 for s in shape),
                         )
                     elif self.builder.has_rank(r):
-                        assert len(shape) == self.builder.get_rank(r), (
-                            f"Rank already set for {r!r}, "
-                            f"but rank={self.builder.get_rank(r)} "
-                            f"differs for shape={shape!r}{self.builder.get_debug_msg()}"
-                        )
+                        if len(shape) != self.builder.get_rank(r):
+                            self.builder.set_shape(
+                                r,
+                                shape,
+                                allow_zero=any(isinstance(s, int) and s == 0 for s in shape),
+                            )
                     else:
                         self.builder.set_rank(r, len(shape))
                     if r in output_sets:
@@ -2283,12 +2284,14 @@ class FxGraphInterpreter:
                                 ):
                                     self.builder.set_shape(r_, shape, set_if_more_precise=False)
                                 elif self.builder.has_rank(r_):
-                                    assert len(shape) == self.builder.get_rank(r_), (
-                                        f"Rank already set for {r_!r}, "
-                                        f"but rank={self.builder.get_rank(r_)} "
-                                        f"differs for shape={shape!r}"
-                                        f"{self.builder.get_debug_msg()}"
-                                    )
+                                    if len(shape) != self.builder.get_rank(r_):
+                                        self.builder.set_shape(
+                                            r_,
+                                            shape,
+                                            allow_zero=any(
+                                                isinstance(s, int) and s == 0 for s in shape
+                                            ),
+                                        )
                                 else:
                                     self.builder.set_rank(r_, len(shape))
                             elif isinstance(v_, self.torch.SymInt):
