@@ -17,6 +17,7 @@ from onnx_light.onnx_core.graph_builder import ConstantFoldingOptions, GraphBuil
 from onnx_light.onnx_core.optimization import GraphGraph, standard_pattern_names
 from onnx_light.onnx_core.shape_inference import ShapesContext, SymShape, SymTensor
 
+from ...helpers.onnx_helper import get_hidden_inputs
 from ...typing import DefaultConvertOptions, ONNX_SHAPE
 
 # Loading the native extension registers constant-folding kernels without an evaluator.
@@ -466,8 +467,8 @@ class OnnxLightGraphBuilder:
 
     The C++ builder owns graph construction, symbolic inference and explicit
     annotations. :attr:`shapes_context` exposes its mutable native context;
-    converter annotations update it directly. Changing graph input annotations
-    requires a native reimport to reinfer their existing consumers.
+    converter annotations update it directly. Graph input annotations must be
+    changed before adding consumers.
     Python only adapts the converter protocol; it does not implement graph
     construction, optimization, shape inference or evaluation.
 
@@ -509,7 +510,6 @@ class OnnxLightGraphBuilder:
         self._reserved_names = set()
         self._node_names = set()
         self._shape_names = set()
-        self._annotations_dirty = False
         self._inputs: dict[str, onnx.ValueInfoProto] = {}
         self._outputs: list[onnx.ValueInfoProto] = []
         self._original_model = None
@@ -571,7 +571,7 @@ class OnnxLightGraphBuilder:
         return "" if domain == "ai.onnx" else domain
 
     def _load_native_model(self, model):
-        # Reimport consumes a private model; its I/O, nodes and weights can be shared.
+        # Import consumes a private model; its I/O, nodes and weights can be shared.
         self._inner = _InspectableGraphBuilder(
             model, self._functions, self._custom_shape_callbacks
         )
@@ -582,7 +582,6 @@ class OnnxLightGraphBuilder:
     @property
     def inner_builder(self):
         """Returns the underlying native GraphBuilder."""
-        self._synchronize_annotations()
         return self._inner
 
     @property
@@ -761,20 +760,33 @@ class OnnxLightGraphBuilder:
     def _set_tensor(self, name, dtype, shape):
         if not self.has_name(name):
             raise KeyError(f"Unknown tensor {name!r}.")
+        input_info = self._inputs.get(name)
+        if input_info is not None and any(
+            name in node.input
+            or any(
+                (attribute.HasField("g") and name in get_hidden_inputs(attribute.g))
+                or any(name in get_hidden_inputs(graph) for graph in attribute.graphs)
+                for attribute in node.attribute
+            )
+            for node in self.nodes
+        ):
+            raise ValueError(f"Cannot change the annotation of input {name!r} with consumers.")
         previous = self.shapes_context.get(name) if self.shapes_context.has(name) else None
-        tensor = SymTensor(dtype, _native_shape(shape))
+        tensor = SymTensor(dtype, _native_shape(shape if shape is not None else ()))
         if previous is not None and previous.has_value_as_shape():
             tensor.set_value_as_shape(previous.value_as_shape())
         self.shapes_context.set(name, tensor)
-        # Changing an input invalidates descriptors of its existing consumers.
-        if name in self._inputs:
-            self._annotations_dirty = True
+        if input_info is not None:
+            updated = onnx.ValueInfoProto()
+            updated.CopyFrom(input_info)
+            updated.type.CopyFrom(helper.make_tensor_value_info(name, dtype, shape).type)
+            self._inputs[name] = updated
 
     def set_type(self, name, itype):
         """Sets an explicit dtype in the native context."""
         if self.has_type(name) and self.get_type(name) == itype:
             return
-        shape = self.get_shape(name) if self.has_shape(name) else []
+        shape = self.get_shape(name) if self.has_shape(name) else None
         self._set_tensor(name, int(itype), shape)
 
     def set_shape(self, name, shape, allow_zero=False, set_if_more_precise=False):
@@ -880,7 +892,6 @@ class OnnxLightGraphBuilder:
             self.set_shape(name, shape, allow_zero=True)
         if not allow_untyped_output and not self.has_type(name):
             raise ValueError(f"Output {name!r} has no tensor dtype.")
-        self._synchronize_annotations()
         value = helper.make_tensor_value_info(
             name,
             self.get_type(name) if self.has_type(name) else 0,
@@ -1006,7 +1017,7 @@ class OnnxLightGraphBuilder:
         attributes=None,
         name=None,
         _infer_shapes=True,
-        _synchronize_annotations=True,
+        _check_output_names=True,
         **kwargs,
     ):
         """Adapts converter arguments and delegates node creation and inference to C++."""
@@ -1039,7 +1050,7 @@ class OnnxLightGraphBuilder:
             outputs = [outputs]
         else:
             outputs = list(outputs)
-        if _synchronize_annotations:
+        if _check_output_names:
             for output in outputs:
                 if output and self.has_name(output):
                     raise ValueError(f"Output name {output!r} already exists.")
@@ -1053,8 +1064,6 @@ class OnnxLightGraphBuilder:
             for key, value in kwargs.items()
             if value is not None
         )
-        if _synchronize_annotations:
-            self._synchronize_annotations()
         base_name = str(name) if name else self.unique_name(op_type)
         node_name = base_name
         index = 2
@@ -1119,13 +1128,6 @@ class OnnxLightGraphBuilder:
                         self.get_shape(name) if self.has_shape(name) else None,
                     )
                     value.type.CopyFrom(info.type)
-
-    def _synchronize_annotations(self):
-        """Reinfers existing consumers only after graph input annotations change."""
-        if self._annotations_dirty:
-            self._load_native_model(self._native_model())
-            self._register_native_shape_callbacks()
-            self._annotations_dirty = False
 
     def _register_native_shape_callbacks(self):
         for (domain, op_type), callback in self._custom_shape_callbacks.items():
