@@ -73,6 +73,36 @@ class TestIterativeImputer(ExtTestCase):
         train = np.array([[1, np.nan], [3, 6], [np.nan, 9]], dtype=np.float32)
         self.check_parity(IterativeImputer(max_iter=0), train, train)
 
+    def test_batch_dependent_inner_estimator(self):
+        from sklearn.impute import IterativeImputer
+        from sklearn.linear_model import LinearRegression
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import FunctionTransformer
+
+        for dtype in (np.float32, np.float64):
+            with self.subTest(dtype=dtype):
+                train = np.array(
+                    [[1, 2, 3], [2, 4, 6], [3, np.nan, 9], [4, 8, np.nan], [5, 10, 15]],
+                    dtype=dtype,
+                )
+                mixed = np.array([[6, np.nan, 18], [2, 4, 6], [8, np.nan, 24]], dtype=dtype)
+                single_missing = np.array([[6, np.nan, 18], [2, 4, 6]], dtype=dtype)
+                complete = np.array([[2, 4, 6], [8, 16, 24]], dtype=dtype)
+                for transform in (lambda X: X - X.mean(axis=0), lambda X: X - X.max(axis=0)):
+                    self.check_parity(
+                        IterativeImputer(
+                            estimator=make_pipeline(
+                                FunctionTransformer(transform), LinearRegression()
+                            ),
+                            max_iter=2,
+                            random_state=0,
+                        ),
+                        train,
+                        mixed,
+                        single_missing,
+                        complete,
+                    )
+
     def test_unsupported_configurations(self):
         from sklearn.impute import IterativeImputer
         from sklearn.linear_model import LinearRegression
