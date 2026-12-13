@@ -935,7 +935,7 @@ class _ArchitectureTrace:
                 name=node.name,
                 attributes=node.attributes,
                 _infer_shapes=False,
-                _synchronize_annotations=False,
+                _check_output_names=False,
             )
             for name in node_outputs:
                 self.annotate(builder, name)
@@ -1014,7 +1014,7 @@ class _ArchitectureTrace:
                 name=f"{region.path}/{function_name}",
                 domain=key[0],
                 _infer_shapes=False,
-                _synchronize_annotations=False,
+                _check_output_names=False,
                 module_path=region.path,
                 module_type=region.module_type,
                 module_attributes=json.dumps(
@@ -1190,7 +1190,7 @@ class _ArchitectureTrace:
                     name=state.value.name,
                     domain=ARCHITECTURE_DOMAIN,
                     _infer_shapes=False,
-                    _synchronize_annotations=False,
+                    _check_output_names=False,
                     kind=state.kind,
                     names_json=json.dumps(state.names),
                 )

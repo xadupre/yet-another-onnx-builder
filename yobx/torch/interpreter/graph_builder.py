@@ -293,7 +293,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         attributes=None,
         name=None,
         _infer_shapes=True,
-        _synchronize_annotations=True,
+        _check_output_names=True,
         _propagate_device=True,
         **kwargs,
     ):
@@ -341,7 +341,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             attributes=attributes,
             name=name,
             _infer_shapes=infer_shapes,
-            _synchronize_annotations=_synchronize_annotations and infer_shapes,
+            _check_output_names=_check_output_names and infer_shapes,
             **kwargs,
         )
         # Shape values are not Torch tensors; control-flow results carry their own metadata.
@@ -912,7 +912,6 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         for output in outputs:
             if self.has_name(output):
                 raise ValueError(f"Output name {output!r} already exists.")
-        self._synchronize_annotations()
         node_name = str(name) if name else self.unique_name(op_type)
         base_name = node_name
         index = 2

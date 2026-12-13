@@ -150,7 +150,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_imported_graph_interface_preserves_metadata(self):
         from onnx_light.onnx import helper
 
-        input_info = helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        input_info = helper.make_tensor_value_info("X", onnx.TensorProto.FLOAT, (5, 3))
         input_info.doc_string = "source"
         output_info = helper.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, None)
         output_info.doc_string = "result"
@@ -163,8 +163,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         builder = self.make_builder(model)
         self.assertEqual(builder.inputs[0].doc_string, "source")
         self.assertEqual(builder.outputs[0].doc_string, "result")
-        self.assertEqual(builder.outputs[0].type.tensor_type.shape.dim[0].dim_param, "batch")
-        builder.set_shape("X", (5, 3))
+        self.assertEqual(builder.outputs[0].type.tensor_type.shape.dim[0].dim_value, 5)
         builder.op.Neg("Y")
         self.assertEqual(builder.inputs[0].doc_string, "source")
         self.assertEqual(builder.inputs[0].type.tensor_type.shape.dim[0].dim_value, 5)
@@ -681,16 +680,16 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
 
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        builder.set_shape("X", (5, 3))
         options = FunctionOptions(name="NegativeBias", domain="custom", merge_allowed=True)
         first = builder.make_local_function(wrapper, options)
         self.assertEqual(builder.make_local_function(wrapper, options), first)
         self.assertEqual(len(builder.functions), 2)
         builder.op.Neg(builder.op.NegativeBias("X", domain="custom"), outputs=["Y"])
         builder.make_tensor_output("Y")
-        self.assertEqual(builder.get_shape("Y"), ("batch", 3))
+        self.assertEqual(builder.get_shape("Y"), (5, 3))
 
         imported = self.make_builder(builder.to_native(optimize=False, inline=False))
-        imported.set_shape("X", (5, 3))
         imported.op.Bias("Y", domain="custom", outputs=["Z"])
         imported.make_tensor_output("Z")
         self.assertEqual(imported.get_shape("Z"), (5, 3))
@@ -1312,9 +1311,13 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_shape_type_overrides_and_rank(self):
         builder = self.make_builder(18)
         builder.make_tensor_input("X", 1, ("N", 3))
+        native_builder = builder.inner_builder
         builder.set_type("X", 11)
         builder.set_shape("X", ("batch", 4))
         self.assertEqual(builder.shapes_context.get("X").dtype, 11)
+        self.assertIs(builder.inner_builder, native_builder)
+        self.assertEqual(builder.inputs[0].type.tensor_type.elem_type, 11)
+        self.assertEqual(builder.inputs[0].type.tensor_type.shape.dim[1].dim_value, 4)
         self.assertEqual(builder.inner_builder.get_shape("X").dtype, 11)
         self.assertEqual(builder.inner_builder.get_shape("X").shape.dims(), ["batch", 4])
         output = builder.op.Identity("X")
@@ -1334,6 +1337,38 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
             builder.set_rank("rank_only", 2)
         with self.assertRaises(ValueError):
             builder.set_shape("rank_only", (0, 3))
+
+    def test_reject_input_annotation_changes_after_consumer(self):
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        builder.op.Identity("X", outputs=["Y"])
+        builder.make_tensor_output("Y")
+        imported = self.make_builder(builder.to_native(optimize=False))
+        for current in (builder, imported):
+            with self.subTest(imported=current is imported):
+                current.set_type("X", onnx.TensorProto.FLOAT)
+                current.set_shape("X", ("batch", 3))
+                with self.assertRaisesRegex(ValueError, "input 'X' with consumers"):
+                    current.set_type("X", onnx.TensorProto.DOUBLE)
+                with self.assertRaisesRegex(ValueError, "input 'X' with consumers"):
+                    current.set_shape("X", (5, 3))
+                self.assertEqual(current.get_type("X"), onnx.TensorProto.FLOAT)
+                self.assertEqual(current.get_shape("X"), ("batch", 3))
+                self.assertEqual(current.get_shape("Y"), ("batch", 3))
+
+    def test_reject_input_annotation_changes_after_subgraph_capture(self):
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
+        builder.make_tensor_input("condition", onnx.TensorProto.BOOL, ())
+        branch = onnx.helper.make_graph(
+            [onnx.helper.make_node("Identity", ["X"], ["value"])],
+            "branch",
+            [],
+            [onnx.helper.make_tensor_value_info("value", onnx.TensorProto.FLOAT, (2,))],
+        )
+        builder.op.If("condition", then_branch=branch, else_branch=branch)
+        with self.assertRaisesRegex(ValueError, "input 'X' with consumers"):
+            builder.set_shape("X", (3,))
 
     def test_reject_annotations_before_node_creation(self):
         builder = self.make_builder(18)
