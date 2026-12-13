@@ -1,6 +1,6 @@
 from typing import Callable, List, Optional, Tuple, Union
 from sklearn.base import BaseEstimator
-from .graph_builder import SklearnOnnxLightGraphBuilder
+from .graph_builder import SklearnOnnxLightGraphBuilder, converter_scope
 from ..builder.onnxlight import FunctionOptions
 from .sklearn_helper import get_output_names, TraceableMixin
 
@@ -61,9 +61,10 @@ def wrap_step_as_function(
         function_output_names = [sub_g.unique_name(n) for n in raw_output_names]  # type: ignore
 
     # Run the converter inside the sub-builder (no function_options propagation).
-    out_names = converter(
-        sub_g, {}, function_output_names, estimator, *function_input_names, name=name
-    )
+    with converter_scope(sub_g, converter, estimator):
+        out_names = converter(
+            sub_g, {}, function_output_names, estimator, *function_input_names, name=name
+        )
     # Reconcile: if outputs were not pre-specified, use the names returned by the converter.
     if function_output_names is None:
         function_output_names = (out_names,) if isinstance(out_names, str) else tuple(out_names)  # type: ignore
@@ -84,6 +85,7 @@ def wrap_step_as_function(
         name=cls_name,
         domain=fopts.domain,
         move_initializer_to_constant=fopts.move_initializer_to_constant,
+        merge_allowed=fopts.merge_allowed,
         rename_allowed=True,
     )
     _new_inits, (fdomain, fname) = g.make_local_function(sub_g, opts, optimize=False)
@@ -102,15 +104,14 @@ def wrap_step_as_function(
             else:
                 actual_output_names.append(out)
 
-    # Call the local function in the main graph.
-    g.make_node(fname, list(input_names), actual_output_names, domain=fdomain, name=name)
-
-    # Apply any needed Identity renames.
-    if renames:
-        for tmp, final in renames:
-            g.make_node("Identity", [tmp], [final], name=f"{name}_rename")
-    else:
-        output_names = actual_output_names
+    with converter_scope(g, converter, estimator):
+        # Call the local function in the main graph and apply any needed Identity renames.
+        g.make_node(fname, list(input_names), actual_output_names, domain=fdomain, name=name)
+        if renames:
+            for tmp, final in renames:
+                g.make_node("Identity", [tmp], [final], name=f"{name}_rename")
+        else:
+            output_names = actual_output_names
 
     # Propagate type/shape metadata from the sub-builder to the main graph.
     assert output_names is not None, "type checking"
@@ -140,14 +141,17 @@ def wrap_step(
     converter: Callable,
     name: str,
 ) -> Union[str, Tuple[str, ...]]:
-    if is_container:
-        return converter(
-            g, sts, output_names, estimator, *input_names, name=name, function_options=fopts
-        )
-    if isinstance(estimator, TraceableMixin):
+    with converter_scope(g, converter, estimator):
+        if is_container:
+            return converter(
+                g, sts, output_names, estimator, *input_names, name=name, function_options=fopts
+            )
+        # Native categorical trees encode the individual inputs before concatenating.
+        if (
+            not isinstance(estimator, TraceableMixin)
+            and len(input_names) > 1
+            and getattr(estimator, "_categorical_counts", None) is None
+        ):
+            conc = g.op.Concat(*input_names, axis=1, name=f"{name}_concat")
+            input_names = [conc]
         return converter(g, sts, output_names, estimator, *input_names, name=name)
-    # Native categorical trees encode the individual inputs before concatenating.
-    if len(input_names) > 1 and getattr(estimator, "_categorical_counts", None) is None:
-        conc = g.op.Concat(*input_names, axis=1, name=f"{name}_concat")
-        input_names = [conc]
-    return converter(g, sts, output_names, estimator, *input_names, name=name)

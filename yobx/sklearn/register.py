@@ -1,4 +1,6 @@
+from functools import wraps
 from typing import Dict, Callable, Optional, Tuple, Union
+from .graph_builder import converter_scope
 
 SKLEARN_CONVERTERS: Dict[type, Callable] = {}
 VERSION_CONVERTERS: Dict[type, Dict[str, str]] = {}
@@ -35,18 +37,25 @@ def register_sklearn_converter(
             VERSION_CONVERTERS[cls] = {"sklearn": sklearn_version}
 
     def decorator(fct: Callable):
-        """Registers a function to converts a model."""
+        """Registers a converter that records its node provenance."""
         if enabled:
             global SKLEARN_CONVERTERS
+
+            @wraps(fct)
+            def convert(g, sts, outputs, estimator, *args, **kwargs):
+                with converter_scope(g, fct, estimator):
+                    return fct(g, sts, outputs, estimator, *args, **kwargs)
+
             if isinstance(cls, tuple):
                 for c in cls:
                     if c in SKLEARN_CONVERTERS:
                         raise TypeError(f"A converter is already registered for {c}.")
-                    SKLEARN_CONVERTERS[c] = fct
+                    SKLEARN_CONVERTERS[c] = convert
             else:
                 if cls in SKLEARN_CONVERTERS:
                     raise TypeError(f"A converter is already registered for {cls}.")
-                SKLEARN_CONVERTERS[cls] = fct
+                SKLEARN_CONVERTERS[cls] = convert
+            return convert
         return fct
 
     return decorator

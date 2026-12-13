@@ -136,7 +136,11 @@ class TestSklearnCategoricalTree(ExtTestCase):
                 estimator = cls(categorical_features="from_dtype", random_state=0, **kwargs).fit(
                     X, (y % 3 == 0).astype(np.int64) if cls is DecisionTreeClassifier else y
                 )
-                self.assert_prediction_parity(estimator, X, test, feeds)
+                model = self.assert_prediction_parity(estimator, X, test, feeds)
+                for node in model.graph.node:
+                    if node.op_type == "TreeEnsemble":
+                        metadata = {prop.key: prop.value for prop in node.metadata_props}
+                        self.assertEqual(cls.__name__, metadata.get("estimator"))
 
     def test_from_dtype_numeric_categories(self):
         import pandas as pd
