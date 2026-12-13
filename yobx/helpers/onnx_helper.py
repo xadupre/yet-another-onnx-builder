@@ -778,9 +778,10 @@ def get_hidden_inputs(graph: onnx.GraphProto) -> Set[str]:
                 hidden.add(i)
         for att in node.attribute:
             if att.type == onnx.AttributeProto.GRAPH and att.g:
-                hid = get_hidden_inputs(att.g)
-                less = set(h for h in hid if h not in memo)
-                hidden |= less
+                hidden |= get_hidden_inputs(att.g) - memo
+            elif att.type == onnx.AttributeProto.GRAPHS:
+                for child in att.graphs:
+                    hidden |= get_hidden_inputs(child) - memo
         memo |= set(node.output)
     return hidden
 
