@@ -509,7 +509,6 @@ class OnnxLightGraphBuilder:
         self._reserved_names = set()
         self._node_names = set()
         self._shape_names = set()
-        self._pending_tensors = {}
         self._annotations_dirty = False
         self._inputs: dict[str, onnx.ValueInfoProto] = {}
         self._outputs: list[onnx.ValueInfoProto] = []
@@ -738,21 +737,17 @@ class OnnxLightGraphBuilder:
 
     def has_type(self, name):
         """Returns whether the native shape context knows a tensor dtype."""
-        if name in self._pending_tensors:
-            return bool(self._pending_tensors[name].dtype)
         return self.shapes_context.has(name) and bool(self.shapes_context.get(name).dtype)
 
     def get_type(self, name):
         """Returns a tensor dtype from the native context."""
         if not self.has_type(name):
             raise KeyError(f"No tensor type is known for {name!r}.")
-        return self._get_tensor(name).dtype
+        return self.shapes_context.get(name).dtype
 
     def has_shape(self, name):
         """Returns whether the tensor shape, including its rank, is known."""
-        return name in self._shape_names and (
-            name in self._pending_tensors or self.shapes_context.has(name)
-        )
+        return name in self._shape_names and self.shapes_context.has(name)
 
     def get_shape(self, name: str) -> "ONNX_SHAPE":
         """Returns native symbolic dimensions as a tuple."""
@@ -760,27 +755,16 @@ class OnnxLightGraphBuilder:
             raise KeyError(f"No tensor shape is known for {name!r}.")
         return tuple(
             None if dimension == "" else dimension
-            for dimension in self._get_tensor(name).shape.dims()
+            for dimension in self.shapes_context.get(name).shape.dims()
         )
-
-    def _get_tensor(self, name):
-        if name in self._pending_tensors:
-            return self._pending_tensors[name]
-        return self.shapes_context.get(name)
 
     def _set_tensor(self, name, dtype, shape):
-        previous = (
-            self._get_tensor(name)
-            if name in self._pending_tensors or self.shapes_context.has(name)
-            else None
-        )
+        if not self.has_name(name):
+            raise KeyError(f"Unknown tensor {name!r}.")
+        previous = self.shapes_context.get(name) if self.shapes_context.has(name) else None
         tensor = SymTensor(dtype, _native_shape(shape))
         if previous is not None and previous.has_value_as_shape():
             tensor.set_value_as_shape(previous.value_as_shape())
-        # C++ inference rejects descriptors for outputs that have not been produced yet.
-        if not self.has_name(name):
-            self._pending_tensors[name] = tensor
-            return
         self.shapes_context.set(name, tensor)
         # Changing an input invalidates descriptors of its existing consumers.
         if name in self._inputs:
@@ -855,7 +839,6 @@ class OnnxLightGraphBuilder:
         if self.has_name(name):
             raise ValueError(f"Input name {name!r} already exists.")
         self._declare_input(helper.make_tensor_value_info(name, elem_type or 0, shape))
-        self._pending_tensors.pop(name, None)
         if shape is not None:
             self._shape_names.add(name)
         if device is not None:
@@ -1009,7 +992,6 @@ class OnnxLightGraphBuilder:
             tensor = numpy_helper.from_array(numpy.from_dlpack(tensor), name=name)
             borrowed = False
         self._inner.make_initializer(tensor)
-        self._pending_tensors.pop(name, None)
         if borrowed and borrowed_source is not None and borrowed_source is not value:
             self._borrowed_sources.append(borrowed_source)
         self._shape_names.add(name)
@@ -1082,9 +1064,6 @@ class OnnxLightGraphBuilder:
         self._inner.make_node(
             op_type, normalized_inputs, outputs, domain, node_name, native_attributes
         )
-        for output in outputs:
-            if output in self._pending_tensors:
-                self.shapes_context.set(output, self._pending_tensors.pop(output))
         if domain == "com.microsoft" and op_type == "CDist":
             output = outputs[0]
             if self.has_type(normalized_inputs[0]):
@@ -1536,19 +1515,18 @@ class OnnxLightGraphBuilder:
 
     def value_as_shape(self, name):
         """Returns a shape value recorded by the native inference engine."""
-        if name not in self._pending_tensors and not self.shapes_context.has(name):
+        if not self.shapes_context.has(name):
             return None
-        tensor = self._get_tensor(name)
+        tensor = self.shapes_context.get(name)
         return tuple(tensor.value_as_shape().dims()) if tensor.has_value_as_shape() else None
 
     def set_value_shape(self, name, value):
         """Records a symbolic shape value in the native inference engine."""
-        tensor = self._get_tensor(name)
+        if not self.shapes_context.has(name):
+            raise KeyError(f"No tensor descriptor is known for {name!r}.")
+        tensor = self.shapes_context.get(name)
         tensor.set_value_as_shape(SymShape(value))
-        if name in self._pending_tensors:
-            self._pending_tensors[name] = tensor
-        else:
-            self.shapes_context.set(name, tensor)
+        self.shapes_context.set(name, tensor)
 
     def is_sequence(self, name):
         """Returns whether the native context identifies a sequence."""
