@@ -50,9 +50,16 @@ def to_onnx(
         tensor's name, element type and shape, **or** a
         ``(name, dtype, shape)`` tuple.  A :class:`~pandas.DataFrame` is
         expanded column-by-column: each column is registered as a separate
-        1-D ONNX graph input named after the column, and an
-        ``Unsqueeze`` + ``Concat`` node sequence assembles them back into a
-        2-D matrix ``(batch, n_cols)`` that is passed to the converter.  When
+        ONNX graph input of shape ``(batch, 1)`` named after the column.
+        Estimators generally receive these columns concatenated into a
+        ``(batch, n_cols)`` matrix. Decision trees and forests with native
+        categorical features (scikit-learn 1.10+) encode each categorical
+        column using its fitted values before concatenation. Export requires
+        ``ai.onnx.ml`` opset 5 (the default with main opset 21 or later).
+        Supply category values, not dataframe category codes. For string
+        columns, represent missing values with a string outside the fitted
+        vocabulary: ONNX string tensors have no null value. Unknown values
+        follow scikit-learn's missing-value branch. When
         a :class:`~onnx.ValueInfoProto` or a ``(name, dtype, shape)`` tuple is
         provided no actual data is required, and the ``dynamic_shapes``
         parameter is ignored for that input (the shape is taken directly from

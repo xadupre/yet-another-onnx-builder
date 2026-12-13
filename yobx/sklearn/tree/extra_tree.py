@@ -4,6 +4,7 @@ from sklearn.tree import ExtraTreeClassifier, ExtraTreeRegressor
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ._categorical import encode_categorical_input
 from .decision_tree import (
     _extract_tree_attributes,
     _extract_tree_attributes_v5,
@@ -21,6 +22,7 @@ def sklearn_extra_tree_classifier(
     outputs: List[str],
     estimator: ExtraTreeClassifier,
     X: str,
+    *columns: str,
     name: str = "extra_tree_classifier",
 ) -> Tuple[str, str]:
     """
@@ -40,7 +42,8 @@ def sklearn_extra_tree_classifier(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``ExtraTreeClassifier``
     :param outputs: desired names (label, probabilities)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix names for the added nodes
     :return: tuple ``(label_result_name, proba_result_name)``
     """
@@ -48,6 +51,7 @@ def sklearn_extra_tree_classifier(
         estimator, ExtraTreeClassifier
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     classes = estimator.classes_
     n_classes = len(classes)
@@ -109,6 +113,7 @@ def sklearn_extra_tree_regressor(
     outputs: List[str],
     estimator: ExtraTreeRegressor,
     X: str,
+    *columns: str,
     name: str = "extra_tree_regressor",
 ) -> str:
     """
@@ -131,7 +136,8 @@ def sklearn_extra_tree_regressor(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``ExtraTreeRegressor``
     :param outputs: desired output names (predictions)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix names for the added nodes
     :return: output tensor name
     """
@@ -139,6 +145,7 @@ def sklearn_extra_tree_regressor(
         estimator, ExtraTreeRegressor
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     tree = estimator.tree_
 

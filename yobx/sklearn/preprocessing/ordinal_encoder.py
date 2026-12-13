@@ -6,6 +6,7 @@ from yobx._onnx_shim import onnx
 
 from sklearn.preprocessing import OrdinalEncoder
 
+from .._category_lookup import search_sorted_categories
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
@@ -171,7 +172,7 @@ def _numeric_feature_code(
     if dtype == np.float64:
         keys = cats.astype(dtype)
         keys = keys[~np.isnan(keys)]
-        return (*_double_feature_code(g, col_i, i, keys, name), col_i)
+        return (*search_sorted_categories(g, col_i, keys, f"{name}_search{i}"), col_i)
     # Unknown values (including NaN) produce an all-False row.
     cats_row = cats.astype(dtype).reshape(1, -1)
     eq = g.op.Equal(col_i, cats_row, name=f"{name}_eq{i}")
@@ -182,46 +183,6 @@ def _numeric_feature_code(
     )
     any_match_bool = g.op.Cast(any_match_i64, to=onnx.TensorProto.BOOL, name=f"{name}_match{i}")
     return ordinal_i64, any_match_bool, col_i
-
-
-def _double_feature_code(
-    g: GraphBuilderExtendedProtocol, col: str, i: int, keys: np.ndarray, name: str
-) -> Tuple[str, str]:
-    """Finds sorted double categories without allocating a row-by-category matrix."""
-    false = g.op.Less(col, col, name=f"{name}_false{i}")
-    zero = g.op.Cast(false, to=onnx.TensorProto.INT64, name=f"{name}_zero{i}")
-    if len(keys) == 0:
-        return zero, false
-
-    low = zero
-    high = g.op.Add(zero, np.array(len(keys), dtype=np.int64), name=f"{name}_high{i}")
-    limit = np.array(len(keys), dtype=np.int64)
-    last = np.array(len(keys) - 1, dtype=np.int64)
-    one = np.array(1, dtype=np.int64)
-    for step in range(len(keys).bit_length()):
-        mid = g.op.Div(
-            g.op.Add(low, high, name=f"{name}_sum{i}_{step}"),
-            np.array(2, dtype=np.int64),
-            name=f"{name}_mid{i}_{step}",
-        )
-        valid = g.op.Less(mid, limit, name=f"{name}_mid_valid{i}_{step}")
-        safe_mid = g.op.Where(valid, mid, last, name=f"{name}_safe_mid{i}_{step}")
-        candidate = g.op.Gather(keys, safe_mid, axis=0, name=f"{name}_key{i}_{step}")
-        below = g.op.Less(candidate, col, name=f"{name}_below{i}_{step}")
-        low = g.op.Where(
-            below,
-            g.op.Add(mid, one, name=f"{name}_next{i}_{step}"),
-            low,
-            name=f"{name}_lo{i}_{step}",
-        )
-        high = g.op.Where(below, high, mid, name=f"{name}_hi{i}_{step}")
-
-    valid = g.op.Less(low, limit, name=f"{name}_valid{i}")
-    safe_low = g.op.Where(valid, low, last, name=f"{name}_safe_lo{i}")
-    candidate = g.op.Gather(keys, safe_low, axis=0, name=f"{name}_candidate{i}")
-    equal = g.op.Equal(candidate, col, name=f"{name}_equal{i}")
-    matched = g.op.And(valid, equal, name=f"{name}_match{i}")
-    return g.op.Where(matched, low, zero, name=f"{name}_ordinal{i}"), matched
 
 
 def _string_feature_code(

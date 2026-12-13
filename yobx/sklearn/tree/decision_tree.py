@@ -6,6 +6,12 @@ from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ._categorical import (
+    NODE_MODE_MEMBER,
+    categorical_memberships,
+    encode_categorical_input,
+    membership_attribute,
+)
 
 _LEAF = -1  # sklearn's TREE_LEAF constant
 
@@ -170,6 +176,7 @@ def _extract_tree_attributes_v5(
     children_right = tree.children_right
     feature = tree.feature
     threshold = _tree_thresholds(tree, dtype)
+    memberships = categorical_memberships(tree)
     value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
     n_nodes = tree.node_count
     missing_go_to_left = getattr(tree, "missing_go_to_left", np.zeros(n_nodes, dtype=np.uint8))
@@ -205,6 +212,7 @@ def _extract_tree_attributes_v5(
     nodes_falsenodeids_: List[int] = []
     nodes_falseleafs_: List[int] = []
     nodes_missing_value_tracks_true_: List[int] = []
+    membership_values: List[float] = []
 
     for tree_idx in range(n_trees):
         node_offset = tree_idx * n_internal
@@ -230,11 +238,16 @@ def _extract_tree_attributes_v5(
                 right = int(children_right[nid])
 
                 nodes_featureids_.append(int(feature[nid]))
-                nodes_splits_.append(float(threshold[nid]))
-                nodes_modes_.append(int(_NODE_MODE_LEQ))
+                if nid in memberships:
+                    nodes_splits_.append(0.0)
+                    nodes_modes_.append(NODE_MODE_MEMBER)
+                    membership_values.extend(memberships[nid])
+                else:
+                    nodes_splits_.append(float(threshold[nid]))
+                    nodes_modes_.append(int(_NODE_MODE_LEQ))
                 nodes_missing_value_tracks_true_.append(int(missing_go_to_left[nid]))
 
-                # True branch → left child (sklearn: feature <= threshold)
+                # True branch → left child.
                 left_is_leaf = children_left[left] == _LEAF
                 if left_is_leaf:
                     nodes_truenodeids_.append(leaf_offset + leaf_node_to_idx[left])
@@ -315,6 +328,7 @@ def _extract_tree_attributes_v5(
         nodes_missing_value_tracks_true=nodes_missing_value_tracks_true_,
         leaf_targetids=leaf_targetids_,
         leaf_weights=leaf_weights_tensor,
+        **membership_attribute(membership_values, itype),
     )
 
 
@@ -554,6 +568,7 @@ def sklearn_decision_tree_classifier(
     outputs: List[str],
     estimator: DecisionTreeClassifier,
     X: str,
+    *columns: str,
     name: str = "decision_tree_classifier",
 ) -> Tuple[str, str]:
     """
@@ -567,7 +582,8 @@ def sklearn_decision_tree_classifier(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``DecisionTreeClassifier``
     :param outputs: desired names (label, probabilities)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix names for the added nodes
     :return: tuple ``(label_result_name, proba_result_name)``
     """
@@ -575,6 +591,7 @@ def sklearn_decision_tree_classifier(
         estimator, DecisionTreeClassifier
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     classes = estimator.classes_
     n_classes = len(classes)
@@ -709,6 +726,7 @@ def sklearn_decision_tree_regressor(
     outputs: List[str],
     estimator: DecisionTreeRegressor,
     X: str,
+    *columns: str,
     name: str = "decision_tree_regressor",
 ) -> str:
     """
@@ -727,7 +745,8 @@ def sklearn_decision_tree_regressor(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``DecisionTreeRegressor``
     :param outputs: desired output names (predictions)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix names for the added nodes
     :return: output tensor name
     """
@@ -735,6 +754,7 @@ def sklearn_decision_tree_regressor(
         estimator, DecisionTreeRegressor
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     tree = estimator.tree_
 

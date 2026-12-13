@@ -1,0 +1,139 @@
+import numpy as np
+import onnx_light.onnx.helper as oh
+from sklearn.base import BaseEstimator, is_regressor
+from yobx._onnx_shim import onnx
+from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ...typing import GraphBuilderExtendedProtocol
+from .._category_lookup import search_sorted_categories
+
+NODE_MODE_MEMBER = 6  # ai.onnx.ml TreeEnsemble BRANCH_MEMBER
+
+
+def _encode_column(g, column, categories, name):
+    """Maps fitted category values to ordinals, with NaN for non-matches."""
+    itype = g.get_type(column)
+    if not categories.size:
+        return g.op.Expand(
+            np.array(np.nan, dtype=np.float32), g.op.Shape(column, name=name), name=name
+        )
+    if itype == onnx.TensorProto.STRING:
+        if not all(isinstance(value, str) for value in categories):
+            raise NotImplementedError("Expected string values in the fitted tree categories.")
+        labels = g.make_node(
+            "LabelEncoder",
+            [column],
+            domain="ai.onnx.ml",
+            keys_strings=categories.tolist(),
+            values_int64s=list(range(categories.size)),
+            default_int64=-1,
+            name=name,
+        )
+        g.set_type(labels, onnx.TensorProto.INT64)
+        if g.has_shape(column):
+            g.set_shape(labels, g.get_shape(column))
+        unknown = g.op.Less(labels, np.array(0, dtype=np.int64), name=name)
+    else:
+        dtype = tensor_dtype_to_np_dtype(itype)
+        if categories.dtype.kind not in "biuf" or np.dtype(dtype).kind not in "biuf":
+            raise NotImplementedError("Tree categories must be numeric, boolean, or strings.")
+        keys = categories.astype(dtype)
+        if keys.tolist() != categories.tolist():
+            raise NotImplementedError(
+                "The ONNX input type cannot represent the fitted tree categories exactly."
+            )
+        # Search sklearn's sorted keys in the input dtype and cast only the ordinal.
+        labels, matched = search_sorted_categories(g, column, keys, name)
+        unknown = g.op.Not(matched, name=name)
+    return g.op.Where(
+        unknown,
+        np.array(np.nan, dtype=np.float32),
+        g.op.Cast(labels, to=onnx.TensorProto.FLOAT, name=name),
+        name=name,
+    )
+
+
+def encode_categorical_input(
+    g: GraphBuilderExtendedProtocol, estimator: BaseEstimator, X: str, *columns: str, name: str
+) -> str:
+    """Returns the input matrix with categorical features encoded as fitted ordinals."""
+    counts = getattr(estimator, "_categorical_counts", None)
+    if counts is None:
+        if columns:
+            raise ValueError("Expected one input matrix for a tree without categorical features.")
+        return X
+    if g.get_opset("ai.onnx.ml") < 5:
+        raise NotImplementedError("Native categorical trees require ai.onnx.ml opset 5.")
+    if is_regressor(estimator) and estimator.n_outputs_ > 1:
+        raise NotImplementedError("Multi-output categorical tree regression is not supported.")
+    encoder = getattr(estimator, "_categorical_encoder", None)
+    if encoder is None:
+        raise NotImplementedError("Native categorical trees require a fitted category encoder.")
+
+    name = f"{name}_categorical"
+    features = (X, *columns)
+    matrix = len(features) == 1 and len(counts) > 1
+    if matrix:
+        features = (X,) * len(counts)
+    elif len(features) != len(counts):
+        raise NotImplementedError("Expected one input matrix or one input per tree feature.")
+
+    encoded_features = []
+    fitted_categories = iter(encoder.categories_)
+    for i, (column, n_categories) in enumerate(zip(features, counts)):
+        is_string = g.get_type(column) == onnx.TensorProto.STRING
+        if matrix and not is_string:
+            column = g.op.Gather(column, np.array([i], dtype=np.int64), axis=1, name=name)
+        if n_categories >= 0:
+            column = _encode_column(g, column, next(fitted_categories)[:n_categories], name)
+        elif is_string:
+            raise NotImplementedError("Numeric tree features require numeric ONNX inputs.")
+        else:
+            column = g.op.Cast(column, to=onnx.TensorProto.FLOAT, name=name)
+        if matrix and is_string:
+            # Encode strings before gathering so Gather only sees numeric data.
+            column = g.op.Gather(column, np.array([i], dtype=np.int64), axis=1, name=name)
+        encoded_features.append(column)
+    return (
+        encoded_features[0]
+        if len(encoded_features) == 1
+        else g.op.Concat(*encoded_features, axis=1, name=name)
+    )
+
+
+def categorical_memberships(tree):
+    """Decodes the fitted ordinal categories routed left by each categorical split."""
+    kinds = getattr(tree, "split_kind", None)
+    if kinds is None or not np.any(kinds > 0):
+        return {}
+    from sklearn.tree._utils import (
+        SPLIT_CATEGORICAL_BITSET,
+        SPLIT_CATEGORICAL_HASH,
+        _py_mix_uint32,
+    )
+
+    memberships = {}
+    for node in np.flatnonzero(kinds > 0):
+        words = tree._left_cat_bitset[node]
+        codes = range(tree._n_categories[tree.feature[node]])
+        if kinds[node] == SPLIT_CATEGORICAL_BITSET:
+            bits = words.dtype.itemsize * 8
+            left = [code for code in codes if (int(words[code // bits]) >> (code % bits)) & 1]
+        elif kinds[node] == SPLIT_CATEGORICAL_HASH:
+            left = [code for code in codes if _py_mix_uint32(int(words[0]) ^ code) & 1]
+        else:
+            raise NotImplementedError(f"Unsupported sklearn tree split kind {kinds[node]}.")
+        # A missing-only split can have no matching categories. -1 is not an ordinal.
+        memberships[node] = [*(left or [-1]), np.nan]
+    return memberships
+
+
+def membership_attribute(values, itype):
+    """Packs the NaN-delimited membership sets in node order."""
+    if not values:
+        return {}
+    dtype = tensor_dtype_to_np_dtype(itype)
+    return {
+        "membership_values": oh.make_tensor(
+            "membership_values", itype, (len(values),), np.asarray(values, dtype=dtype)
+        )
+    }

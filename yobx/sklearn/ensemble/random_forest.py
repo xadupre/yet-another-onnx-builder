@@ -11,6 +11,12 @@ from sklearn.ensemble import (
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ..register import register_sklearn_converter
+from ..tree._categorical import (
+    NODE_MODE_MEMBER,
+    categorical_memberships,
+    encode_categorical_input,
+    membership_attribute,
+)
 from ..tree.decision_tree import (
     _LEAF,
     _NODE_MODE_LEQ,
@@ -199,6 +205,8 @@ def _extract_forest_attributes_v5(
     all_nodes_trueleafs: List[int] = []
     all_nodes_falsenodeids: List[int] = []
     all_nodes_falseleafs: List[int] = []
+    all_nodes_missing_tracks_true: List[int] = []
+    membership_values: List[float] = []
 
     all_leaf_targetids: List[int] = []
     all_leaf_weights: List[float] = []
@@ -215,8 +223,12 @@ def _extract_forest_attributes_v5(
         children_right = tree.children_right
         feature = tree.feature
         threshold = _tree_thresholds(tree, dtype)
+        memberships = categorical_memberships(tree)
         value = tree.value  # shape: (n_nodes, n_outputs, max_n_classes)
         n_nodes = tree.node_count
+        missing_go_to_left = getattr(
+            tree, "missing_go_to_left", np.zeros(n_nodes, dtype=np.uint8)
+        )
 
         # Partition nodes into internal (has children) vs leaf (no children).
         internal_nodes: List[int] = []
@@ -257,6 +269,7 @@ def _extract_forest_attributes_v5(
                 all_nodes_trueleafs.append(1)
                 all_nodes_falsenodeids.append(this_leaf_offset)
                 all_nodes_falseleafs.append(1)
+                all_nodes_missing_tracks_true.append(0)
         else:
             for tree_idx in range(n_trees_per_est):
                 node_offset = cumulative_internal_offset + tree_idx * n_internal
@@ -267,10 +280,16 @@ def _extract_forest_attributes_v5(
                     right = int(children_right[nid])
 
                     all_nodes_featureids.append(int(feature[nid]))
-                    all_nodes_splits.append(float(threshold[nid]))
-                    all_nodes_modes.append(int(_NODE_MODE_LEQ))
+                    if nid in memberships:
+                        all_nodes_splits.append(0.0)
+                        all_nodes_modes.append(NODE_MODE_MEMBER)
+                        membership_values.extend(memberships[nid])
+                    else:
+                        all_nodes_splits.append(float(threshold[nid]))
+                        all_nodes_modes.append(int(_NODE_MODE_LEQ))
+                    all_nodes_missing_tracks_true.append(int(missing_go_to_left[nid]))
 
-                    # True branch → left child (sklearn: feature <= threshold)
+                    # True branch → left child.
                     left_is_leaf = children_left[left] == _LEAF
                     if left_is_leaf:
                         all_nodes_truenodeids.append(leaf_offset + leaf_node_to_idx[left])
@@ -345,8 +364,10 @@ def _extract_forest_attributes_v5(
         nodes_trueleafs=all_nodes_trueleafs,
         nodes_falsenodeids=all_nodes_falsenodeids,
         nodes_falseleafs=all_nodes_falseleafs,
+        nodes_missing_value_tracks_true=all_nodes_missing_tracks_true,
         leaf_targetids=all_leaf_targetids,
         leaf_weights=leaf_weights_tensor,
+        **membership_attribute(membership_values, itype),
     )
 
 
@@ -424,6 +445,7 @@ def sklearn_random_forest_classifier(
     outputs: List[str],
     estimator: RandomForestClassifier,
     X: str,
+    *columns: str,
     name: str = "random_forest_classifier",
 ) -> Tuple[str, str]:
     """
@@ -442,7 +464,8 @@ def sklearn_random_forest_classifier(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``RandomForestClassifier``
     :param outputs: desired output names (label, probabilities)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: tuple ``(label_result_name, proba_result_name)``
     """
@@ -450,6 +473,7 @@ def sklearn_random_forest_classifier(
         estimator, RandomForestClassifier
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     classes = estimator.classes_
     n_classes = len(classes)
@@ -586,6 +610,7 @@ def sklearn_random_forest_regressor(
     outputs: List[str],
     estimator: RandomForestRegressor,
     X: str,
+    *columns: str,
     name: str = "random_forest_regressor",
 ) -> str:
     """
@@ -601,7 +626,8 @@ def sklearn_random_forest_regressor(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``RandomForestRegressor``
     :param outputs: desired output names (predictions)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: output tensor name
     """
@@ -609,6 +635,7 @@ def sklearn_random_forest_regressor(
         estimator, RandomForestRegressor
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     n_estimators = estimator.n_estimators
     estimators = estimator.estimators_
@@ -712,6 +739,7 @@ def sklearn_extra_trees_classifier(
     outputs: List[str],
     estimator: ExtraTreesClassifier,
     X: str,
+    *columns: str,
     name: str = "extra_trees_classifier",
 ) -> Tuple[str, str]:
     """
@@ -730,7 +758,8 @@ def sklearn_extra_trees_classifier(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``ExtraTreesClassifier``
     :param outputs: desired output names (label, probabilities)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: tuple ``(label_result_name, proba_result_name)``
     """
@@ -738,6 +767,7 @@ def sklearn_extra_trees_classifier(
         estimator, ExtraTreesClassifier
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     classes = estimator.classes_
     n_classes = len(classes)
@@ -803,6 +833,7 @@ def sklearn_extra_trees_regressor(
     outputs: List[str],
     estimator: ExtraTreesRegressor,
     X: str,
+    *columns: str,
     name: str = "extra_trees_regressor",
 ) -> str:
     """
@@ -822,7 +853,8 @@ def sklearn_extra_trees_regressor(
     :param sts: shapes defined by :epkg:`scikit-learn`
     :param estimator: a fitted ``ExtraTreesRegressor``
     :param outputs: desired output names (predictions)
-    :param X: input tensor name
+    :param X: input matrix or first feature column
+    :param columns: additional feature columns for categorical input
     :param name: prefix for node names added to the graph
     :return: output tensor name
     """
@@ -830,6 +862,7 @@ def sklearn_extra_trees_regressor(
         estimator, ExtraTreesRegressor
     ), f"Unexpected type {type(estimator)} for estimator."
 
+    X = encode_categorical_input(g, estimator, X, *columns, name=name)
     ml_opset = g.get_opset("ai.onnx.ml")
     n_estimators = estimator.n_estimators
     estimators = estimator.estimators_
