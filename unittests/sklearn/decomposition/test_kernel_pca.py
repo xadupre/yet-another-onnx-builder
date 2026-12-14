@@ -56,6 +56,27 @@ class TestKernelPCA(ExtTestCase):
     def test_kernel_pca_cosine(self):
         self._run_kernel("cosine")
 
+    def test_kernel_pca_cosine_near_zero_training_rows(self):
+        from sklearn.decomposition import KernelPCA
+        from yobx.sklearn import to_onnx
+
+        for dtype in (np.float32, np.float64):
+            with self.subTest(dtype=dtype):
+                eps = np.finfo(dtype).eps
+                train = np.array([[2, 0], [0, 2], [-1, 0], [0, eps]], dtype=dtype)
+                query = np.array([[0, 2], [0, 10 * eps]], dtype=dtype)
+                kpca = KernelPCA(kernel="cosine", n_components=2).fit(train)
+                onx = to_onnx(kpca, (train,), target_opset=21)
+                feeds = {onx.graph.input[0].name: query}
+                expected = kpca.transform(query)
+
+                self.assertEqualArray(
+                    expected, ExtendedReferenceEvaluator(onx).run(None, feeds)[0], atol=1e-6
+                )
+                self.assertEqualArray(
+                    expected, self.check_ort(onx).run(None, feeds)[0], atol=1e-6
+                )
+
     def test_kernel_pca_float64(self):
         from sklearn.decomposition import KernelPCA
         from yobx.sklearn import to_onnx

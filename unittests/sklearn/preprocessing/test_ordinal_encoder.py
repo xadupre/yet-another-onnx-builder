@@ -87,6 +87,14 @@ class TestOrdinalEncoder(ExtTestCase):
         enc.fit(X_train)
         self._run_test(enc, X_train, X_test, np.float64)
 
+    def test_ordinal_encoder_boolean_with_nan_unknown(self):
+        from sklearn.preprocessing import OrdinalEncoder
+
+        train = np.array([[True, True], [False, True]])
+        query = np.array([[True, False], [False, True]])
+        enc = OrdinalEncoder(handle_unknown="use_encoded_value", unknown_value=np.nan).fit(train)
+        self._run_test(enc, train, query, np.float64)
+
     def test_ordinal_encoder_graph_contains_equal_argmax(self):
         """Check graph structure: Equal and ArgMax nodes must appear."""
         from sklearn.preprocessing import OrdinalEncoder

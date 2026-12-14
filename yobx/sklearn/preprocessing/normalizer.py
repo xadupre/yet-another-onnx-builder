@@ -1,5 +1,5 @@
 import numpy as np
-from typing import Dict, List
+from typing import Dict, List, Optional
 from sklearn.preprocessing import Normalizer
 from yobx._onnx_shim import onnx
 from ..register import register_sklearn_converter
@@ -50,13 +50,22 @@ def sklearn_normalizer(
     assert isinstance(estimator, Normalizer), f"Unexpected type {type(estimator)} for estimator."
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
 
+    if g.get_type(X) not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
+        X = g.op.Cast(X, to=onnx.TensorProto.DOUBLE, name=f"{name}_cast")
+    return normalize_rows(g, X, estimator.norm, name, outputs=outputs)
+
+
+def normalize_rows(
+    g: GraphBuilderExtendedProtocol,
+    X: str,
+    norm: str,
+    name: str,
+    outputs: Optional[List[str]] = None,
+) -> str:
+    """Emits row normalization that leaves near-zero rows unchanged."""
     itype = g.get_type(X)
-    if itype not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
-        itype = onnx.TensorProto.DOUBLE
-        X = g.op.Cast(X, to=itype, name=f"{name}_cast")
     dtype = tensor_dtype_to_np_dtype(itype)
 
-    norm = estimator.norm
     axes = np.array([1], dtype=np.int64)
 
     # ReduceL1/ReduceL2 are only used for float32, some runtimes

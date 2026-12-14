@@ -95,6 +95,20 @@ class TestVarianceThreshold(ExtTestCase):
         expected = sel.transform(X).astype(np.float32)
         self.assertEqualArray(expected, result, atol=1e-6)
 
+    def test_variance_threshold_boolean_single_selected_feature(self):
+        from sklearn.feature_selection import VarianceThreshold
+        from yobx.sklearn import to_onnx
+
+        train = np.array([[True, False, False], [True, True, False], [True, False, False]])
+        query = np.array([[False, True, True], [True, False, False]])
+        sel = VarianceThreshold().fit(train)
+        onx = to_onnx(sel, (train,), target_opset=21)
+        feeds = {onx.graph.input[0].name: query}
+        expected = sel.transform(query)
+
+        self.assertEqualArray(expected, ExtendedReferenceEvaluator(onx).run(None, feeds)[0])
+        self.assertEqualArray(expected, self.check_ort(onx).run(None, feeds)[0])
+
     def test_variance_threshold_pipeline_float32(self):
         from sklearn.feature_selection import VarianceThreshold
         from sklearn.linear_model import LogisticRegression

@@ -2,6 +2,7 @@ import unittest
 import numpy as np
 from onnx_light.onnx import TensorProto, helper, shape_inference
 from sklearn.datasets import load_breast_cancer, load_digits, load_iris, load_wine
+from sklearn.decomposition import KernelPCA
 from sklearn.discriminant_analysis import LinearDiscriminantAnalysis
 from sklearn.ensemble import (
     ExtraTreesClassifier,
@@ -39,7 +40,7 @@ from unittests.parity.with_skl2onnx._common import TARGET_OPSET
 
 
 class TestSklearnDecember2026(ExtTestCase):
-    """Checks the sklearn-onnx regressions merged from December 1 to 12, 2026."""
+    """Checks the sklearn-onnx regressions merged from December 1 to 14, 2026."""
 
     def _run_model(self, estimator, example, query, target_opset=TARGET_OPSET, options=None):
         graph = to_onnx(estimator, (example,), target_opset=target_opset, convert_options=options)
@@ -225,6 +226,22 @@ class TestSklearnDecember2026(ExtTestCase):
         with self.assertRaisesRegex(NotImplementedError, "cannot represent neg_label"):
             to_onnx(single, (np.array([3], dtype=np.int8),), target_opset=TARGET_OPSET)
 
+    def test_ordinal_encoder_boolean_categories(self):
+        # onnx/sklearn-onnx#1352
+        data = np.array([[True, False], [True, True], [False, False], [False, True]])
+        for columns in (1, 2):
+            with self.subTest(columns=columns):
+                query = data[:, :columns]
+                train = query[:1]
+                model = OrdinalEncoder(
+                    handle_unknown="use_encoded_value", unknown_value=-1, dtype=np.int64
+                ).fit(train)
+                expected = model.transform(query)
+                _, results = self._run_model(model, train, query)
+                for backend, actual in results:
+                    with self.subTest(backend=backend):
+                        self.assertEqualArray(expected, actual[0])
+
     def test_ordinal_encoder_double_categories_and_missing(self):
         # onnx/sklearn-onnx#1313
         query = np.array([[1], [1 + 2**-30], [1 + 2**-31], [np.nan]], dtype=np.float64)
@@ -258,6 +275,19 @@ class TestSklearnDecember2026(ExtTestCase):
                 per_row.append(dims)
                 self.assertLessEqual(np.prod(dims[1:]), 1, (value.name, dims))
         self.assertTrue(per_row)
+
+    def test_kernel_pca_cosine_zero_and_near_zero_rows(self):
+        # onnx/sklearn-onnx#1358
+        for dtype in (np.float32, np.float64):
+            with self.subTest(dtype=dtype):
+                train = np.array([[2, 0], [0, 2], [-1, 0], [1, 2], [0, -1]], dtype=dtype)
+                query = np.array([[0, 0], [np.finfo(dtype).eps, 0], [2, -3]], dtype=dtype)
+                model = KernelPCA(kernel="cosine", n_components=2).fit(train)
+                expected = model.transform(query)
+                _, results = self._run_model(model, train[:1], query)
+                for backend, actual in results:
+                    with self.subTest(backend=backend):
+                        self.assertEqualArray(expected, actual[0], atol=1e-6)
 
     def test_polynomial_features_wide_inputs(self):
         # onnx/sklearn-onnx#1316
