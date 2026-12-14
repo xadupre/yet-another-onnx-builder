@@ -172,6 +172,34 @@ class TestExportOptions(ExtTestCase):
         with self.assertRaisesRegex(ValueError, "changed since capture"):
             to_onnx(compiled)
 
+    def test_compile_accepts_module_without_private_compile_attribute(self):
+        class EagerReLU(torch.nn.ReLU):
+            @property
+            def _compiled_call_impl(self):
+                raise AttributeError("_compiled_call_impl")
+
+            def __call__(self, x):
+                return self.forward(x)
+
+        x = torch.tensor([-1.0, 2.0])
+        compiled = compile_for_onnx(EagerReLU())
+        torch.testing.assert_close(compiled(x), x.relu())
+
+    def test_compile_rejects_explicitly_empty_example_inputs(self):
+        compiled = compile_for_onnx(torch.nn.ReLU())
+        compiled(torch.randn(4, 3))
+        for inputs in ({"args": ()}, {"kwargs": {}}):
+            with (
+                self.subTest(inputs=inputs),
+                self.assertRaisesRegex(ValueError, "inputs already captured"),
+            ):
+                to_onnx(compiled, **inputs)
+
+    def test_strategy_compile_reports_incompatible_options(self):
+        opts = ExportOptions(strategy="compile", jit=True, validate_ep=True)
+        with self.assertRaisesRegex(NotImplementedError, "ExportOptions: jit, validate_ep"):
+            to_onnx(torch.nn.ReLU(), (torch.ones(2),), export_options=opts)
+
     def test_strategy_compile_rejects_graph_breaks(self):
         class Model(torch.nn.Module):
             def forward(self, x):

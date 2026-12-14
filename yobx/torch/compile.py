@@ -5,6 +5,7 @@ import keyword
 import operator
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable
 
 import torch
@@ -76,7 +77,7 @@ class CompiledOnnxModule(torch.nn.Module):
         if not isinstance(model, torch.nn.Module):
             raise TypeError("compile_for_onnx requires a torch.nn.Module.")
         if isinstance(model, (OptimizedModule, CompiledOnnxModule)) or (
-            model._compiled_call_impl is not None
+            getattr(model, "_compiled_call_impl", None) is not None
         ):
             raise TypeError("compile_for_onnx requires the original, uncompiled module.")
         self.model = model
@@ -86,7 +87,8 @@ class CompiledOnnxModule(torch.nn.Module):
         self._first_graph: torch.fx.GraphModule | None = None
         self._multiple_graphs = False
         compiled = torch.compile(model, backend=_capture_backend, fullgraph=True, dynamic=False)
-        self._run = compiled.__call__
+        # Keeps the compiled wrapper out of the module hierarchy.
+        self._run = partial(compiled)
 
     def forward(self, *args: torch.Tensor, **kwargs: torch.Tensor) -> Any:
         """Runs one sample using real, flat tensor inputs."""

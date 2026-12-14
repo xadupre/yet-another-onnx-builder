@@ -6,6 +6,7 @@ yobx.torch
     :caption: main functions
 
     to_onnx
+    compile
     architecture
 
 .. toctree::

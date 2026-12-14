@@ -1015,6 +1015,28 @@ def _to_onnx_via_transformers(
     return exporter.export(mod, sample_inputs, config=config_dict)
 
 
+def _check_compile_export_options(export_options: ExportOptions) -> None:
+    """Reports which export options are incompatible with compile capture."""
+    incompatible = {
+        "tracing": export_options.tracing not in (TracingMode.DEFAULT, TracingMode.COMPILE),
+        "converting_library": export_options.converting_library != ConvertingLibrary.DEFAULT,
+        "strategy": export_options.strategy == "transformers",
+        "strict": export_options.strict,
+        "dynamo": export_options.dynamo,
+        "jit": export_options.jit,
+        "fake": export_options.fake,
+        "save_ep": export_options.save_ep,
+        "validate_ep": export_options.validate_ep,
+        "tracing_module_leaves": export_options.tracing_module_leaves,
+        "backed_size_oblivious": export_options.backed_size_oblivious is True,
+    }
+    active = [name for name, enabled in incompatible.items() if enabled]
+    if active:
+        raise NotImplementedError(
+            f"Compile export does not support these ExportOptions: {', '.join(active)}."
+        )
+
+
 def to_onnx(
     mod: Union["torch.nn.Module", "torch.export.ExportedProgram"],  # noqa: F821
     args: Optional[Sequence["torch.Tensor"]] = None,  # noqa: F821
@@ -1136,24 +1158,10 @@ def to_onnx(
             raise NotImplementedError(
                 "Compile export does not support submodule functions or automatic validation."
             )
-        if export_options is not None and (
-            export_options.tracing not in (TracingMode.DEFAULT, TracingMode.COMPILE)
-            or export_options.converting_library != ConvertingLibrary.DEFAULT
-            or export_options.strategy == "transformers"
-            or export_options.strict
-            or export_options.dynamo
-            or export_options.jit
-            or export_options.fake
-            or export_options.save_ep
-            or export_options.validate_ep
-            or export_options.tracing_module_leaves
-            or export_options.backed_size_oblivious is True
-        ):
-            raise NotImplementedError(
-                "Compile export cannot be combined with other capture or validation options."
-            )
+        if export_options is not None:
+            _check_compile_export_options(export_options)
         if isinstance(mod, CompiledOnnxModule):
-            if args is not None or kwargs:
+            if args is not None or kwargs is not None:
                 raise ValueError("Compile export uses the inputs already captured by the module.")
             captured = mod
         else:
