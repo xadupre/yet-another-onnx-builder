@@ -1370,6 +1370,46 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "input 'X' with consumers"):
             builder.set_shape("X", (3,))
 
+    def test_input_annotation_changes_with_nested_graph_list(self):
+        helper = onnx.helper
+        leaf = helper.make_graph(
+            [helper.make_node("Identity", ["X"], ["value"])],
+            "leaf",
+            [],
+            [helper.make_tensor_value_info("value", onnx.TensorProto.FLOAT, (2,))],
+        )
+        graph_list = helper.make_node("GraphList", [], ["result"], domain="custom", graphs=[leaf])
+        for shadowed in (False, True):
+            with self.subTest(shadowed=shadowed):
+                builder = self.make_builder({"": 18, "custom": 1})
+                if not shadowed:
+                    builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
+                builder.make_tensor_input("condition", onnx.TensorProto.BOOL, ())
+                branch = helper.make_graph(
+                    [graph_list],
+                    "branch",
+                    [],
+                    [helper.make_tensor_value_info("result", onnx.TensorProto.FLOAT, (2,))],
+                    initializer=(
+                        [helper.make_tensor("X", onnx.TensorProto.FLOAT, (2,), [0.0, 1.0])]
+                        if shadowed
+                        else []
+                    ),
+                )
+                builder.op.If("condition", then_branch=branch, else_branch=branch)
+                if shadowed:
+                    # Native node creation disallows shadowing an already-visible outer name.
+                    builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
+                    builder.set_type("X", onnx.TensorProto.DOUBLE)
+                    builder.set_shape("X", (3,))
+                    self.assertEqual(builder.get_type("X"), onnx.TensorProto.DOUBLE)
+                    self.assertEqual(builder.get_shape("X"), (3,))
+                else:
+                    with self.assertRaisesRegex(ValueError, "input 'X' with consumers"):
+                        builder.set_type("X", onnx.TensorProto.DOUBLE)
+                    with self.assertRaisesRegex(ValueError, "input 'X' with consumers"):
+                        builder.set_shape("X", (3,))
+
     def test_reject_annotations_before_node_creation(self):
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
