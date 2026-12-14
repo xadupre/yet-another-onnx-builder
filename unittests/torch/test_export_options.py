@@ -3,8 +3,10 @@ import tempfile
 import unittest
 from yobx._onnx_shim import onnx
 import torch
+import yobx
 from yobx.ext_test_case import ExtTestCase, hide_stdout, ignore_warnings, requires_torch
 from yobx.helpers.helper import get_sig_kwargs
+from yobx.torch import compile_for_onnx
 from yobx.torch.export_options import (
     ExportOptions,
     TracingMode,
@@ -94,6 +96,110 @@ class TestExportOptions(ExtTestCase):
     def test_strategy_fake(self):
         opts = ExportOptions(strategy="fake")
         self.assertTrue(opts.fake)
+
+    def test_strategy_compile_exports_captured_inputs_and_weights(self):
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.linear = torch.nn.Linear(3, 2)
+                self.register_buffer("gain", torch.tensor(2.0))
+                self.calls = 0
+
+            def forward(self, x, *, bias):
+                self.calls += 1
+                return {"y": (self.linear(x) + bias) * self.gain, "x": x}
+
+        x, bias = torch.randn(4, 3), torch.randn(2)
+        for precompiled in (False, True):
+            with self.subTest(precompiled=precompiled):
+                model = Model().eval()
+                if precompiled:
+                    compiled = compile_for_onnx(model)
+                    compiled(x, bias=bias)
+                    artifact = to_onnx(compiled, target_opset=18)
+                else:
+                    artifact = yobx.to_onnx(
+                        model,
+                        (x,),
+                        kwargs={"bias": bias},
+                        target_opset=18,
+                        export_options=ExportOptions(strategy="compile"),
+                    )
+
+                self.assertEqual(model.calls, 1)
+                self.assertEqual(
+                    [value.name for value in artifact.proto.graph.input], ["x", "bias"]
+                )
+                actual_y, actual_x = self.check_ort(artifact).run(
+                    None, {"x": x.numpy(), "bias": bias.numpy()}
+                )
+                expected_y = ((model.linear(x) + bias) * model.gain).detach().numpy()
+                self.assertEqualArray(expected_y, actual_y, atol=1e-6, rtol=1e-5)
+                self.assertEqualArray(x.numpy(), actual_x)
+
+    def test_compile_requires_a_single_captured_specialization(self):
+        compiled = compile_for_onnx(torch.nn.Linear(3, 2))
+        with self.assertRaisesRegex(ValueError, "Run the module"):
+            to_onnx(compiled)
+        compiled(torch.randn(4, 3))
+        compiled(torch.randn(5, 3))
+        with self.assertRaisesRegex(ValueError, "exactly one .*specialization"):
+            to_onnx(compiled)
+
+        class NoGraph(torch.nn.Module):
+            def forward(self, x):
+                return None
+
+        no_graph = compile_for_onnx(NoGraph())
+        no_graph(torch.randn(4, 3))
+        with self.assertRaisesRegex(ValueError, "did not produce an FX graph"):
+            to_onnx(no_graph)
+
+    def test_compile_captures_graphs_reused_by_dynamo(self):
+        x = torch.randn(4, 3)
+        for _ in range(10):
+            compiled = compile_for_onnx(torch.nn.ReLU())
+            compiled(x)
+        artifact = to_onnx(compiled, target_opset=18)
+        (actual,) = self.check_ort(artifact).run(None, {"input": x.numpy()})
+        self.assertEqualArray(x.relu().numpy(), actual)
+
+    def test_compile_rejects_inputs_reshaped_after_capture(self):
+        x = torch.randn(4, 3)
+        compiled = compile_for_onnx(torch.nn.ReLU())
+        compiled(x)
+        x.transpose_(0, 1)
+        with self.assertRaisesRegex(ValueError, "changed since capture"):
+            to_onnx(compiled)
+
+    def test_strategy_compile_rejects_graph_breaks(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                y = x.sin()
+                torch._dynamo.graph_break()
+                return y.cos()
+
+        with self.assertRaisesRegex(torch._dynamo.exc.Unsupported, "graph_break"):
+            to_onnx(Model(), (torch.ones(2),), export_options=ExportOptions(strategy="compile"))
+
+    def test_strategy_compile_rejects_dynamic_shapes_and_uncaptured_wrappers(self):
+        model = torch.nn.ReLU()
+        x = torch.randn(4, 3)
+        opts = ExportOptions(strategy="compile")
+        with self.assertRaisesRegex(NotImplementedError, "only static shapes"):
+            to_onnx(model, (x,), export_options=opts, dynamic_shapes={"input": {0: "batch"}})
+        compiled = torch.compile(model, backend="eager")
+        compiled(x)
+        with self.assertRaisesRegex(TypeError, "original, uncompiled module"):
+            to_onnx(compiled, (x,), export_options=opts)
+
+    def test_strategy_compile_rejects_mutations(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return x.add_(2)
+
+        with self.assertRaisesRegex(NotImplementedError, "input or state mutations"):
+            to_onnx(Model(), (torch.ones(2),), export_options=ExportOptions(strategy="compile"))
 
     def test_strategy_invalid(self):
         with self.assertRaises(AssertionError):
