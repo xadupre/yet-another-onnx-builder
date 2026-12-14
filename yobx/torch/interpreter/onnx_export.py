@@ -13,7 +13,8 @@ from ...builder.onnxlight import (
     OnnxLightOptimizationOptions as OptimizationOptions,
     FunctionOptions,
 )
-from ..export_options import ConvertingLibrary, ExportOptions
+from ..compile import CompiledOnnxModule, compile_for_onnx
+from ..export_options import ConvertingLibrary, ExportOptions, TracingMode
 from .graph_builder import TorchOnnxLightGraphBuilder
 
 
@@ -470,7 +471,7 @@ def get_default_aten_as_function(target_opset: Optional[int] = None) -> Tuple[st
 
 
 def _make_builder_interpreter(
-    mod: Union["torch.nn.Module", "torch.fx.GraphModule"],  # noqa: F821
+    mod: Union["torch.nn.Module", "torch.export.ExportedProgram"],  # noqa: F821
     args: Optional[Sequence["torch.Tensor"]] = None,  # noqa: F821
     kwargs: Optional[Dict[str, "torch.Tensor"]] = None,  # noqa: F821
     input_names: Optional[Sequence[str]] = None,
@@ -1014,8 +1015,31 @@ def _to_onnx_via_transformers(
     return exporter.export(mod, sample_inputs, config=config_dict)
 
 
+def _check_compile_export_options(export_options: ExportOptions) -> None:
+    """Reports which export options are incompatible with compile capture."""
+    validate_ep = export_options.validate_ep
+    incompatible = {
+        "tracing": export_options.tracing not in (TracingMode.DEFAULT, TracingMode.COMPILE),
+        "converting_library": export_options.converting_library != ConvertingLibrary.DEFAULT,
+        "strategy": export_options.strategy == "transformers",
+        "strict": export_options.strict,
+        "dynamo": export_options.dynamo,
+        "jit": export_options.jit,
+        "fake": export_options.fake,
+        "save_ep": export_options.save_ep,
+        "validate_ep": isinstance(validate_ep, float) or validate_ep,
+        "tracing_module_leaves": export_options.tracing_module_leaves,
+        "backed_size_oblivious": export_options.backed_size_oblivious is True,
+    }
+    active = [name for name, enabled in incompatible.items() if enabled]
+    if active:
+        raise NotImplementedError(
+            f"Compile export does not support these ExportOptions: {', '.join(active)}."
+        )
+
+
 def to_onnx(
-    mod: Union["torch.nn.Module", "torch.fx.GraphModule"],  # noqa: F821
+    mod: Union["torch.nn.Module", "torch.export.ExportedProgram"],  # noqa: F821
     args: Optional[Sequence["torch.Tensor"]] = None,  # noqa: F821
     kwargs: Optional[Dict[str, "torch.Tensor"]] = None,  # noqa: F821
     input_names: Optional[Sequence[str]] = None,
@@ -1049,7 +1073,8 @@ def to_onnx(
     :mod:`yobx.torch.interpreter.native_export`; unsupported requests raise
     ``NotImplementedError`` at the relevant option or FX node.
 
-    :param mod: torch module
+    :param mod: torch module, exported program, or a module captured by
+        :func:`~yobx.torch.compile_for_onnx`
     :param args: input arguments
     :param kwargs: keyword attributes
     :param input_names: input names
@@ -1074,7 +1099,8 @@ def to_onnx(
     :param filename: if specified, stores the model into that file
     :param inline: inline the model before converting to onnx, this is done before
             any optimization takes place
-    :param export_options: to apply different options before to get the exported program
+    :param export_options: options for producing the exported program; the ``"compile"``
+        strategy runs one sample with ``torch.compile`` and requires static shapes
     :param export_modules_as_functions: currently unsupported; module-boundary
         preservation raises explicitly
     :param function_options: standalone function name, domain and whether to
@@ -1123,6 +1149,30 @@ def to_onnx(
             else OptimizationOptions()
         )
     begin = time.perf_counter()
+
+    if isinstance(mod, CompiledOnnxModule) or (
+        export_options is not None and export_options.tracing == TracingMode.COMPILE
+    ):
+        if dynamic_shapes is not None or output_dynamic_shapes is not None:
+            raise NotImplementedError("Compile export supports only static shapes.")
+        if export_modules_as_functions or isinstance(validate_onnx, float) or validate_onnx:
+            raise NotImplementedError(
+                "Compile export does not support submodule functions or automatic validation."
+            )
+        if export_options is not None:
+            _check_compile_export_options(export_options)
+        if isinstance(mod, CompiledOnnxModule):
+            if args is not None or kwargs is not None:
+                raise ValueError("Compile export uses the inputs already captured by the module.")
+            captured = mod
+        else:
+            captured = compile_for_onnx(mod)
+            captured(*(args if args is not None else ()), **(kwargs or {}))
+        program = captured.to_exported_program()
+        if program.example_inputs is None:
+            raise RuntimeError("The compiled export program is missing its example inputs.")
+        args, kwargs = program.example_inputs
+        mod = program
 
     if args is not None and _contains_value_info_proto(args):
         from ..fake_tensor_helper import FakeTensorContext

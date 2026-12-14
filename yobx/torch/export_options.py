@@ -22,6 +22,7 @@ class TracingMode(str, Enum):
     :cvar TRACING: use symbolic tracing via :class:`~yobx.torch.tracing.CustomTracer`
     :cvar NEW_TRACING: use dispatch-based tracing via
         :class:`~yobx.torch.new_tracing.tracer.GraphTracer`
+    :cvar COMPILE: captures a full-graph specialization with ``torch.compile``
     :cvar ONNXSCRIPT: Delegates to :func:`torch.onnx.export` with ``dynamo=True``
         (implies :attr:`ConvertingLibrary.ONNXSCRIPT`)
     """
@@ -29,6 +30,7 @@ class TracingMode(str, Enum):
     DEFAULT = "default"
     TRACING = "tracing"
     NEW_TRACING = "new-tracing"
+    COMPILE = "compile"
     ONNXSCRIPT = "onnxscript"
 
 
@@ -59,13 +61,15 @@ class ExportOptions:
         it can ``'all'``, ``'default'`` or a decomposition list
     :param dynamo: to use ``torch._dynamo.export`` instead of :func:`torch.export.export`
     :param tracing: use symbolic tracing; accepts a :class:`TracingMode` value,
-        the string ``'tracing'``, ``'new-tracing'``, or ``'default'``, or a boolean
+        the string ``'tracing'``, ``'new-tracing'``, ``'compile'``, or ``'default'``, or a boolean
         (``True`` is equivalent to ``TracingMode.TRACING``, ``False`` is equivalent
         to ``TracingMode.DEFAULT``); ``TracingMode.NEW_TRACING`` uses the
         dispatch-based :class:`~yobx.torch.new_tracing.tracer.GraphTracer`
     :param jit: use jit to get a graph then converts it into a fx graph;
         requires a PyTorch version providing ``torch.jit.trace``
     :param strategy: to overwrite all the previous parameters with just a value;
+        ``'compile'`` runs one sample with :func:`~yobx.torch.compile_for_onnx`
+        when invoked through :func:`~yobx.torch.to_onnx`;
         ``'transformers'`` routes the export through
         :class:`~yobx.torch.in_transformers.YobxOnnxExporter` (requires
         ``transformers`` to be installed and *mod* to be a
@@ -110,6 +114,7 @@ class ExportOptions:
         "strict-decall": {"strict": True, "decomposition_table": "all"},
         "tracing": {"tracing": TracingMode.TRACING},
         "new-tracing": {"tracing": TracingMode.NEW_TRACING},
+        "compile": {"tracing": TracingMode.COMPILE},
         "nostrict": {"strict": False},
         "nostrict-dec": {"strict": False, "decomposition_table": "default"},
         "nostrict-decall": {"strict": False, "decomposition_table": "all"},
@@ -394,6 +399,9 @@ class ExportOptions:
         """Exports the model into an exported program."""
         import torch
         from .tracing import CustomTracer
+
+        if self.tracing == TracingMode.COMPILE:
+            raise ValueError("Use to_onnx for the compile export strategy.")
 
         print_exported_program = os.environ.get("PRINT_EXPORTED_PROGRAM", "0") in (1, "1")
         begin = time.perf_counter()  # to avoid many warnings from pyrefly

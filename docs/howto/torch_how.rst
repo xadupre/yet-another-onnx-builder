@@ -11,8 +11,8 @@ This page answers common *"how do I…"* questions for converting
 How to choose how the FX graph is produced
 ------------------------------------------
 
-:class:`~yobx.torch.export_options.ExportOptions` exposes three practical
-ways to obtain the FX graph before ONNX conversion.
+:class:`~yobx.torch.export_options.ExportOptions` exposes several ways to
+obtain the FX graph before ONNX conversion.
 
 **1) torch.export.export path (default)**
 
@@ -40,6 +40,34 @@ Use ``strategy="new-tracing"``:
 .. code-block:: python
 
     artifact = to_onnx(model, (x,), export_options=ExportOptions(strategy="new-tracing"))
+
+**4) Full-graph compilation**
+
+Use ``strategy="compile"`` to execute one sample through ``torch.compile``
+and convert the captured graph:
+
+.. code-block:: python
+
+    artifact = to_onnx(model.eval(), (x,), export_options=ExportOptions(strategy="compile"))
+
+To run the sample yourself, use :func:`~yobx.torch.compile_for_onnx`:
+
+.. code-block:: python
+
+    from yobx.torch import compile_for_onnx, to_onnx
+
+    compiled = compile_for_onnx(model.eval())
+    compiled(x)
+    artifact = to_onnx(compiled)
+
+Both entry points use a capture backend, not Inductor, and support static
+inference with flat, real tensor inputs, outside any autocast context. Graph
+breaks fail during the sample run. Export fails if there is no captured graph,
+if multiple specializations were captured, if the graph mutates inputs, or
+if the sample changes registered parameters or buffers. The exporter does not
+run the original module again or inspect the cache of a standard
+``torch.compile`` wrapper. Automatic validation via ``validate_ep`` or
+``validate_onnx`` is not supported in this mode.
 
 Quick summary
 ^^^^^^^^^^^^^
@@ -73,6 +101,11 @@ decomposition is handled and when each option is usually the most practical.
       - no explicit decomposition table by default; relies on new-tracing
         rewrites/patches for operator coverage
       - useful for models/operators better captured through dispatch-level tracing
+    * - ``strategy="compile"``
+      - one full-graph specialization from :func:`torch.compile`
+      - yobx converter
+      - normalizes the captured FX graph to functional ATen before conversion
+      - useful when exporting the graph produced by a static inference sample
     * - ``strategy="transformers"``
       - :func:`torch.export.export` via the transformers dynamo preprocessing pipeline
       - yobx converter (via :class:`~yobx.torch.in_transformers.YobxOnnxExporter`)
