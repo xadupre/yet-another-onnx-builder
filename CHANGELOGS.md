@@ -5,6 +5,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.2.4] - Unreleased
 
+### New Features
+
+- PyTorch ONNX export can capture a full graph from a static inference sample
+  with `ExportOptions(strategy="compile")` or `yobx.torch.compile_for_onnx`.
+- `python -m yobx export` converts trusted serialized scikit-learn estimators
+  and PyTorch modules, or models defined in Python files, to ONNX.
+  `python -m yobx architecture` produces descriptive, non-executable ONNX graphs
+  for Transformers decoder-only models, including prefill and KV-cache decoding.
+- Scikit-learn export supports deterministic `IterativeImputer` and native
+  categorical splits in trees and forests, and records converter provenance
+  on ONNX nodes.
+- TensorFlow export adds Keras 3 operator coverage and supports sliding-window
+  Keras attention.
+
+### Improvements
+
+- Exports default to ONNX opset 28.
+- `OnnxLightGraphBuilder` delegates node creation, initializers, and shape
+  inference to the native builder. Graph input annotations cannot be changed
+  after an input has been consumed.
+- Supports scikit-learn 1.10.0 alongside 1.9.1.
+
 ### Removed
 
 - Removed FLOPs estimation, including `yobx.xshape.cost_inference`,
@@ -38,6 +60,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Bug Fixes
 
+- Detects outer-scope input captures in nested ONNX graph lists.
+- PyTorch export fixes slice assignment and scatter, bilinear resize sizing
+  and scales, mixed-precision and empty-batch GroupNorm, and `embedding_bag`
+  padding.
+- Scikit-learn export fixes `KernelPCA` with a cosine kernel and `Normalizer`
+  for near-zero rows, and respects `OrdinalEncoder` output dtypes for boolean
+  and string inputs.
 - `StackingClassifier` maps the final estimator's encoded labels back to
   `classes_`; XGBoost converters keep only the rounds up to `best_iteration`
   after early stopping; `PolynomialFeatures` converts with opsets below 13.
