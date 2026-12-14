@@ -15,6 +15,14 @@ class TestSklearnFeatureSelectionConverters(ExtTestCase):
         model_onnx = to_onnx(model, (X,), target_opset=TARGET_OPSET)
         dump_data_and_model(X, model, model_onnx, basename="SklearnSelectFirstFeature")
 
+    def test_variance_threshold_boolean(self):
+        # onnx/sklearn-onnx#1357
+        train = np.array([[False, True, True], [True, True, False], [False, True, False]])
+        query = np.array([[True, False, True], [False, False, False]])
+        model = VarianceThreshold().fit(train)
+        model_onnx = to_onnx(model, (train[:1],), target_opset=TARGET_OPSET)
+        dump_data_and_model(query, model, model_onnx, basename="SklearnSelectBoolean", atol=0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

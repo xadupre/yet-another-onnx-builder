@@ -2,7 +2,9 @@ import numpy as np
 from typing import Dict, List
 
 from sklearn.decomposition import KernelPCA
+from sklearn.preprocessing import normalize
 
+from ..preprocessing.normalizer import normalize_rows
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
@@ -77,7 +79,7 @@ def sklearn_kernel_pca(
          supported; raises* ``NotImplementedError`` *)*
        * **poly** — ``K = (γ · X @ X_fit_.T + coef0) ^ degree``
        * **sigmoid** — ``K = tanh(γ · X @ X_fit_.T + coef0)``
-       * **cosine** — ``K[i,j] = (X[i]/‖X[i]‖) · (X_fit_[j]/‖X_fit_[j]‖)``
+       * **cosine** — dot products of L2-normalized rows, leaving near-zero rows unchanged
        * **precomputed** / callable — not supported; raises ``NotImplementedError``
 
     2. Centre the kernel using the statistics stored in ``_centerer``:
@@ -201,24 +203,20 @@ def sklearn_kernel_pca(
         K = g.op.Tanh(inner, name=f"{name}_sig_k")
 
     elif kernel == "cosine":
-        # Normalize X rows: X_norm[i] = X[i] / ||X[i]||  (handle zero rows)
-        X_sq_sum = g.op.ReduceSum(
-            g.op.Mul(X, X, name=f"{name}_cos_xsq_inner"),
-            np.array([1], dtype=np.int64),
-            keepdims=1,
-            name=f"{name}_cos_xsq",
-        )  # (N, 1)
-        eps_arr = np.array([np.finfo(dtype).tiny], dtype=dtype)
-        X_norm_denom = g.op.Sqrt(
-            g.op.Max(X_sq_sum, eps_arr, name=f"{name}_cos_xsq_clamp"), name=f"{name}_cos_xnorm"
+        from yobx._onnx_shim import onnx
+
+        cos_dtype = (
+            np.float32
+            if dtype == np.float32 and estimator.X_fit_.dtype == np.float32
+            else np.float64
         )
-        X_normed = g.op.Div(X, X_norm_denom, name=f"{name}_cos_xnormed")
-
-        # Normalize X_fit rows at conversion time (static)
-        X_fit_norms = np.linalg.norm(X_fit, axis=1, keepdims=True)
-        X_fit_norms = np.where(X_fit_norms == 0, 1.0, X_fit_norms).astype(dtype)
-        X_fit_normed = (X_fit / X_fit_norms).astype(dtype)
-
+        X_cos = X
+        if cos_dtype != dtype:
+            X_cos = g.op.Cast(X, to=onnx.TensorProto.DOUBLE, name=f"{name}_cos_cast_input")
+        X_normed = normalize_rows(g, X_cos, "l2", f"{name}_cos")
+        if cos_dtype != dtype:
+            X_normed = g.op.Cast(X_normed, to=int(itype), name=f"{name}_cos_cast_normalized")
+        X_fit_normed = normalize(estimator.X_fit_.astype(cos_dtype), copy=False).astype(dtype)
         K = g.op.MatMul(X_normed, X_fit_normed.T, name=f"{name}_cos_k")
 
     else:

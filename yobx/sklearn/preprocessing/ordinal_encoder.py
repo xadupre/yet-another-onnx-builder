@@ -1,4 +1,3 @@
-import math
 from typing import Dict, List, Optional, Tuple
 
 import numpy as np
@@ -9,7 +8,7 @@ from sklearn.preprocessing import OrdinalEncoder
 from .._category_lookup import search_sorted_categories
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
-from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ...helpers.onnx_helper import dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
 
 
 @register_sklearn_converter(OrdinalEncoder)
@@ -61,7 +60,8 @@ def sklearn_ordinal_encoder(
     category indices of that feature (``-1`` for unknown values) and
     column *i* is extracted from the resulting int64 tensor.
 
-    All per-feature tensors are concatenated along ``axis=1``.
+    All per-feature tensors are concatenated along ``axis=1``. Boolean and
+    string inputs use the output dtype configured on the estimator.
 
     :param g: the graph builder to add nodes to
     :param sts: shapes defined by :epkg:`scikit-learn`
@@ -80,10 +80,7 @@ def sklearn_ordinal_encoder(
     dtype = tensor_dtype_to_np_dtype(itype)
 
     is_string = itype == onnx.TensorProto.STRING
-    if is_string:
-        # For string inputs, use the dtype the estimator is configured to produce.
-        from ...helpers.onnx_helper import dtype_to_tensor_dtype
-
+    if is_string or itype == onnx.TensorProto.BOOL:
         out_itype = dtype_to_tensor_dtype(np.dtype(estimator.dtype))
         out_dtype = np.dtype(estimator.dtype).type
     else:
@@ -94,20 +91,11 @@ def sklearn_ordinal_encoder(
     unknown_value = getattr(estimator, "unknown_value", None)
     encoded_missing_value = getattr(estimator, "encoded_missing_value", np.nan)
 
-    emv_is_nan = isinstance(encoded_missing_value, float) and math.isnan(encoded_missing_value)
-    nan_val = np.array(
-        [[np.nan if emv_is_nan else float(encoded_missing_value)]], dtype=out_dtype
+    unk_val = (
+        np.array([[unknown_value]], dtype=out_dtype)
+        if handle_unknown == "use_encoded_value"
+        else None
     )
-
-    unk_is_nan = (
-        isinstance(unknown_value, float) and math.isnan(unknown_value)
-        if unknown_value is not None
-        else False
-    )
-    if handle_unknown == "use_encoded_value":
-        unk_val = np.array([[np.nan if unk_is_nan else float(unknown_value)]], dtype=out_dtype)
-    else:
-        unk_val = None  # unused when handle_unknown == 'error'
 
     infrequent_mappings = (
         getattr(estimator, "_default_to_infrequent_mappings", None)
@@ -132,7 +120,7 @@ def sklearn_ordinal_encoder(
                 name=f"{name}_infrequent{i}",
             )
 
-        # Cast ordinal to the output float dtype.
+        # Cast ordinal to the output dtype.
         ordinal = g.op.Cast(ordinal_i64, to=int(out_itype), name=f"{name}_cast_ord{i}")
 
         # Overrides non-matching rows with unknown_value when applicable.
@@ -143,6 +131,7 @@ def sklearn_ordinal_encoder(
         # Otherwise sklearn treats it as an unknown category.
         has_missing_category = np.issubdtype(cats.dtype, np.number) and np.isnan(cats).any()
         if col_i is not None and has_missing_category:
+            nan_val = np.array([[encoded_missing_value]], dtype=out_dtype)
             is_nan = g.op.IsNaN(col_i, name=f"{name}_isnan{i}")
             ordinal = g.op.Where(is_nan, nan_val, ordinal, name=f"{name}_nan{i}")
 
