@@ -200,6 +200,11 @@ class TestExportOptions(ExtTestCase):
         with self.assertRaisesRegex(NotImplementedError, "ExportOptions: jit, validate_ep"):
             to_onnx(torch.nn.ReLU(), (torch.ones(2),), export_options=opts)
 
+    def test_strategy_compile_rejects_zero_validation_tolerance(self):
+        opts = ExportOptions(strategy="compile", validate_ep=0.0)
+        with self.assertRaisesRegex(NotImplementedError, "ExportOptions: validate_ep"):
+            to_onnx(torch.nn.ReLU(), (torch.ones(2),), export_options=opts)
+
     def test_strategy_compile_rejects_graph_breaks(self):
         class Model(torch.nn.Module):
             def forward(self, x):
@@ -275,6 +280,31 @@ class TestExportOptions(ExtTestCase):
         first, second = self.check_ort(artifact).run(None, {"x": x.numpy()})
         self.assertEqualArray((x + 1).numpy(), first)
         self.assertEqualArray((x * 2).numpy(), second)
+
+    def test_compile_exports_registered_buffer_passthrough(self):
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.register_buffer("_captured_graph", torch.tensor([4.0, 5.0]))
+
+            def forward(self, x):
+                return x + 1, self._captured_graph
+
+        model = Model()
+        x = torch.tensor([2.0, 3.0])
+        compiled = compile_for_onnx(model)
+        compiled(x)
+        artifact = to_onnx(compiled, target_opset=18)
+        self.assertEqual([value.name for value in artifact.proto.graph.input], ["x"])
+
+        other_x = x * 2
+        actual = self.check_ort(artifact).run(None, {"x": other_x.numpy()})
+        for expected_value, actual_value in zip(model(other_x), actual, strict=True):
+            self.assertEqualArray(expected_value.numpy(), actual_value)
+
+        model._captured_graph.unsqueeze_(0)
+        with self.assertRaisesRegex(ValueError, "changed since capture"):
+            to_onnx(compiled)
 
     def test_strategy_invalid(self):
         with self.assertRaises(AssertionError):

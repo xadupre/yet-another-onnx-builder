@@ -52,6 +52,7 @@ class _Sample:
     args: tuple[torch.Tensor, ...]
     kwargs: dict[str, torch.Tensor]
     output_pytree: tuple[list[Any], torch.utils._pytree.TreeSpec]
+    signature_values: tuple[Any, ...]
     tensor_signatures: tuple[_TensorSignature, ...]
     changed_state: tuple[str, ...]
 
@@ -166,12 +167,26 @@ class CompiledOnnxModule(torch.nn.Module):
                 self._first_graph = invocation.graph
             elif self._first_graph is not invocation.graph:
                 self._multiple_graphs = True
-            signatures = _tensor_signatures((*args, *kwargs.values(), *invocation.inputs))
             changed = _changed_registered_state(
                 state_before, _snapshot_registered_state(self.model)
             )
             output_pytree = torch.utils._pytree.tree_flatten(output)
-            self._sample = _Sample(invocation, args, kwargs, output_pytree, signatures, changed)
+            state_ids = {id(tensor) for tensor, _ in state_before.values()}
+            signature_values = (
+                *args,
+                *kwargs.values(),
+                *invocation.inputs,
+                *(value for value in output_pytree[0] if id(value) in state_ids),
+            )
+            self._sample = _Sample(
+                invocation,
+                args,
+                kwargs,
+                output_pytree,
+                signature_values,
+                _tensor_signatures(signature_values),
+                changed,
+            )
         return output
 
     def to_exported_program(self) -> torch.export.ExportedProgram:
@@ -192,8 +207,7 @@ class CompiledOnnxModule(torch.nn.Module):
                 f"{', '.join(sample.changed_state)}."
             )
         _check_autocast()
-        values = (*sample.args, *sample.kwargs.values(), *sample.invocation.inputs)
-        if _tensor_signatures(values) != sample.tensor_signatures:
+        if _tensor_signatures(sample.signature_values) != sample.tensor_signatures:
             raise ValueError("A tensor's shape, dtype, device or layout changed since capture.")
         graph = self._bind_graph(sample)
         with torch.no_grad():
@@ -238,8 +252,8 @@ class CompiledOnnxModule(torch.nn.Module):
         # rather than inferring their roles from placeholder names or fake example inputs.
         attributes: dict[str, torch.nn.Module | torch.Tensor] = {}
         bindings = dict(user_inputs)
-        for value in sample.invocation.inputs:
-            key = id(value)
+
+        def bind_tensor(key: int) -> torch.fx.Node:
             if key not in bindings:
                 if key not in state:
                     raise NotImplementedError(
@@ -248,14 +262,15 @@ class CompiledOnnxModule(torch.nn.Module):
                 name, tensor = state[key]
                 attributes[name] = tensor
                 bindings[key] = graph.get_attr(name)
+            return bindings[key]
 
         graph_name = "_captured_graph"
-        used_names = {name.split(".")[0] for name in attributes}
+        used_names = {name.split(".", 1)[0] for name, _ in state.values()}
         while graph_name in used_names:
             graph_name += "_"
         attributes[graph_name] = sample.invocation.graph
         result = graph.call_module(
-            graph_name, tuple(bindings[id(value)] for value in sample.invocation.inputs)
+            graph_name, tuple(bind_tensor(id(value)) for value in sample.invocation.inputs)
         )
         if not isinstance(sample.invocation.outputs, tuple):
             raise NotImplementedError("Compile export requires a tuple of FX outputs.")
@@ -268,8 +283,9 @@ class CompiledOnnxModule(torch.nn.Module):
                 key = id(value)
                 if key in output_indices:
                     return graph.call_function(operator.getitem, (result, output_indices[key]))
-                if key in user_inputs:
-                    return user_inputs[key]
+                # Dynamo can return inputs or registered state directly from its Python wrapper.
+                if key in user_inputs or key in state:
+                    return bind_tensor(key)
             raise NotImplementedError(
                 "A model output is not represented in the compiled FX graph."
             )

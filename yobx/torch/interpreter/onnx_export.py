@@ -1017,6 +1017,7 @@ def _to_onnx_via_transformers(
 
 def _check_compile_export_options(export_options: ExportOptions) -> None:
     """Reports which export options are incompatible with compile capture."""
+    validate_ep = export_options.validate_ep
     incompatible = {
         "tracing": export_options.tracing not in (TracingMode.DEFAULT, TracingMode.COMPILE),
         "converting_library": export_options.converting_library != ConvertingLibrary.DEFAULT,
@@ -1026,7 +1027,7 @@ def _check_compile_export_options(export_options: ExportOptions) -> None:
         "jit": export_options.jit,
         "fake": export_options.fake,
         "save_ep": export_options.save_ep,
-        "validate_ep": export_options.validate_ep,
+        "validate_ep": isinstance(validate_ep, float) or validate_ep,
         "tracing_module_leaves": export_options.tracing_module_leaves,
         "backed_size_oblivious": export_options.backed_size_oblivious is True,
     }

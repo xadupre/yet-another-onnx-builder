@@ -66,7 +66,8 @@ breaks fail during the sample run. Export fails if there is no captured graph,
 if multiple specializations were captured, if the graph mutates inputs, or
 if the sample changes registered parameters or buffers. The exporter does not
 run the original module again or inspect the cache of a standard
-``torch.compile`` wrapper.
+``torch.compile`` wrapper. Automatic validation via ``validate_ep`` or
+``validate_onnx`` is not supported in this mode.
 
 Quick summary
 ^^^^^^^^^^^^^
