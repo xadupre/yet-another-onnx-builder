@@ -229,6 +229,53 @@ class TestExportOptions(ExtTestCase):
         with self.assertRaisesRegex(NotImplementedError, "input or state mutations"):
             to_onnx(Model(), (torch.ones(2),), export_options=ExportOptions(strategy="compile"))
 
+    def test_strategy_compile_rejects_ambient_autocast(self):
+        x = torch.randn(4, 3)
+        model = torch.nn.Linear(3, 2).eval()
+        opts = ExportOptions(strategy="compile")
+        with (
+            torch.autocast("cpu", dtype=torch.bfloat16),
+            self.assertRaisesRegex(NotImplementedError, "autocast on cpu"),
+        ):
+            to_onnx(model, (x,), export_options=opts)
+
+        compiled = compile_for_onnx(model)
+        compiled(x)
+        with (
+            torch.autocast("cpu", dtype=torch.bfloat16),
+            self.assertRaisesRegex(NotImplementedError, "autocast on cpu"),
+        ):
+            to_onnx(compiled)
+
+    def test_compile_rejects_registered_buffer_replacement(self):
+        class Model(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.register_buffer("cache", torch.zeros(2))
+
+            def forward(self, x):
+                self.cache = x.sin()
+                return self.cache.cos()
+
+        compiled = compile_for_onnx(Model())
+        compiled(torch.ones(2))
+        with self.assertRaisesRegex(NotImplementedError, "registered state.*buffer 'cache'"):
+            to_onnx(compiled)
+
+    def test_compile_preserves_the_captured_output_order(self):
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                return {"outputs": [x + 1, x * 2]}
+
+        x = torch.tensor([2.0, 3.0])
+        compiled = compile_for_onnx(Model())
+        outputs = compiled(x)
+        outputs["outputs"].reverse()
+        artifact = to_onnx(compiled, target_opset=18)
+        first, second = self.check_ort(artifact).run(None, {"x": x.numpy()})
+        self.assertEqualArray((x + 1).numpy(), first)
+        self.assertEqualArray((x * 2).numpy(), second)
+
     def test_strategy_invalid(self):
         with self.assertRaises(AssertionError):
             ExportOptions(strategy="not-a-valid-strategy")

@@ -12,7 +12,10 @@ import torch
 from torch.export.graph_signature import OutputKind
 from torch._subclasses.fake_tensor import FakeTensor
 
+from ._architecture_tracing import _tensor_version
+
 _TensorSignature = tuple[torch.Size, torch.dtype, torch.device, torch.layout, tuple[int, ...]]
+_RegisteredState = dict[tuple[str, str], tuple[torch.Tensor, int | None]]
 
 
 @dataclass(frozen=True)
@@ -48,8 +51,9 @@ class _Sample:
     invocation: _Invocation
     args: tuple[torch.Tensor, ...]
     kwargs: dict[str, torch.Tensor]
-    output: Any
+    output_pytree: tuple[list[Any], torch.utils._pytree.TreeSpec]
     tensor_signatures: tuple[_TensorSignature, ...]
+    changed_state: tuple[str, ...]
 
 
 def _tensor_signatures(values: tuple[Any, ...]) -> tuple[_TensorSignature, ...]:
@@ -65,6 +69,49 @@ def _tensor_signatures(values: tuple[Any, ...]) -> tuple[_TensorSignature, ...]:
         for value in values
         if isinstance(value, torch.Tensor)
     )
+
+
+def _snapshot_registered_state(model: torch.nn.Module) -> _RegisteredState:
+    """Records registered tensor identities and mutation counters."""
+    return {
+        (kind, name): (tensor, _tensor_version(tensor))
+        for kind, tensors in (
+            ("parameter", model.named_parameters(remove_duplicate=False)),
+            ("buffer", model.named_buffers(remove_duplicate=False)),
+        )
+        for name, tensor in tensors
+    }
+
+
+def _changed_registered_state(
+    before: _RegisteredState, after: _RegisteredState
+) -> tuple[str, ...]:
+    """Returns the registered names that were rebound or mutated."""
+    changed = []
+    for key in before.keys() | after.keys():
+        previous, current = before.get(key), after.get(key)
+        if (
+            previous is None
+            or current is None
+            or previous[0] is not current[0]
+            or previous[1] != current[1]
+        ):
+            kind, name = key
+            changed.append(f"{kind} {name!r}")
+    return tuple(sorted(changed))
+
+
+def _check_autocast() -> None:
+    """Rejects ambient autocast that could change the captured graph's precision."""
+    enabled = [
+        device
+        for device in torch._C._autocast_supported_devices()
+        if torch.is_autocast_enabled(device)
+    ]
+    if enabled:
+        raise NotImplementedError(
+            f"Compile export does not support autocast on {', '.join(enabled)}."
+        )
 
 
 class CompiledOnnxModule(torch.nn.Module):
@@ -101,6 +148,8 @@ class CompiledOnnxModule(torch.nn.Module):
             for value in (*args, *kwargs.values())
         ):
             raise TypeError("compile_for_onnx requires flat, real tensor inputs.")
+        _check_autocast()
+        state_before = _snapshot_registered_state(self.model)
         invocations: list[_Invocation] = []
         token = _active_capture.set(invocations)
         try:
@@ -118,7 +167,11 @@ class CompiledOnnxModule(torch.nn.Module):
             elif self._first_graph is not invocation.graph:
                 self._multiple_graphs = True
             signatures = _tensor_signatures((*args, *kwargs.values(), *invocation.inputs))
-            self._sample = _Sample(invocation, args, kwargs, output, signatures)
+            changed = _changed_registered_state(
+                state_before, _snapshot_registered_state(self.model)
+            )
+            output_pytree = torch.utils._pytree.tree_flatten(output)
+            self._sample = _Sample(invocation, args, kwargs, output_pytree, signatures, changed)
         return output
 
     def to_exported_program(self) -> torch.export.ExportedProgram:
@@ -133,6 +186,12 @@ class CompiledOnnxModule(torch.nn.Module):
                 "ONNX export requires a captured graph. Run the module returned by "
                 "compile_for_onnx on example inputs first."
             )
+        if sample.changed_state:
+            raise NotImplementedError(
+                f"Compile export does not support changes to registered state during capture: "
+                f"{', '.join(sample.changed_state)}."
+            )
+        _check_autocast()
         values = (*sample.args, *sample.kwargs.values(), *sample.invocation.inputs)
         if _tensor_signatures(values) != sample.tensor_signatures:
             raise ValueError("A tensor's shape, dtype, device or layout changed since capture.")
@@ -215,7 +274,10 @@ class CompiledOnnxModule(torch.nn.Module):
                 "A model output is not represented in the compiled FX graph."
             )
 
-        graph.output(torch.utils._pytree.tree_map(bind_output, sample.output))
+        leaves, spec = sample.output_pytree
+        graph.output(
+            torch.utils._pytree.tree_unflatten([bind_output(value) for value in leaves], spec)
+        )
         return torch.fx.GraphModule(attributes, graph)
 
 

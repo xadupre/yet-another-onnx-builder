@@ -61,10 +61,11 @@ To run the sample yourself, use :func:`~yobx.torch.compile_for_onnx`:
     artifact = to_onnx(compiled)
 
 Both entry points use a capture backend, not Inductor, and support static
-inference with flat, real tensor inputs. Graph breaks fail during the sample
-run. Export fails if there is no captured graph, if multiple specializations
-were captured, or if the graph mutates inputs or module state. The exporter
-does not run the original module again or inspect the cache of a standard
+inference with flat, real tensor inputs, outside any autocast context. Graph
+breaks fail during the sample run. Export fails if there is no captured graph,
+if multiple specializations were captured, if the graph mutates inputs, or
+if the sample changes registered parameters or buffers. The exporter does not
+run the original module again or inspect the cache of a standard
 ``torch.compile`` wrapper.
 
 Quick summary
