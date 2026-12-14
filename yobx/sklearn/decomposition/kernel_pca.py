@@ -203,8 +203,20 @@ def sklearn_kernel_pca(
         K = g.op.Tanh(inner, name=f"{name}_sig_k")
 
     elif kernel == "cosine":
-        X_normed = normalize_rows(g, X, "l2", f"{name}_cos")
-        X_fit_normed = normalize(X_fit, copy=False)
+        from yobx._onnx_shim import onnx
+
+        cos_dtype = (
+            np.float32
+            if dtype == np.float32 and estimator.X_fit_.dtype == np.float32
+            else np.float64
+        )
+        X_cos = X
+        if cos_dtype != dtype:
+            X_cos = g.op.Cast(X, to=onnx.TensorProto.DOUBLE, name=f"{name}_cos_cast_input")
+        X_normed = normalize_rows(g, X_cos, "l2", f"{name}_cos")
+        if cos_dtype != dtype:
+            X_normed = g.op.Cast(X_normed, to=int(itype), name=f"{name}_cos_cast_normalized")
+        X_fit_normed = normalize(estimator.X_fit_.astype(cos_dtype), copy=False).astype(dtype)
         K = g.op.MatMul(X_normed, X_fit_normed.T, name=f"{name}_cos_k")
 
     else:
