@@ -1566,13 +1566,20 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         numpy.testing.assert_array_equal(builder.get_constant("big_endian"), big_endian)
 
     def test_small_integer_initializer_supports_shape_inference_chain(self):
-        builder = self.make_builder(18)
-        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
-        axes = builder.make_initializer("axes", numpy.array([1], dtype=numpy.int32))
-        axes_i64 = builder.op.Cast(axes, to=onnx.TensorProto.INT64)
-        axes_1d = builder.op.Reshape(axes_i64, numpy.array([-1], dtype=numpy.int64))
-        output = builder.op.ReduceMean("X", axes_1d, keepdims=0)
-        self.assertEqual(builder.get_rank(output), 1)
+        values = [numpy.array([1], dtype=numpy.int32)]
+        if importlib.util.find_spec("torch"):
+            import torch
+
+            values.append(torch.tensor([1], dtype=torch.int32))
+        for value in values:
+            with self.subTest(source=type(value).__name__):
+                builder = self.make_builder(18)
+                builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+                axes = builder.make_initializer("axes", value)
+                axes_i64 = builder.op.Cast(axes, to=onnx.TensorProto.INT64)
+                axes_1d = builder.op.Reshape(axes_i64, numpy.array([-1], dtype=numpy.int64))
+                output = builder.op.ReduceMean("X", axes_1d, keepdims=0)
+                self.assertEqual(builder.get_rank(output), 1)
 
     @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is not installed")
     def test_torch_initializer_borrowed_storage_and_lifetime(self):
@@ -1621,7 +1628,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
             builder.make_initializer("weight", torch.empty(3, dtype=torch.float4_e2m1fn_x2))
 
     @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is not installed")
-    def test_torch_gradient_initializer_retains_detached_source(self):
+    def test_torch_gradient_initializer_preserves_borrowed_storage(self):
         import torch
 
         values = torch.arange(4, dtype=torch.float32, requires_grad=True)
@@ -1629,11 +1636,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         pointer = values.data_ptr()
         builder = self.make_builder(18)
         builder.make_initializer("weight", values)
-        self.assertEqual(len(builder._borrowed_sources), 1)
-        retained = builder._borrowed_sources[0]
-        self.assertFalse(retained.requires_grad)
-        self.assertIsNone(retained.grad_fn)
-        self.assertEqual(retained.data_ptr(), pointer)
+        builder.make_tensor_output("weight")
         del values
         gc.collect()
         self.assertIsNone(source())
@@ -1641,8 +1644,12 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(numpy.from_dlpack(model.graph.initializer[0]).ctypes.data, pointer)
         del builder
         gc.collect()
+        expected = numpy.arange(4, dtype=numpy.float32)
+        numpy.testing.assert_array_equal(numpy.from_dlpack(model.graph.initializer[0]), expected)
+        serialized = onnx.ModelProto()
+        serialized.ParseFromString(model.SerializeToString())
         numpy.testing.assert_array_equal(
-            numpy.from_dlpack(model.graph.initializer[0]), numpy.arange(4, dtype=numpy.float32)
+            ReferenceEvaluator(serialized).run(None, {})[0], expected
         )
 
     @requires_onnxruntime()
