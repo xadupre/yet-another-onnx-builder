@@ -85,6 +85,9 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         builder.inner_builder.to_onnx = fail
         self.assertEqual(builder.input_names, [])
         self.assertEqual(builder.output_names, [])
+        inputs, outputs = builder.inputs, builder.outputs
+        self.assertIs(inputs, builder.inner_builder.inputs)
+        self.assertIs(outputs, builder.inner_builder.outputs)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 2))
         builder.make_tensor_input("Y", onnx.TensorProto.FLOAT, ("batch", 2))
         builder.op.Add("X", "Y", outputs=["sum"])
@@ -94,16 +97,11 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         builder.make_tensor_output(["negative", "sum"])
         self.assertEqual(builder.input_names, ["X", "Y"])
         self.assertEqual(builder.output_names, ["negative", "sum"])
-        self.assertEqual([str(value.name) for value in builder.inputs], ["X", "Y"])
-        self.assertEqual([str(value.name) for value in builder.outputs], ["negative", "sum"])
+        self.assertEqual([str(value.name) for value in inputs], ["X", "Y"])
+        self.assertEqual([str(value.name) for value in outputs], ["negative", "sum"])
         self.assertEqual(
             builder.outputs[0].type.tensor_type.shape.dim[0].dim_param, "result_batch"
         )
-        inputs, outputs = builder.inputs, builder.outputs
-        self.assertIs(inputs.pop(), builder.inner_builder.inputs[1])
-        self.assertIs(outputs.pop(), builder.inner_builder.outputs[1])
-        self.assertEqual(builder.input_names, ["X", "Y"])
-        self.assertEqual(builder.output_names, ["negative", "sum"])
         self.assertEqual([str(node.op_type) for node in builder.nodes], ["Add", "Neg"])
         self.assertIs(builder.nodes[-1], builder.last_added_node)
         self.assertIs(builder.initializers_dict[weight], builder.initializers_dict[weight])
