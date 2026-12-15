@@ -7,8 +7,8 @@ import onnx_light.onnx.numpy_helper as onh
 from yobx.ext_test_case import ExtTestCase, hide_stdout
 from yobx.helpers._onnx_simple_text_plot import onnx_simple_text_plot
 from yobx.helpers.onnx_helper import (
-    _default_OPSET_TO_IR_VERSION,
     attr_proto_to_python,
+    compatible_ir_version,
     get_hidden_inputs,
     make_model_with_local_functions,
     make_subfunction,
@@ -27,10 +27,30 @@ TINT64 = onnx.TensorProto.INT64
 
 class TestOnnxHelper(ExtTestCase):
     def test_opset_to_ir_version(self):
-        versions = _default_OPSET_TO_IR_VERSION()
-        for opset, ir_version in [(21, 10), (23, 11), (24, 12), (25, 13), (26, 13)]:
+        for opset, ir_version in [
+            (8, 3),
+            (9, 4),
+            (18, 8),
+            (21, 10),
+            (23, 11),
+            (24, 12),
+            (25, 13),
+            (26, 13),
+            (27, 13),
+            (28, 14),
+            (999, 14),
+        ]:
             with self.subTest(opset=opset):
-                self.assertEqual(versions[opset], ir_version)
+                self.assertEqual(compatible_ir_version([oh.make_opsetid("", opset)]), ir_version)
+
+    def test_ir_version_for_multiple_domains(self):
+        standard = oh.make_opsetid("ai.onnx", 19)
+        ml = oh.make_opsetid("ai.onnx.ml", 5)
+        custom = oh.make_opsetid("custom", 123)
+        self.assertEqual(compatible_ir_version([ml, standard, custom]), 10)
+        self.assertEqual(compatible_ir_version([standard, custom]), 9)
+        self.assertEqual(compatible_ir_version([custom]), 3)
+        self.assertEqual(compatible_ir_version([oh.make_opsetid("ai.onnx.ml", 6)]), 14)
 
     def _get_model(self):
         model = oh.make_model(

@@ -251,7 +251,6 @@ class TestGraphBuilder(ExtTestCase):
         bias = g.make_initializer("bias", np_bias)
         g.op.Add(g.op.MatMul("X", init, name="linear"), bias, name="linear", outputs=["Y"])
         g.make_tensor_output("Y", indexed=False)
-        g.move_initializers_to_constant(full_parameter_name=False)
         fct = g.to_onnx(function_options=FunctionOptions(name="linear", domain="mine"))
         feeds = dict(X=np.random.randn(2, 4).astype(np.float32))
         expected = feeds["X"] @ np_weights + np_bias
@@ -269,8 +268,14 @@ class TestGraphBuilder(ExtTestCase):
         bias = g.make_initializer("bias", np_bias)
         g.op.Add(g.op.MatMul("X", init, name="linear"), bias, name="linear", outputs=["Y"])
         g.make_tensor_output("Y", indexed=False)
-        g.move_initializers_to_constant(full_parameter_name=True)
-        fct = g.to_onnx(function_options=FunctionOptions(name="linear", domain="mine"))
+        fct = g.to_onnx(
+            function_options=FunctionOptions(
+                name="linear",
+                domain="mine",
+                return_initializer=True,
+                move_initializer_to_constant=True,
+            )
+        )
         feeds = dict(X=np.random.randn(2, 4).astype(np.float32))
         expected = feeds["X"] @ np_weights + np_bias
         ref = ExtendedReferenceEvaluator(fct)
@@ -1680,7 +1685,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         )
         builder = GraphBuilder(model)
         builder.inner_builder.remove_identity_nodes()
-        return builder.nodes
+        return builder.inner_builder.build_graph().node
 
     def native_subgraph_alias_cleanup(self, graph, replacements):
         """Exercises native alias rewriting across If branch captures."""
@@ -2213,15 +2218,16 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         self.assertEqual(g.get_shape("shape_out"), (2,))
         self.assertEqual(g.get_type("shape_out"), TINT64)
 
-    def test_do_not_turn_constant_initializers_flag_set(self):
-        # Explicit lowering creates a Constant without retaining initializer storage.
+    def test_function_export_lowers_initializers_without_mutating_builder(self):
         g = GraphBuilder(18, ir_version=9, as_function=True)
-        g.make_tensor_input("X", TFLOAT, (2, 4), False)
         np_weights = np.ones((4, 3), dtype=np.float32)
         g.make_initializer("weights", np_weights)
-        g.move_initializers_to_constant(full_parameter_name=False)
-        self.assertNotIn("weights", g.initializers_dict)
-        self.assertEqual([str(node.op_type) for node in g.nodes], ["Constant"])
+        g.make_tensor_output("weights")
+        artifact = g.to_onnx(
+            optimize=False, function_options=FunctionOptions(name="weights", domain="local")
+        )
+        self.assertEqual([str(node.op_type) for node in artifact.proto.node], ["Constant"])
+        self.assertIn("weights", g.initializers_dict)
         self.assertTrue(g.constant_is_equal_to("weights", np_weights))
 
     def test_do_not_turn_constant_initializers_no_parent(self):
@@ -2236,7 +2242,6 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         parent = GraphBuilder(18, ir_version=9)
         child = parent.empty_copy()
         child.make_initializer("cst", np.arange(4).reshape((2, 2)).astype(np.float32))
-        child.move_initializers_to_constant()
         self.assertTrue(child.is_constant("cst"))
         self.assertFalse(parent.is_constant("cst"))
 
@@ -2250,8 +2255,6 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         child = parent.empty_copy()
         child.make_initializer("cst", np_cst)
 
-        child.move_initializers_to_constant()
-        self.assertNotIn("cst", child.initializers_dict)
         self.assertIn("cst", parent.initializers_dict)
         self.assertTrue(child.constant_is_equal_to("cst", parent.get_constant("cst")))
 
@@ -2266,7 +2269,6 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         np_cst2 = np_cst1 + 1.0
         child.make_initializer("cst", np_cst2)
 
-        child.move_initializers_to_constant()
         self.assertTrue(child.constant_is_equal_to("cst", np_cst2))
         self.assertTrue(parent.constant_is_equal_to("cst", np_cst1))
 
@@ -2281,9 +2283,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         child = parent.empty_copy()
         child.make_initializer("cst", np_cst)
 
-        child.move_initializers_to_constant()
         self.assertTrue(child.constant_is_equal_to("cst", parent.get_constant("cst")))
-        self.assertEqual(len(child.nodes), 1)
         self.assertEqual(len(parent.nodes), 0)
 
 

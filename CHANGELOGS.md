@@ -50,6 +50,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   onnx-light's `ShapesContext` and `infer_shapes_model` directly.
 - Removed unused Python shape compatibility and reshape utilities from
   `yobx.xshape`; Torch-specific shape predicates now live under `yobx.torch`.
+- Removed `OnnxLightGraphBuilder.move_initializers_to_constant`; function
+  export lowers initializers according to `FunctionOptions` without rebuilding
+  the graph.
 
 ### Documentation & CI
 

@@ -276,11 +276,11 @@ class TestGraphSimplification(ExtTestCase):
         self.assertEqual(len(gr.inputs), 2)
         self.assertEqual(len(gr.initializers_dict), 2)
         self.assertEqual(len(gr.outputs), 1)
-        if_node = [n for n in gr.nodes if n.op_type == "If"][0]  # noqa: RUF015
+        if_node = next(n for n in gr.inner_builder.build_graph().node if n.op_type == "If")
         else_graph = next(att.g for att in if_node.attribute if att.name == "else_branch")
         self.assertEqual(else_graph.node[0].input, ["X0", "three"])
         gr.remove_identity_nodes()
-        if_node = [n for n in gr.nodes if n.op_type == "If"][0]  # noqa: RUF015
+        if_node = next(n for n in gr.inner_builder.build_graph().node if n.op_type == "If")
         else_graph = next(att.g for att in if_node.attribute if att.name == "else_branch")
         self.assertEqual(else_graph.node[0].input, ["X0", "two"])
         self.assertEqual(len(gr.inputs), 2)

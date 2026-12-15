@@ -339,15 +339,9 @@ class FxGraphInterpreter:
                     attr_names.append(name)
 
         if module_names:
-            for node in self.builder.nodes[start_node:]:
-                if attr_names:
-                    p = node.metadata_props.add()
-                    p.key = "scope"
-                    p.value = ".".join(attr_names)
-                for i, name in enumerate(module_names):
-                    p = node.metadata_props.add()
-                    p.key = f"module[{i}]"
-                    p.value = name
+            metadata = {"scope": ".".join(attr_names)} if attr_names else {}
+            metadata.update((f"module[{i}]", name) for i, name in enumerate(module_names))
+            self.builder.add_nodes_metadata(start_node, metadata)
 
         if not stack_trace or not source_lines:
             return
@@ -369,11 +363,9 @@ class FxGraphInterpreter:
                     break
 
         if names:
-            for node in self.builder.nodes[start_node:]:
-                for i, name in enumerate(names):
-                    p = node.metadata_props.add()
-                    p.key = f"source[{i}]"
-                    p.value = name
+            self.builder.add_nodes_metadata(
+                start_node, {f"source[{i}]": name for i, name in enumerate(names)}
+            )
 
     def get_attr(self, node: "torch.fx.Node"):  # noqa: F821
         """Retrieves an attribute."""
@@ -1593,7 +1585,7 @@ class FxGraphInterpreter:
         args = [self._process_arg(node, aten_name, a) for a in fx_args]
         output_names = self._get_output_names(node)
         can_set = self._can_set_shape_and_type(node)
-        n_nodes = len(self.builder.nodes) + len(self.builder.initializers_dict)
+        n_nodes = len(self.builder.nodes) + len(self.builder.initializers)
 
         assert (
             len(node.users) > 0
@@ -1757,7 +1749,7 @@ class FxGraphInterpreter:
                         if shape is not None and not self.builder.has_shape(out_name):
                             self.builder.set_shape(out_name, shape)
 
-        n_nodes_after = len(self.builder.nodes) + len(self.builder.initializers_dict)
+        n_nodes_after = len(self.builder.nodes) + len(self.builder.initializers)
         if res is None:
             if len(node.users) == 0:
                 return
