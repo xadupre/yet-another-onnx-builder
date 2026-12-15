@@ -4,7 +4,7 @@ import contextlib
 import importlib
 import sys
 from dataclasses import dataclass
-from functools import partial, wraps
+from functools import partial
 from types import MappingProxyType
 from typing import Any, Optional, Sequence, Union
 
@@ -380,100 +380,6 @@ class OnnxLightGraphBuilderOpset:
         return self.builder.make_node(op_type, normalized_inputs, outputs=outputs, **kwargs)
 
 
-def _refresh_graph_view_after(method):
-    @wraps(method)
-    def run(builder, *args, **kwargs):
-        count = method(builder, *args, **kwargs)
-        if count:
-            builder.replace_graph_view(builder.build_graph())
-        return count
-
-    return run
-
-
-class _InspectableGraphBuilder(GraphBuilder):
-    """Tracks materialized subgraph descriptors and indexes initializers by name."""
-
-    def __init__(self, source, functions):
-        super().__init__(source)
-        self.node_descriptors: list[onnx.NodeProto] = []
-        self._initializers_by_name: dict[str, onnx.TensorProto] = {}
-        self.initializer_view = MappingProxyType(self._initializers_by_name)
-        self._functions = functions
-        self._imported_function_keys = set()
-        if isinstance(source, onnx.ModelProto):
-            self.replace_graph_view(source.graph)
-            for function in source.functions:
-                key = (str(function.domain), str(function.name))
-                self._imported_function_keys.add(key)
-                self._functions.setdefault(key, function)
-
-    def import_local_function(self, function):
-        """Imports a function without replacing the graph or its shape context."""
-        domain, name, _ = self.make_local_function(function)
-        key = (domain, name)
-        self._imported_function_keys.add(key)
-        self._functions.setdefault(key, function)
-
-    def replace_graph_view(self, graph):
-        """Uses the descriptors from an already materialized graph."""
-        self.node_descriptors[:] = graph.node
-        self._initializers_by_name.clear()
-        self._initializers_by_name.update(
-            (str(tensor.name), tensor) for tensor in graph.initializer
-        )
-
-    def make_node(self, op_type, inputs, outputs=None, domain="", name="", attributes=None):
-        """Records the node with its graph attributes before native lowering."""
-        node = helper.make_node(op_type, inputs, [], domain=domain or None, name=name)
-        if isinstance(attributes, dict):
-            node.attribute.extend(
-                helper.make_attribute(key, value) for key, value in attributes.items()
-            )
-        elif attributes:
-            node.attribute.extend(attributes)
-        resolved = super().make_node(op_type, inputs, outputs, domain, name, node.attribute)
-        node.output.extend(resolved)
-        self.node_descriptors.append(node)
-        return resolved
-
-    def make_initializer(self, tensor):
-        """Registers a native initializer whose tensor storage remains shared."""
-        name = super().make_initializer(tensor)
-        self._initializers_by_name[name] = tensor
-        return name
-
-    # Native passes can rewrite existing nodes (including nested graphs) and initializers.
-    constant_fold = _refresh_graph_view_after(GraphBuilder.constant_fold)
-    move_shape_and_size_nodes = _refresh_graph_view_after(GraphBuilder.move_shape_and_size_nodes)
-    remove_duplicate_initializers = _refresh_graph_view_after(
-        GraphBuilder.remove_duplicate_initializers
-    )
-    remove_duplicate_nodes = _refresh_graph_view_after(GraphBuilder.remove_duplicate_nodes)
-    remove_identity_nodes = _refresh_graph_view_after(GraphBuilder.remove_identity_nodes)
-
-    def inline_local_functions(self, include=(), exclude=()):
-        """Inlines native functions and discards their obsolete descriptors."""
-        count = super().inline_local_functions(include, exclude)
-        if count:
-            self.replace_graph_view(self.build_graph())
-            for key in tuple(self._imported_function_keys):
-                domain, name = key
-                if self.shapes.has_custom_shape_inference_function(domain, name):
-                    continue
-                if not self.has_local_function(name, domain, str(self._functions[key].overload)):
-                    del self._functions[key]
-                    self._imported_function_keys.remove(key)
-        return count
-
-    def remove_unused_nodes(self):
-        """Refreshes descriptors when cleanup can remove initializers alone."""
-        count = super().remove_unused_nodes()
-        if count or self._initializers_by_name:
-            self.replace_graph_view(self.build_graph())
-        return count
-
-
 class OnnxLightGraphBuilder:
     """Implements converter graph construction using native onnx-light engines.
 
@@ -527,6 +433,7 @@ class OnnxLightGraphBuilder:
         self._function_descriptors = {}
         self._functions: dict[tuple[str, str], onnx.FunctionProto] = {}
         self._function_view = MappingProxyType(self._functions)
+        self._imported_function_keys: set[tuple[str, str]] = set()
         self._borrowed_sources = []
         self.op = OnnxLightGraphBuilderOpset(self)
         self.anyop = self.op
@@ -536,7 +443,7 @@ class OnnxLightGraphBuilder:
                 if isinstance(target_opset_or_existing_proto, int)
                 else dict(target_opset_or_existing_proto)
             )
-            self._inner = _InspectableGraphBuilder("graph", self._functions)
+            self._inner = GraphBuilder("graph")
             self.opsets = {}
             for domain, version in opsets.items():
                 self.set_opset(domain, version)
@@ -562,7 +469,10 @@ class OnnxLightGraphBuilder:
                         f"{str(value.name)!r}."
                     )
             self.ir_version = ir_version or model.ir_version
-            self._inner = _InspectableGraphBuilder(model, self._functions)
+            self._inner = GraphBuilder(model)
+            self._imported_function_keys.update(
+                (str(function.domain), str(function.name)) for function in model.functions
+            )
             self._inputs = {str(value.name): value for value in model.graph.input}
             self._outputs = [self._output_value_info(value) for value in model.graph.output]
             self._node_names.update(str(node.name) for node in model.graph.node if node.name)
@@ -616,18 +526,30 @@ class OnnxLightGraphBuilder:
 
     @property
     def nodes(self):
-        """Returns shared node descriptors, which callers must not modify."""
-        return self._inner.node_descriptors
+        """Returns the read-only native node view; subgraphs may appear as references."""
+        return self._inner.nodes
+
+    @property
+    def initializers(self):
+        """Returns the read-only native initializer view."""
+        return self._inner.initializers
 
     @property
     def initializers_dict(self):
-        """Returns a read-only mapping of shared initializer descriptors."""
-        return self._inner.initializer_view
+        """Returns a read-only mapping of the current native initializers by name."""
+        return MappingProxyType({str(tensor.name): tensor for tensor in self.initializers})
 
     @property
     def functions(self):
-        """Returns a read-only mapping of shared local function definitions."""
-        return self._function_view
+        """Returns a read-only mapping of imported and converter-defined functions."""
+        native_functions = self._inner.local_functions
+        if not native_functions:
+            return self._function_view
+        imported = {
+            (str(function.domain), str(function.name)): function.to_function(str(function.domain))
+            for function in native_functions
+        }
+        return MappingProxyType(imported | self._functions)
 
     def empty_copy(self, as_function=False):
         """Creates an independent native builder with the same converter options."""
@@ -652,8 +574,12 @@ class OnnxLightGraphBuilder:
             )
         if add_local_functions:
             for function in self.functions.values():
-                builder._inner.import_local_function(function)
+                builder._import_local_function(function)
         return builder
+
+    def _import_local_function(self, function):
+        domain, name, _ = self._inner.make_local_function(function)
+        self._imported_function_keys.add((str(domain), str(name)))
 
     def make_tensor_value_info_from_name(self, name):
         """Returns a native value-info using the context's explicit metadata."""
@@ -670,7 +596,8 @@ class OnnxLightGraphBuilder:
     @property
     def last_added_node(self):
         """Returns the most recently added native node."""
-        return self.nodes[-1] if self.nodes else None
+        nodes = self.nodes
+        return nodes[-1] if nodes else None
 
     def get_opset(self, domain, exc=True):
         """Returns the registered domain version."""
@@ -760,14 +687,18 @@ class OnnxLightGraphBuilder:
         if not self.has_name(name):
             raise KeyError(f"Unknown tensor {name!r}.")
         input_info = self._inputs.get(name)
-        if input_info is not None and any(
-            name in node.input
-            or any(
-                (attribute.HasField("g") and name in get_hidden_inputs(attribute.g))
-                or any(name in get_hidden_inputs(graph) for graph in attribute.graphs)
-                for attribute in node.attribute
+        if (
+            input_info is not None
+            and self.nodes
+            and any(
+                name in node.input
+                or any(
+                    (attribute.HasField("g") and name in get_hidden_inputs(attribute.g))
+                    or any(name in get_hidden_inputs(graph) for graph in attribute.graphs)
+                    for attribute in node.attribute
+                )
+                for node in self._inner.build_graph().node
             )
-            for node in self.nodes
         ):
             raise ValueError(f"Cannot change the annotation of input {name!r} with consumers.")
         previous = self.shapes_context.get(name) if self.shapes_context.has(name) else None
@@ -1098,7 +1029,7 @@ class OnnxLightGraphBuilder:
 
     def _native_model(self):
         model = self._inner.to_onnx(ir_version=self.ir_version)
-        self._copy_node_metadata(self.nodes, model.graph.node)
+        self._apply_node_metadata(model.graph)
         self._append_local_functions(model)
         annotated = {
             str(value.name)
@@ -1129,27 +1060,8 @@ class OnnxLightGraphBuilder:
                     )
                     value.type.CopyFrom(info.type)
 
-    @staticmethod
-    def _copy_node_metadata(source, target):
-        """Copies converter metadata from descriptors without rebuilding the builder."""
-
-        def key(node):
-            return (
-                str(node.name),
-                str(node.domain),
-                str(node.op_type),
-                tuple(map(str, node.output)),
-            )
-
-        metadata = {key(node): node.metadata_props for node in source if node.metadata_props}
-        if metadata:
-            for node in target:
-                props = metadata.get(key(node))
-                if props:
-                    keys = {str(prop.key) for prop in node.metadata_props}
-                    node.metadata_props.extend(
-                        prop for prop in props if str(prop.key) not in keys
-                    )
+    def _apply_node_metadata(self, graph):
+        """Adds frontend metadata to an exported graph when the adapter tracks it."""
 
     def _function_artifact(self, options, optimize, inline):
         """Exports a native function with constants or explicit parameter inputs."""
@@ -1583,6 +1495,16 @@ class OnnxLightGraphBuilder:
             and bool(shapes.custom_shape_inference_keys())
             and _contains_registered_call(model.graph, shapes)
         )
+        local_functions = (
+            {
+                (str(function.domain), str(function.name)): function
+                for function in model.functions
+                if (str(function.domain), str(function.name)) in self._functions
+                or (str(function.domain), str(function.name)) in self._imported_function_keys
+            }
+            if inline_with_callbacks
+            else {}
+        )
         # A temporary native builder keeps ordinary export non-destructive, but it
         # cannot inherit registered callbacks from the live shape context.
         builder = (
@@ -1627,27 +1549,25 @@ class OnnxLightGraphBuilder:
         if builder is not self._inner:
             model = builder.to_onnx(ir_version=self.ir_version)
         elif optimize:
-            native_model = self._inner.to_onnx(ir_version=self.ir_version)
-            self._copy_node_metadata(model.graph.node, native_model.graph.node)
-            model = native_model
-            self._inner.replace_graph_view(model.graph)
+            model = self._inner.to_onnx(ir_version=self.ir_version)
+            self._apply_node_metadata(model.graph)
         _remove_float_bounds_metadata(model.graph)
         if not inline:
             self._append_local_functions(model)
         if inline_with_callbacks:
-            # Inline before re-inferring untyped subgraph outputs; importing this
-            # intermediate model into GraphBuilder would require their types.
+            # Inline converter and imported functions without undoing new or previously
+            # retained native fusions. Subgraph outputs may still be untyped here.
             functions = {
                 (str(function.domain), str(function.name)): function
                 for function in model.functions
             }
             model.ClearField("functions")
             model.functions.extend(
-                functions.get(key, function) for key, function in self._functions.items()
+                functions.get(key, function) for key, function in local_functions.items()
             )
             model = inline_local_functions(model)
             model.functions.extend(
-                function for key, function in functions.items() if key not in self._functions
+                function for key, function in functions.items() if key not in local_functions
             )
         # Expanding a copy infers local-function outputs without undoing native fusions.
         expand_for_inference = bool(model.functions) or inline_with_callbacks

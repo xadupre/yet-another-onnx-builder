@@ -1685,7 +1685,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         )
         builder = GraphBuilder(model)
         builder.inner_builder.remove_identity_nodes()
-        return builder.nodes
+        return builder.inner_builder.build_graph().node
 
     def native_subgraph_alias_cleanup(self, graph, replacements):
         """Exercises native alias rewriting across If branch captures."""

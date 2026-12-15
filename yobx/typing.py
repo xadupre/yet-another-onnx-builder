@@ -552,7 +552,7 @@ class GraphBuilderTorchProtocol(GraphBuilderExtendedProtocol, Protocol):
     * **State attributes** — ``anyop``, ``as_function``, ``local_domain``,
       ``verbose``, ``torch``, ``optimization_options``, ``dynamic_shapes``,
       ``dynamic_objects``, ``dynamic_dimensions_source``, ``nodes``,
-      ``outputs``, ``opsets``, ``initializers_dict``, ``raise_list``,
+      ``outputs``, ``opsets``, ``initializers``, ``initializers_dict``, ``raise_list``,
       ``was_inputs_renamed``, ``last_added_node``.
     """
 
@@ -579,6 +579,10 @@ class GraphBuilderTorchProtocol(GraphBuilderExtendedProtocol, Protocol):
 
         :return: an :class:`~onnx.NodeProto` or ``None``
         """
+        ...
+
+    def add_nodes_metadata(self, start_node: int, metadata: dict[str, str]) -> None:
+        """Records metadata for the nodes created since a given position."""
         ...
 
     # ------------------------------------------------------------------

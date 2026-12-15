@@ -152,6 +152,10 @@ re-optimized.
     print("input  shapes:", {n: g.get_shape(n) for n in g.input_names})
     print("nodes        :", [node.op_type for node in g.nodes])
 
+``g.nodes`` exposes the native node view without copying. For control-flow
+nodes, use ``g.inner_builder.build_graph().node`` to inspect materialized
+subgraph attributes instead of native references.
+
 Initializers
 ============
 

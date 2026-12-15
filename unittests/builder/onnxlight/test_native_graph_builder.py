@@ -105,6 +105,8 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual([str(node.op_type) for node in builder.nodes], ["Add", "Neg"])
         self.assertIs(builder.nodes[-1], builder.last_added_node)
         self.assertIs(builder.initializers_dict[weight], builder.initializers_dict[weight])
+        builder.inner_builder.remove_unused_nodes()
+        self.assertNotIn(weight, builder.initializers_dict)
         self.assertEqual(len(builder.functions), 0)
 
     def test_function_registry_does_not_export_model(self):

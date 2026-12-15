@@ -91,6 +91,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         self.constraints_ = {}
         self._known_torch_value = {}
         self._registered_users = {}
+        self._node_metadata: dict[tuple[str, str, str, tuple[str, ...]], dict[str, str]] = {}
         self._debug_node_type = False
         self._debug_shape_missing = False
         self.statistics_ = {}
@@ -361,11 +362,38 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                     if output and self.has_type(output) and not self.has_device(output):
                         self.set_device(output, device)
         if metadata_props:
-            self.last_added_node.metadata_props.extend(
-                onnx.StringStringEntryProto(key=str(key), value=str(value))
-                for key, value in metadata_props.items()
-            )
+            self.add_nodes_metadata(len(self.nodes) - 1, metadata_props)
         return result
+
+    def _node_metadata_key(self, node):
+        return (
+            str(node.name),
+            self._domain(str(node.domain)),
+            str(node.op_type),
+            tuple(map(str, node.output)),
+        )
+
+    def add_nodes_metadata(self, start_node, metadata):
+        """Records Torch metadata for nodes added since a given position."""
+        nodes = self.nodes
+        props = {str(key): str(value) for key, value in metadata.items()}
+        for index in range(start_node, len(nodes)):
+            self._node_metadata.setdefault(self._node_metadata_key(nodes[index]), {}).update(
+                props
+            )
+
+    def _apply_node_metadata(self, graph):
+        """Adds Torch metadata without modifying the native node view."""
+        if self._node_metadata:
+            for node in graph.node:
+                props = self._node_metadata.get(self._node_metadata_key(node))
+                if props:
+                    keys = {str(prop.key) for prop in node.metadata_props}
+                    node.metadata_props.extend(
+                        onnx.StringStringEntryProto(key=key, value=value)
+                        for key, value in props.items()
+                        if key not in keys
+                    )
 
     @staticmethod
     def _device_index(device):
@@ -1035,7 +1063,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         for initializer_name, initializer in source.initializers_dict.items():
             target = self.unique_name(f"{rename_prefix}{initializer_name}")
             renaming[initializer_name] = self.make_initializer(target, initializer)
-        for node in source.nodes:
+        for node in source.inner_builder.build_graph().node:
             node_inputs = [renaming.get(str(value), str(value)) for value in node.input]
             node_outputs = [
                 ("" if not value else self.unique_name(f"{rename_prefix}{str(value)}"))
@@ -1068,9 +1096,10 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         return output_names[0] if len(output_names) == 1 else tuple(output_names)
 
     def _import_local_functions(self, builder):
+        existing = self.functions
         for key, function in builder.functions.items():
-            if key not in self.functions:
-                self._inner.import_local_function(function)
+            if key not in existing:
+                self._import_local_function(function)
         self.functions_builder.update(builder.functions_builder)
 
     def _copy_output_metadata(self, builder, output_names):
