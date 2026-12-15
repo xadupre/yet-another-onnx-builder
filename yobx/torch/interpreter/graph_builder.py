@@ -95,7 +95,6 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         self._debug_node_type = False
         self._debug_shape_missing = False
         self.statistics_ = {}
-        self._torch_unique_node_names = set()
         self.functions_builder = {}
         self.raise_list = raise_list
         self._raise_list = set(raise_list or ())
@@ -937,13 +936,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             if self.has_name(output):
                 raise ValueError(f"Output name {output!r} already exists.")
         node_name = str(name) if name else self.unique_name(op_type)
-        base_name = node_name
-        index = 2
-        while node_name in self._node_names:
-            node_name = f"{base_name}_{index}"
-            index += 1
         self._inner.make_node(op_type, inputs, outputs, "", node_name, [])
-        self._node_names.add(node_name)
         return outputs[0] if len(outputs) == 1 else tuple(outputs)
 
     def _make_sequence_at(self, inputs, outputs, name):
@@ -1137,8 +1130,8 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                 self.make_tensor_output(output, allow_untyped_output=True)
             return
         graph = graph_module.graph
-        self._reserved_names.update(
-            node.name for node in graph.nodes if getattr(node, "name", None)
+        self._inner.reserve_names(
+            [node.name for node in graph.nodes if getattr(node, "name", None)]
         )
         interpreter.start_graph(graph)
         placeholders = [node for node in graph.nodes if node.op == "placeholder"]
@@ -1223,16 +1216,6 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         super().set_shape(
             name, normalized, allow_zero=allow_zero, set_if_more_precise=set_if_more_precise
         )
-
-    def unique_node_name(self, name):
-        """Returns a unique native node name."""
-        candidate = name
-        index = 2
-        while candidate in self._node_names or candidate in self._torch_unique_node_names:
-            candidate = f"{name}{index}"
-            index += 1
-        self._torch_unique_node_names.add(candidate)
-        return candidate
 
     def verify_dynamic_shape(self, shape, name=None, add=True):
         """Normalizes a Torch shape into integer and symbolic ONNX dimensions."""

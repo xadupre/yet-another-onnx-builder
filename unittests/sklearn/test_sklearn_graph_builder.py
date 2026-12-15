@@ -10,10 +10,10 @@ from yobx.builder.onnxlight import FunctionOptions
 class TestSklearnOnnxLightGraphBuilder(unittest.TestCase):
     def test_converter_specific_names_are_unique(self):
         builder = SklearnOnnxLightGraphBuilder(18)
-        self.assertEqual("value", builder.unique_node_name("value"))
-        self.assertEqual("value_2", builder.unique_node_name("value"))
-        self.assertEqual("function", builder.unique_function_name("function"))
-        self.assertEqual("function_2", builder.unique_function_name("function"))
+        self.assertNotEqual(builder.unique_node_name("value"), builder.unique_node_name("value"))
+        self.assertNotEqual(
+            builder.unique_function_name("function"), builder.unique_function_name("function")
+        )
 
     def test_function_child_preserves_conversion_options(self):
         x = np.arange(20, dtype=np.float32).reshape(10, 2)

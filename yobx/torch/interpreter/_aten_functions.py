@@ -16484,7 +16484,7 @@ def aten_unbind_int(
         )
 
     if n == 1:
-        out = g.unique_name(f"{outputs[0]}#0")
+        out = f"{outputs[0]}#0"
         return (
             g.op.SqueezeAnyOpset(x, np.array([dim], dtype=np.int64), outputs=[out], name=name),
         )
@@ -16492,7 +16492,7 @@ def aten_unbind_int(
     if len(outputs) == 1:
         o = outputs[0]
         unbind_outputs = [f"{o}_u{i}" for i in range(n)]
-        new_outputs = [g.unique_name(f"{o}#{i}") for i in range(n)]
+        new_outputs = [f"{o}#{i}" for i in range(n)]
     else:
         unbind_outputs = [g.unique_name(f"{o}{i}") for i, o in enumerate(outputs)]
         new_outputs = outputs

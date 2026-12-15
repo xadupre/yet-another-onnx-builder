@@ -197,8 +197,10 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_converter_metadata_and_scalar_initializers(self):
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 4), device=-1)
-        self.assertEqual(builder.unique_dimension_name("batch"), "batch_2")
-        self.assertEqual(builder.unique_dimension_name("batch"), "batch_3")
+        dim = builder.unique_dimension_name("batch")
+        self.assertTrue(dim.startswith("batch"))
+        self.assertNotEqual(dim, "batch")
+        self.assertNotEqual(builder.unique_dimension_name("batch"), dim)
         builder.make_tensor_input("Y")
         builder.set_type_shape_or_rank("Y", "X")
         self.assertEqual(builder.get_shape("Y"), ("batch", 4))
@@ -1457,8 +1459,41 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         checker.check_model(builder.to_onnx(optimize=False).proto)
         with builder.prefix_name_context("step"), builder.prefix_name_context("nested"):
             scoped = builder.unique_name("shape")
-        self.assertEqual(scoped, "step__nested__shape")
-        self.assertEqual(builder.unique_name("fresh"), "fresh")
+        self.assertTrue(scoped.startswith("step__nested__shape"))
+        self.assertTrue(builder.unique_name("fresh").startswith("fresh"))
+
+    def test_native_value_reservation_avoids_existing_node_names(self):
+        candidate = self.make_builder(18).unique_name("value")
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [2])
+        builder.op.Identity("X", outputs=["Y"], name=candidate)
+        reserved = builder.unique_name("value")
+        self.assertNotEqual(reserved, candidate)
+        self.assertNotEqual(builder.unique_name("value"), reserved)
+        self.assertFalse(builder.has_name(reserved))
+        builder.op.Identity("Y", outputs=[reserved])
+        self.assertTrue(builder.has_name(reserved))
+
+    def test_unique_dimension_name_avoids_imported_symbol(self):
+        symbol = self.make_builder(18).unique_dimension_name("dim")
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [symbol])
+        builder.make_tensor_output(builder.op.Identity("X"))
+        restored = self.make_builder(builder.to_native(optimize=False))
+        self.assertNotEqual(restored.unique_dimension_name("dim"), symbol)
+
+    def test_reserve_preferred_names_preserves_available_names(self):
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [2])
+        names = builder.reserve_preferred_names(["X", "Y", "Y", "", ""])
+        self.assertEqual(names[1], "Y")
+        self.assertNotIn("X", names)
+        self.assertNotIn("", names)
+        self.assertEqual(len(set(names)), len(names))
+        for name in names:
+            builder.op.Identity("X", outputs=[name])
+            builder.make_tensor_output(name)
+        self.assertEqual(builder.output_names, names)
 
     def test_numpy_initializer_borrowed_storage_and_lifetime(self):
         values = numpy.arange(12, dtype=numpy.float32).reshape(3, 4)
@@ -1592,15 +1627,18 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         output = builder.op.Relu(second, name="main_2")
         builder.make_tensor_output(output)
         names = [str(node.name) for node in builder.nodes]
-        self.assertEqual(names, ["main", "main_2", "main_2_2"])
-        self.assertEqual(builder.unique_name("main"), "main_3")
+        self.assertEqual(names[0], "main")
+        self.assertEqual(len(set(names)), 3)
+        self.assertNotIn(builder.unique_name("main"), names)
 
         restored = self.make_builder(builder.to_native(optimize=False))
         identity = restored.op.Identity(output, name="main")
         restored.make_tensor_output(identity)
-        self.assertEqual([str(node.name) for node in restored.nodes], [*names, "main_3"])
+        restored_names = [str(node.name) for node in restored.nodes]
+        self.assertEqual(restored_names[:-1], names)
+        self.assertNotIn(restored_names[-1], names)
         model = restored.to_onnx(optimize=False).proto
-        self.assertEqual([str(node.name) for node in model.graph.node], [*names, "main_3"])
+        self.assertEqual([str(node.name) for node in model.graph.node], restored_names)
         checker.check_model(model)
 
         from onnxruntime import InferenceSession

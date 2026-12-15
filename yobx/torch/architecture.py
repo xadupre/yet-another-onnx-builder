@@ -262,10 +262,16 @@ class _ArchitectureTrace:
         for name, buffer in model.named_buffers(remove_duplicate=False):
             self.register_state("buffer", name, buffer)
 
+    def value_name(self, name: str) -> str:
+        """Preserves an observed value name when it has not already been allocated."""
+        if name in self.value_infos:
+            return self.graph.unique_name(name)
+        return self.graph.reserve_preferred_names([name])[0]
+
     def value(self, name: str, dtype: torch.dtype, shape: Sequence[Any]) -> _Value:
         """Allocates a typed ONNX value."""
         dimensions = tuple(dim if isinstance(dim, int) else str(dim) for dim in shape)
-        value = _Value(self.graph.unique_name(name), torch_dtype_to_onnx_dtype(dtype), dimensions)
+        value = _Value(self.value_name(name), torch_dtype_to_onnx_dtype(dtype), dimensions)
         self.value_infos[value.name] = value
         return value
 
@@ -446,7 +452,7 @@ class _ArchitectureTrace:
         if isinstance(result, (float, torch.SymFloat)):
             return self.value(name, torch.float64, ())
         if isinstance(result, str):
-            value = _Value(self.graph.unique_name(name), onnx.TensorProto.STRING, ())
+            value = _Value(self.value_name(name), onnx.TensorProto.STRING, ())
             self.value_infos[value.name] = value
             return value
         raise NotImplementedError(
@@ -913,6 +919,7 @@ class _ArchitectureTrace:
             for name in node.outputs:
                 producers[name] = index
         output_names = {value.name for value in outputs}
+        function_names: set[str] = set()
 
         def temporary_output(like: Optional[_Value] = None) -> str:
             name = self.graph.unique_name("yobx_empty_output")
@@ -975,7 +982,12 @@ class _ArchitectureTrace:
 
             module = self.modules.get(region.path)
             class_name = type(module).__name__ if module is not None else region.module_type
-            function_name = self.graph.unique_name(_operator_name(class_name))
+            function_name = _operator_name(class_name)
+            if function_name in function_names or function_name in self.value_infos:
+                function_name = self.graph.unique_name(function_name)
+            else:
+                function_name = self.graph.reserve_preferred_names([function_name])[0]
+            function_names.add(function_name)
             initializers, key = parent.make_local_function(
                 function_builder,
                 FunctionOptions(name=function_name, domain=ARCHITECTURE_DOMAIN),
