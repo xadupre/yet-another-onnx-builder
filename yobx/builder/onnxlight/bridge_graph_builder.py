@@ -368,9 +368,8 @@ class OnnxLightGraphBuilder:
     use only native protos. :meth:`to_onnx` wraps a native model in
     ``ExportArtifact`` and optionally stores large tensors in a native container.
     Sequence metadata, Torch exporter state and Python
-    optimization/inference options are deliberately unsupported. Tensor ranks
-    must be declared before inference because the wheel cannot distinguish an
-    unknown rank from a scalar in ``SymTensor``.
+    optimization/inference options are deliberately unsupported. The adapter
+    requires declared input ranks for its normal node inference path.
     """
 
     supports_optimization_report = True
@@ -397,7 +396,6 @@ class OnnxLightGraphBuilder:
         self.verbose = verbose
         self.as_function = as_function
         self._devices = {}
-        self._shape_names = set()
         self._function_descriptors = {}
         self._functions: dict[tuple[str, str], onnx.FunctionProto] = {}
         self._function_view = MappingProxyType(self._functions)
@@ -444,7 +442,6 @@ class OnnxLightGraphBuilder:
             self.opsets = {}
             for opset in model.opset_import:
                 self.set_opset(str(opset.domain), opset.version)
-            self._shape_names.update(self.shapes_context.names())
         else:
             raise TypeError(
                 "The native builder expects an opset integer, dictionary or ModelProto."
@@ -640,7 +637,7 @@ class OnnxLightGraphBuilder:
 
     def _tensor_dtype(self, name):
         shapes = self.shapes_context
-        if shapes.has(name):
+        if shapes.has_shape(name):
             return shapes.get(name).dtype
         if shapes.has_type(name):
             value_type = shapes.get_type(name)
@@ -650,7 +647,7 @@ class OnnxLightGraphBuilder:
 
     def has_shape(self, name):
         """Returns whether the tensor shape, including its rank, is known."""
-        return name in self._shape_names and self.shapes_context.has(name)
+        return self.shapes_context.has_shape(name)
 
     def get_shape(self, name: str) -> "ONNX_SHAPE":
         """Returns native symbolic dimensions as a tuple."""
@@ -686,7 +683,11 @@ class OnnxLightGraphBuilder:
             ):
                 self.set_value_shape(name, previous.value_as_shape().dims())
             return
-        tensor = SymTensor(dtype, _native_shape(shape if shape is not None else ()))
+        if shape is None:
+            if dtype or self.has_type(name):
+                self.shapes_context.set_type(name, helper.make_tensor_type_proto(dtype, None))
+            return
+        tensor = SymTensor(dtype, _native_shape(shape))
         if previous is not None and previous.has_value_as_shape():
             tensor.set_value_as_shape(previous.value_as_shape())
         self.shapes_context.set(name, tensor)
@@ -712,7 +713,6 @@ class OnnxLightGraphBuilder:
         if self.has_shape(name) and self.get_shape(name) == tuple(shape):
             return
         self._set_tensor(name, self.get_type(name) if self.has_type(name) else 0, list(shape))
-        self._shape_names.add(name)
 
     def has_rank(self, name):
         """Returns whether the tensor rank is known."""
@@ -760,8 +760,6 @@ class OnnxLightGraphBuilder:
         if self.has_name(name):
             raise ValueError(f"Input name {name!r} already exists.")
         self._inner.make_input(helper.make_tensor_value_info(name, elem_type or 0, shape))
-        if shape is not None:
-            self._shape_names.add(name)
         if device is not None:
             self.set_device(name, device)
         return name
@@ -901,7 +899,6 @@ class OnnxLightGraphBuilder:
         self._inner.make_initializer(tensor)
         if borrowed and borrowed_source is not None and borrowed_source is not value:
             self._borrowed_sources.append(borrowed_source)
-        self._shape_names.add(name)
         return name
 
     def make_node(
@@ -974,7 +971,6 @@ class OnnxLightGraphBuilder:
                 self.set_shape(output, (left_shape[0], right_shape[0]))
             else:
                 self.set_rank(output, 2)
-        self._shape_names.update(output for output in outputs if self.shapes_context.has(output))
         return outputs[0] if len(outputs) == 1 else tuple(outputs)
 
     def _append_local_functions(self, model):
@@ -996,28 +992,33 @@ class OnnxLightGraphBuilder:
             for value in [*model.graph.input, *model.graph.output, *model.graph.value_info]
         }
         for name in self.shapes_context.names():
-            if name not in annotated and self.shapes_context.has(name):
+            if name not in annotated and self.has_shape(name):
                 tensor = self.shapes_context.get(name)
                 model.graph.value_info.append(
-                    helper.make_tensor_value_info(
-                        name, tensor.dtype, self.get_shape(name) if self.has_shape(name) else None
-                    )
+                    helper.make_tensor_value_info(name, tensor.dtype, self.get_shape(name))
                 )
         self._replace_model_annotations(model)
         return model
 
     def _replace_model_annotations(self, model):
         """Restores explicit annotations on exported tensor values other than inputs."""
+        shapes = self.shapes_context
         for field in ("output", "value_info"):
             for value in getattr(model.graph, field):
+                if not value.type.HasField("tensor_type"):
+                    continue
                 name = str(value.name)
-                if self.shapes_context.has(name) and value.type.HasField("tensor_type"):
-                    info = helper.make_tensor_value_info(
-                        name,
-                        self.shapes_context.get(name).dtype,
-                        self.get_shape(name) if self.has_shape(name) else None,
+                if shapes.has_shape(name):
+                    tensor_type = helper.make_tensor_type_proto(
+                        shapes.get(name).dtype, self.get_shape(name)
                     )
-                    value.type.CopyFrom(info.type)
+                elif shapes.has_type(name):
+                    tensor_type = shapes.get_type(name)
+                    if not tensor_type.HasField("tensor_type"):
+                        continue
+                else:
+                    continue
+                value.type.CopyFrom(tensor_type)
 
     def _apply_node_metadata(self, graph):
         """Adds frontend metadata to an exported graph when the adapter tracks it."""

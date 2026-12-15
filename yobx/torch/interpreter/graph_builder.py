@@ -219,7 +219,6 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         if default_initializer is not None:
             tensor = numpy_helper.from_array(numpy.asarray(default_initializer), name=input_name)
             self._inner.make_initializer(tensor)
-            self._shape_names.add(input_name)
         if input_name != name:
             self.make_node("Identity", [input_name], [name], name="make_tensor_input_id")
         return name
@@ -616,7 +615,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
     def _dimension_is_declared(self, dimension):
         return any(
             self.has_shape(name) and dimension in self.get_shape(name)
-            for name in self._shape_names
+            for name in self.shapes_context.names()
         )
 
     def add_stat(self, kind, name):
