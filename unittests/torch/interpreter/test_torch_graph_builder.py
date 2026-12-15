@@ -88,6 +88,26 @@ class TestTorchOnnxLightGraphBuilder(ExtTestCase):
             ("source", "test"), [(p.key, p.value) for p in model.graph.node[0].metadata_props]
         )
 
+    def test_node_metadata_survives_native_cleanup(self):
+        """Preserves metadata for surviving nodes after removal and rewiring."""
+        builder = TorchOnnxLightGraphBuilder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
+        builder.make_node("Neg", ["X"], ["unused"], metadata_props={"source": "removed"})
+        builder.op.Identity("X", outputs=["alias"])
+        builder.make_node("Relu", ["alias"], ["Y"], metadata_props={"source": "retained"})
+        builder.make_tensor_output("Y")
+
+        builder.remove_unused()
+        builder.remove_identity_nodes()
+        model = builder.to_native(optimize=False, inline=False)
+
+        self.assertEqual([str(node.op_type) for node in model.graph.node], ["Relu"])
+        node = model.graph.node[0]
+        self.assertEqual(list(node.input), ["X"])
+        self.assertEqual(
+            {str(prop.key): str(prop.value) for prop in node.metadata_props}["source"], "retained"
+        )
+
     def test_noncontiguous_torch_initializer_uses_copying_fallback(self):
         """Copies non-contiguous Torch parameters accepted by the exporter adapter."""
         import torch
