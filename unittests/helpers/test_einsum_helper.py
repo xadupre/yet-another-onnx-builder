@@ -290,6 +290,11 @@ class TestDecomposeEinsum2Inputs(ExtTestCase):
         self.assertEqual(model.graph.input[1].name, "X1")
         self.assertEqual(model.graph.output[0].name, "Z")
 
+    def test_opset_27_export(self):
+        model = decompose_einsum_2inputs("ij,jk->ik", (3, 4), (4, 5), opset=27)
+        self.assertEqual(model.ir_version, 13)
+        self.assertEqual({str(o.domain): o.version for o in model.opset_import}, {"": 27})
+
     def test_nodes_use_only_basic_ops(self):
         """Decomposed graph must not contain an Einsum node."""
         model = decompose_einsum_2inputs("ij,jk->ik", (3, 4), (4, 5))

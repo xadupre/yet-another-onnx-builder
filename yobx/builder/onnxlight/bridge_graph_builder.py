@@ -17,7 +17,7 @@ from onnx_light.onnx_core.graph_builder import ConstantFoldingOptions, GraphBuil
 from onnx_light.onnx_core.optimization import GraphGraph, standard_pattern_names
 from onnx_light.onnx_core.shape_inference import ShapesContext, SymShape, SymTensor
 
-from ...helpers.onnx_helper import get_hidden_inputs
+from ...helpers.onnx_helper import compatible_ir_version, get_hidden_inputs
 from ...typing import DefaultConvertOptions, ONNX_SHAPE
 
 # Loading the native extension registers constant-folding kernels without an evaluator.
@@ -97,32 +97,6 @@ def _native_attribute_value(value):
 def _native_shape(shape):
     """Normalizes unknown dimensions for the wheel's SymTensor constructor."""
     return ["" if dimension is None else dimension for dimension in shape]
-
-
-def _compatible_ir_version(opsets):
-    """Returns the ONNX format revision required by the declared schema versions."""
-    standard = (
-        (1, 3),
-        (9, 4),
-        (10, 5),
-        (11, 6),
-        (12, 7),
-        (15, 8),
-        (19, 9),
-        (21, 10),
-        (23, 11),
-        (24, 12),
-        (25, 13),
-        (27, 14),
-    )
-    versions = [3]
-    for opset in opsets:
-        domain = str(opset.domain)
-        if domain in ("", "ai.onnx"):
-            versions.append(max(ir for version, ir in standard if opset.version >= version))
-        elif domain == "ai.onnx.ml":
-            versions.append({1: 3, 2: 6, 3: 8, 4: 9, 5: 10}.get(opset.version, standard[-1][1]))
-    return max(versions)
 
 
 def _contains_custom_domain_node(graph):
@@ -1683,7 +1657,7 @@ class OnnxLightGraphBuilder:
             report = ExportReport(extra={"backend": "onnx-light", "rewrites": 0})
         model = native_model
         if not self.ir_version:
-            model.ir_version = _compatible_ir_version(model.opset_import)
+            model.ir_version = compatible_ir_version(model.opset_import)
         container = None
         if large_model:
             container = ExtendedModelContainer(model)

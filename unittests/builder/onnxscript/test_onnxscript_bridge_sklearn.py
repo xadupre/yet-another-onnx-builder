@@ -18,7 +18,6 @@ import unittest
 import numpy as np
 from yobx._onnx_shim import onnx
 from yobx.ext_test_case import ExtTestCase, requires_onnxscript, requires_sklearn
-from yobx.helpers.onnx_helper import _default_OPSET_TO_IR_VERSION
 from yobx.reference import ExtendedReferenceEvaluator
 
 
@@ -311,10 +310,6 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
 
         with self.assertRaises(TypeError):
             value_to_ir_tensor("not_a_tensor", "bad")
-
-    def test_default_ir_version_known_opset(self):
-        self.assertEqual(_default_OPSET_TO_IR_VERSION()[18], 8)
-        self.assertEqual(_default_OPSET_TO_IR_VERSION()[21], 10)
 
     def test_pipeline_standard_scaler_logistic_regression(self):
         from sklearn.preprocessing import StandardScaler

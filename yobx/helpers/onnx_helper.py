@@ -1,6 +1,6 @@
 import functools
 import re
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, Union
 import numpy as np
 import ml_dtypes
 from yobx._onnx_shim import onnx
@@ -23,39 +23,39 @@ def check_model_input_ranks(model: onnx.ModelProto) -> None:
         )
 
 
-def _default_OPSET_TO_IR_VERSION() -> Dict[int, int]:
+def compatible_ir_version(opsets: Iterable[onnx.OperatorSetIdProto]) -> int:
+    """Returns the IR version required by the standard and ONNX-ML opset imports.
+
+    Custom domains do not raise the IR requirement. Newer standard opsets
+    and unlisted ONNX-ML opsets use the latest known IR version.
     """
-    Returns the dictionary mapping the main opset
-    to the corresponding `ir_version`.
-    """
-    return {
-        1: 3,
-        2: 3,
-        3: 3,
-        4: 3,
-        5: 3,
-        6: 3,
-        7: 3,
-        8: 4,
-        9: 4,
-        10: 5,
-        11: 6,
-        12: 7,
-        13: 7,
-        14: 7,
-        15: 8,
-        16: 8,
-        17: 8,
-        18: 8,
-        19: 9,
-        20: 9,
-        21: 10,
-        22: 10,
-        23: 11,
-        24: 12,
-        25: 13,
-        26: 13,
-    }
+    # https://github.com/onnx/onnx/blob/main/docs/Versioning.md#released-versions
+    standard = (
+        (1, 3),
+        (9, 4),
+        (10, 5),
+        (11, 6),
+        (12, 7),
+        (15, 8),
+        (19, 9),
+        (21, 10),
+        (23, 11),
+        (24, 12),
+        (25, 13),
+        (28, 14),
+    )
+    ml = {1: 3, 2: 6, 3: 8, 4: 9, 5: 10}
+    ir_version = 3
+    for opset in opsets:
+        domain = str(opset.domain)
+        if domain in ("", "ai.onnx"):
+            required = max(ir for version, ir in standard if opset.version >= version)
+        elif domain == "ai.onnx.ml":
+            required = ml.get(opset.version, standard[-1][1])
+        else:
+            continue
+        ir_version = max(ir_version, required)
+    return ir_version
 
 
 OPSET_ML_TO_OPSET: Dict[int, int] = {1: 11, 2: 15, 3: 18}

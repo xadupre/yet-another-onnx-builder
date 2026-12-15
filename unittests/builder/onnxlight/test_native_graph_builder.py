@@ -36,7 +36,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         import onnxruntime
 
         values = numpy.array([1.0, -2.0], dtype=numpy.float32)
-        for opset, ir_version in [(21, 10), (23, 11), (24, 12), (25, 13), (26, 13)]:
+        for opset, ir_version in [(21, 10), (23, 11), (24, 12), (25, 13), (26, 13), (27, 13)]:
             with self.subTest(opset=opset):
                 builder = self.make_builder(opset)
                 builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [2])

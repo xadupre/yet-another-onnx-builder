@@ -295,7 +295,7 @@ def decompose_einsum_2inputs(
         (result,) = sess.run(None, {"X0": a, "X1": b})
         assert np.allclose(result, np.einsum("ij,jk->ik", a, b), atol=1e-5)
     """
-    from ..onnx_helper import _default_OPSET_TO_IR_VERSION, pretty_onnx
+    from ..onnx_helper import compatible_ir_version, pretty_onnx
 
     if opset is None:
         opset = min(18, onnx.defs.onnx_opset_version())
@@ -430,8 +430,10 @@ def decompose_einsum_2inputs(
         initializer=bld.initializers,
     )
 
-    model = oh.make_model(graph, opset_imports=[oh.make_opsetid("", opset)])
-    model.ir_version = _default_OPSET_TO_IR_VERSION()[opset]
+    opset_imports = [oh.make_opsetid("", opset)]
+    model = oh.make_model(
+        graph, ir_version=compatible_ir_version(opset_imports), opset_imports=opset_imports
+    )
 
     for inp in model.graph.input:
         shape = tuple(d.dim_param or d.dim_value for d in inp.type.tensor_type.shape.dim)
