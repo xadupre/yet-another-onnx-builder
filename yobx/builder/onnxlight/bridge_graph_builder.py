@@ -491,13 +491,13 @@ class OnnxLightGraphBuilder:
 
     @property
     def inputs(self):
-        """Returns native input value infos, which callers must not modify."""
-        return list(self._inner.inputs)
+        """Returns the native input view, which callers must not modify."""
+        return self._inner.inputs
 
     @property
     def outputs(self):
-        """Returns native output value infos, which callers must not modify."""
-        return list(self._inner.outputs)
+        """Returns the native output view, which callers must not modify."""
+        return self._inner.outputs
 
     @property
     def input_names(self):

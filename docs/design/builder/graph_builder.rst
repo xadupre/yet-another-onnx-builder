@@ -156,11 +156,11 @@ re-optimized.
 nodes, use ``g.inner_builder.build_graph().node`` to inspect materialized
 subgraph attributes instead of native references.
 
-``g.inputs`` and ``g.outputs`` return lists of the native value descriptors
-in declaration order. Treat these descriptors as read-only. Use
-``g.set_type()`` and ``g.set_shape()`` to update an input before adding any
-consumer; this updates the native input declaration, not just its inferred
-shape.
+``g.inputs`` and ``g.outputs`` expose native views of the value descriptors
+in declaration order without copying. Treat both the views and the
+descriptors as read-only. Use ``g.set_type()`` and ``g.set_shape()`` to
+update an input before adding any consumer; this updates the native input
+declaration, not just its inferred shape.
 
 Initializers
 ============
