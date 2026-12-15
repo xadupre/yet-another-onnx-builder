@@ -37,7 +37,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         self,
         target_opset_or_existing_proto=18,
         input_names=None,
-        as_function=False,
+        as_function: bool = False,
         optimization_options=None,
         args=None,
         kwargs=None,
@@ -71,11 +71,11 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             optimization_options=optimization_options,
             convert_options=convert_options,
             verbose=verbose,
-            as_function=as_function,
         )
         import torch
 
         self.torch = torch
+        self.as_function = as_function
         self._has_torch = True
         self.input_args = args
         self.input_kwargs = kwargs
@@ -160,7 +160,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             return value.__name__
         return None
 
-    def empty_copy(self, as_function=False):
+    def empty_copy(self, as_function: bool = False):
         """Creates an empty Torch builder preserving native and converter options."""
         builder = type(self)(
             self.opsets,
@@ -188,9 +188,8 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
 
     def make_subset_builder(self, input_names, name="", domain="", add_local_functions=False):
         """Creates a Torch child builder containing selected input descriptors."""
-        builder = super().make_subset_builder(
-            input_names, name=name, domain=domain, add_local_functions=add_local_functions
-        )
+        builder = self.empty_copy(as_function=True)
+        self._populate_subset_builder(builder, input_names, add_local_functions)
         builder.functions_builder = self.functions_builder.copy()
         return builder
 

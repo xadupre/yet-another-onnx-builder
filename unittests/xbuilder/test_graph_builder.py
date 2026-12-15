@@ -243,7 +243,7 @@ class TestGraphBuilder(ExtTestCase):
 
     @ignore_warnings(DeprecationWarning)
     def test_as_function_constant_notfull(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (None, 4))
         np_weights = np.random.randn(4, 3).astype(np.float32)
         np_bias = np.random.randn(1, 3).astype(np.float32)
@@ -260,7 +260,7 @@ class TestGraphBuilder(ExtTestCase):
 
     @ignore_warnings(DeprecationWarning)
     def test_as_function_constant_full(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (None, 4))
         np_weights = np.random.randn(4, 3).astype(np.float32)
         np_bias = np.random.randn(1, 3).astype(np.float32)
@@ -284,7 +284,7 @@ class TestGraphBuilder(ExtTestCase):
 
     @ignore_warnings(DeprecationWarning)
     def test_as_function_second(self):
-        gf = GraphBuilder(18, ir_version=9, as_function=True)
+        gf = GraphBuilder(18, ir_version=9)
         gf.make_tensor_input("X", TFLOAT, (None, 4))
         np_weights = np.arange(12).reshape((4, 3)).astype(np.float32) / 10
         np_bias = np.arange(3).reshape((1, 3)).astype(np.float32) + 10
@@ -296,7 +296,7 @@ class TestGraphBuilder(ExtTestCase):
         gf.make_tensor_output("Y", indexed=False)
         self.assertEqualArray(gf.get_constant("weights"), np_weights)
 
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (None, 4))
         new_inits, _ = g.make_local_function(
             gf,
@@ -379,7 +379,7 @@ class TestGraphBuilder(ExtTestCase):
         np_bias3 = np.arange(3).reshape((1, 3)).astype(np.float32) + 1000
 
         # first function
-        gf = GraphBuilder(18, ir_version=9, as_function=True)
+        gf = GraphBuilder(18, ir_version=9)
         gf.make_tensor_input("X", TFLOAT, (None, 4))
         init = gf.make_initializer("weights", np_weights)
         bias = gf.make_initializer("bias", np_bias)
@@ -388,7 +388,7 @@ class TestGraphBuilder(ExtTestCase):
         self.assertEqualArray(gf.get_constant("weights"), np_weights)
 
         # second function calling the first one
-        g2 = GraphBuilder(18, ir_version=9, as_function=True)
+        g2 = GraphBuilder(18, ir_version=9)
         g2.make_tensor_input("X", TFLOAT, (None, 4))
         new_inits, _ = g2.make_local_function(
             gf,
@@ -410,7 +410,7 @@ class TestGraphBuilder(ExtTestCase):
 
         # a last step
         # second function calling the first one
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (None, 4))
         new_inits, _ = g.make_local_function(
             g2,
@@ -501,7 +501,7 @@ class TestGraphBuilder(ExtTestCase):
         np_bias = np.arange(3).reshape((1, 3)).astype(np.float32) + 10
 
         # function 1
-        gf = GraphBuilder(18, ir_version=9, as_function=True)
+        gf = GraphBuilder(18, ir_version=9)
         gf.make_tensor_input("X", TFLOAT, (None, 4))
         init = gf.make_initializer("weights", np_weights)
         bias = gf.make_initializer("bias", np_bias)
@@ -510,7 +510,7 @@ class TestGraphBuilder(ExtTestCase):
         self.assertEqualArray(gf.get_constant("weights"), np_weights)
 
         # main graph
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (None, 4))
         new_inits, _ = g.make_local_function(
             gf,
@@ -526,7 +526,7 @@ class TestGraphBuilder(ExtTestCase):
         self.assertEqualArray(g.get_constant("weights"), np_weights)
 
         # function 3: the same name but different
-        gf = GraphBuilder(18, ir_version=9, as_function=True)
+        gf = GraphBuilder(18, ir_version=9)
         gf.make_tensor_input("X", TFLOAT, (None, 4))
 
         init = gf.make_initializer("weights", np_weights)
@@ -612,7 +612,7 @@ class TestGraphBuilder(ExtTestCase):
             np_bias2 = np.arange(3).reshape((1, 3)).astype(np.float32) + 100
 
             # first function
-            gf = GraphBuilder(18, ir_version=9, as_function=True)
+            gf = GraphBuilder(18, ir_version=9)
             gf.make_tensor_input("X", TFLOAT, (None, 4))
             init = gf.make_initializer("weights", np_weights)
             bias = gf.make_initializer("bias", np_bias)
@@ -621,7 +621,7 @@ class TestGraphBuilder(ExtTestCase):
             self.assertEqualArray(gf.get_constant("weights"), np_weights)
 
             # second function calling the first one
-            g2 = GraphBuilder(18, ir_version=9, as_function=True)
+            g2 = GraphBuilder(18, ir_version=9)
             g2.make_tensor_input("X", TFLOAT, (None, 4))
             new_inits, _ = g2.make_local_function(
                 builder=gf,
@@ -648,7 +648,7 @@ class TestGraphBuilder(ExtTestCase):
 
         # a last step
         # second function calling the first one
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (None, 4))
 
         # let's add the first function
@@ -760,7 +760,7 @@ class TestGraphBuilder(ExtTestCase):
             np_bias2 = np.arange(3).reshape((1, 3)).astype(np.float32) + 100
 
             # first function
-            gf = GraphBuilder(18, ir_version=9, as_function=True)
+            gf = GraphBuilder(18, ir_version=9)
             gf.make_tensor_input("X", TFLOAT, (None, 4))
             init = gf.make_initializer("weights", np_weights)
             bias = gf.make_initializer("bias", np_bias)
@@ -769,7 +769,7 @@ class TestGraphBuilder(ExtTestCase):
             self.assertEqualArray(gf.get_constant("weights"), np_weights)
 
             # second function calling the first one
-            g2 = GraphBuilder(18, ir_version=9, as_function=True)
+            g2 = GraphBuilder(18, ir_version=9)
             g2.make_tensor_input("X", TFLOAT, (None, 4))
             new_inits, _ = g2.make_local_function(
                 gf,
@@ -796,7 +796,7 @@ class TestGraphBuilder(ExtTestCase):
 
         # a last step
         # second function calling the first one
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (None, 4))
 
         # let's add the first function
@@ -1776,7 +1776,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         self.assertFalse(result)
 
     def test_make_subset_builder(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (2, 4), False)
         g.make_tensor_input("W", TFLOAT, (4, 3), False)
 
@@ -1803,12 +1803,12 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         self.assertEqualArray(expected, got)
 
     def test_make_subset_builder_add_local_functions(self):
-        gf = GraphBuilder(18, ir_version=9, as_function=True)
+        gf = GraphBuilder(18, ir_version=9)
         gf.make_tensor_input("X", TFLOAT, (2, 4), False)
         gf.op.Relu("X", outputs=["Y"])
         gf.make_tensor_output("Y", indexed=False)
 
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("A", TFLOAT, (2, 4), False)
         g.make_local_function(gf, function_options=FunctionOptions(name="MyRelu", domain="test"))
         g.anyop.MyRelu("A", outputs=["B"], domain="test")
@@ -1962,26 +1962,26 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         self.assertFalse(g.constant_is_equal_to("large", large_different))
 
     def test_get_dynamic_dimension_int_keep_const(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         result = g.get_dynamic_dimension(5, keep_const=True)
         self.assertIsInstance(result, np.ndarray)
         self.assertEqualArray(result, np.array([5], dtype=np.int64))
 
     def test_get_dynamic_dimension_int_no_keep_const(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         result = g.get_dynamic_dimension(5, keep_const=False)
         self.assertIsInstance(result, str)
         self.assertIn(result, g.initializers_dict)
         self.assertEqualArray(g.get_constant(result), np.array([5], dtype=np.int64))
 
     def test_get_dynamic_dimension_str_rank1(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TensorProto.FLOAT, (3,), False)
         result = g.get_dynamic_dimension("X", keep_const=True)
         self.assertEqual(result, "X")
 
     def test_get_dynamic_dimension_str_rank0(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("d", TensorProto.INT64, tuple(), False)
         result = g.get_dynamic_dimension("d", keep_const=True)
         # rank-0 scalar is unsqueezed to rank-1
@@ -2022,7 +2022,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         self.assertEqual(report.stats[0]["pattern"], "TransposeTranspose")
 
     def test_make_tensor_value_info_from_name(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
 
         # Case 1: name has both type and shape
         g.make_tensor_input("x", TFLOAT, (2, 3))
@@ -2149,21 +2149,15 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
             self.native_subgraph_alias_cleanup(subgraph, replacements)
 
     def test_empty_copy(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g2 = g.empty_copy()
         self.assertIsInstance(g2, GraphBuilder)
         self.assertIsNot(g, g2)
         self.assertEqual(g.opsets, g2.opsets)
 
-    def test_empty_copy_as_function(self):
-        g = GraphBuilder(18, ir_version=9, as_function=False)
-        g2 = g.empty_copy(as_function=True)
-        self.assertIsInstance(g2, GraphBuilder)
-        self.assertTrue(g2.as_function)
-
     def test_empty_copy_shapable_false(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
-        g2 = g.empty_copy(as_function=True)
+        g = GraphBuilder(18, ir_version=9)
+        g2 = g.empty_copy()
         self.assertIsInstance(g2, GraphBuilder)
         self.assertTrue(g2.shapes_context.empty())
         g2.make_tensor_input("X", TFLOAT, (2, 3))
@@ -2197,7 +2191,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         self.assertEqual({str(a.name): a.i for a in node.attribute}, {"start": 1, "end": 3})
 
     def test_pretty_node_shape_true(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (2, 3))
         g.make_tensor_input("Y", TFLOAT, (2, 3))
         g.op.Add("X", "Y", outputs=["Z"])
@@ -2208,7 +2202,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
             self.assertEqual(g.get_shape(name), (2, 3))
 
     def test_pretty_node_shape_op_with_shape_true(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         g.make_tensor_input("X", TFLOAT, (3, 4))
         g.op.Shape("X", outputs=["shape_out"])
         node = g.nodes[-1]
@@ -2219,7 +2213,7 @@ class TestGraphBuilderGetTypeKnown(ExtTestCase):
         self.assertEqual(g.get_type("shape_out"), TINT64)
 
     def test_function_export_lowers_initializers_without_mutating_builder(self):
-        g = GraphBuilder(18, ir_version=9, as_function=True)
+        g = GraphBuilder(18, ir_version=9)
         np_weights = np.ones((4, 3), dtype=np.float32)
         g.make_initializer("weights", np_weights)
         g.make_tensor_output("weights")

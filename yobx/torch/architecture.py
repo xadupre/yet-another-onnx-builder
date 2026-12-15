@@ -962,7 +962,7 @@ class _ArchitectureTrace:
                         position >= region.end for position in users.get(name, [])
                     ):
                         result.append(name)
-            function_builder = parent.empty_copy(as_function=True)
+            function_builder = parent.empty_copy()
             for name in inputs:
                 value = self.value_infos[name]
                 function_builder.make_tensor_input(name, value.elem_type, value.shape)
