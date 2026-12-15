@@ -988,33 +988,36 @@ class _ArchitectureTrace:
             else:
                 function_name = self.graph.reserve_preferred_names([function_name])[0]
             function_names.add(function_name)
+
+            def prepare_function(function: onnx.FunctionProto) -> None:
+                function.attribute.extend(
+                    [
+                        "module_path",
+                        "module_type",
+                        "module_attributes",
+                        "call_key",
+                        *self.call_attributes.get(region.key, {}),
+                    ]
+                )
+                referenced = dict.fromkeys(
+                    str(name)
+                    for node in function_builder.nodes
+                    for name in (*node.input, *node.output)
+                    if name
+                )
+                function.ClearField("value_info")
+                function.value_info.extend(
+                    function_builder.make_tensor_value_info_from_name(name) for name in referenced
+                )
+
             initializers, key = parent.make_local_function(
                 function_builder,
                 FunctionOptions(name=function_name, domain=ARCHITECTURE_DOMAIN),
                 infer_shapes=False,
+                prepare_function=prepare_function,
             )
             if initializers:
                 raise RuntimeError("Architecture functions must not contain initializers.")
-            function = parent.functions[key]
-            function.attribute.extend(
-                [
-                    "module_path",
-                    "module_type",
-                    "module_attributes",
-                    "call_key",
-                    *self.call_attributes.get(region.key, {}),
-                ]
-            )
-            referenced = dict.fromkeys(
-                str(name)
-                for node in function_builder.nodes
-                for name in (*node.input, *node.output)
-                if name
-            )
-            function.ClearField("value_info")
-            function.value_info.extend(
-                function_builder.make_tensor_value_info_from_name(name) for name in referenced
-            )
             call_result = result
             if not call_result:
                 self.empty_functions.add(key)

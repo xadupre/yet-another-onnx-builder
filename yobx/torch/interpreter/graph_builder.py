@@ -293,6 +293,8 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         _infer_shapes=True,
         _check_output_names=True,
         _propagate_device=True,
+        *,
+        overload="",
         **kwargs,
     ):
         """Creates a native node after removing Torch converter-only options."""
@@ -304,6 +306,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         if (
             op_type == "SequenceAt"
             and normalized_domain == ""
+            and not overload
             and inputs
             and self.is_sequence(inputs[0])
         ):
@@ -340,6 +343,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             name=name,
             _infer_shapes=infer_shapes,
             _check_output_names=_check_output_names and infer_shapes,
+            overload=overload,
             **kwargs,
         )
         # Shape values are not Torch tensors; control-flow results carry their own metadata.
@@ -980,21 +984,25 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         return result
 
     def make_local_function(
-        self, builder, function_options, optimize=False, metadata_props=None, *, infer_shapes=True
+        self,
+        builder,
+        function_options,
+        optimize=False,
+        metadata_props=None,
+        *,
+        infer_shapes=True,
+        prepare_function=None,
     ):
         """Registers a native local function and remembers its Torch source builder."""
         initializers, key = super().make_local_function(
-            builder, function_options, optimize=optimize, infer_shapes=infer_shapes
+            builder,
+            function_options,
+            optimize=optimize,
+            metadata_props=metadata_props,
+            infer_shapes=infer_shapes,
+            prepare_function=prepare_function,
         )
         self.functions_builder[key] = builder
-        if metadata_props:
-            function = self.functions[key]
-            keys = {str(prop.key) for prop in function.metadata_props}
-            function.metadata_props.extend(
-                onnx.StringStringEntryProto(key=str(k), value=str(v))
-                for k, v in metadata_props.items()
-                if str(k) not in keys
-            )
         return initializers, key
 
     def make_nodes(
@@ -1070,6 +1078,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                 domain=str(node.domain),
                 attributes=list(node.attribute),
                 name=str(node.name) or None,
+                overload=str(node.overload),
             )
             for old, new in zip(node.output, node_outputs):
                 old = str(old)
@@ -1090,7 +1099,9 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         existing = self.functions
         for key, function in builder.functions.items():
             if key not in existing:
-                self._import_local_function(function)
+                self._import_local_function(
+                    function, retain=key in builder._retained_function_keys
+                )
         self.functions_builder.update(builder.functions_builder)
 
     def _copy_output_metadata(self, builder, output_names):

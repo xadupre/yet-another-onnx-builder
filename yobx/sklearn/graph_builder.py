@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 from onnx_light import onnx
 
 from ..builder.onnxlight import OnnxLightGraphBuilder
+from ..builder.onnxlight.bridge_graph_builder import _function_identity
 
 
 def converter_scope(builder, converter, estimator):
@@ -195,8 +196,11 @@ class SklearnOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             graph_sources=sources_by_path,
             names_by_path=names_by_path,
         )
+        original_functions = {
+            _function_identity(function): function for function in original_model.functions
+        }
         for function in model.functions:
-            original = self._functions.get((str(function.domain), str(function.name)))
+            original = original_functions.get(_function_identity(function))
             # The native builder can re-materialize constants without their metadata.
             function_sources = (
                 {
