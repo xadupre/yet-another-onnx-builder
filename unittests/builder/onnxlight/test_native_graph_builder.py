@@ -124,11 +124,24 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
 
         builder.inner_builder.to_onnx = fail
         _, key = builder.make_local_function(
-            child, FunctionOptions(name="Negate", domain="local")
+            child,
+            FunctionOptions(name="Negate", domain="local"),
+            metadata_props={"source": "test"},
+            infer_shapes=False,
         )
+        self.assertTrue(builder.inner_builder.has_local_function(key[1], key[0]))
         function = builder.functions[key]
-        self.assertIs(builder.functions[key], function)
         self.assertEqual(function.node[0].op_type, "Neg")
+        self.assertEqual(
+            {str(prop.key): str(prop.value) for prop in function.metadata_props},
+            {"source": "test"},
+        )
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
+        builder.make_node(key[1], ["X"], ["Y"], domain=key[0])
+        builder.make_tensor_output("Y")
+        self.assertEqual(builder.inline_functions(), 1)
+        self.assertNotIn(key, builder.functions)
+        self.assertEqual(builder.nodes[0].op_type, "Neg")
 
         imported = self.make_builder(
             onnx.helper.make_model(
@@ -881,6 +894,47 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 numpy.testing.assert_array_equal(
                     actual[1], numpy.where(expected < 0, expected * 0.5, expected)
                 )
+
+    def test_native_nested_function_overloads(self):
+        from onnx_light.onnx import helper
+        from yobx.builder.onnxlight import FunctionOptions
+
+        dtype = onnx.TensorProto.FLOAT
+        child = self.make_builder(18)
+        child.make_tensor_input("X", dtype, (2,))
+        for overload, op in (("absolute", "Abs"), ("negative", "Neg")):
+            function = helper.make_function(
+                "custom",
+                "Transform",
+                ["X"],
+                ["Y"],
+                [helper.make_node(op, ["X"], ["Y"])],
+                [helper.make_opsetid("", 18)],
+            )
+            function.overload = overload
+            child.inner_builder.make_local_function(function)
+        child.set_opset("custom", 1)
+        for overload in ("absolute", "negative"):
+            child.make_node("Transform", ["X"], [overload], domain="custom", overload=overload)
+            child.make_tensor_output(overload)
+
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", dtype, (2,))
+        _, key = builder.make_local_function(
+            child, FunctionOptions(name="BothTransforms", domain="custom")
+        )
+        builder.make_node(key[1], ["X"], ["abs", "neg"], domain=key[0])
+        builder.make_tensor_output(["abs", "neg"])
+        overload_keys = {("custom", "Transform", name) for name in ("absolute", "negative")}
+        self.assertEqual(set(builder.functions), overload_keys | {key})
+        feeds = {"X": numpy.array([-2.0, 3.0], dtype=numpy.float32)}
+        for inline in (False, True):
+            with self.subTest(inline=inline):
+                exported = builder.to_native(optimize=False, inline=inline)
+                checker.check_model(exported)
+                absolute, negative = ReferenceEvaluator(exported).run(None, feeds)
+                numpy.testing.assert_array_equal(absolute, numpy.abs(feeds["X"]))
+                numpy.testing.assert_array_equal(negative, -feeds["X"])
 
     def test_native_nested_function_merge_rejects_conflicting_body(self):
         from yobx.builder.onnxlight import FunctionOptions
