@@ -167,7 +167,14 @@ def sklearn_one_hot_encoder(
             n_cats = len(cats) - len(infrequent) + 1 if infrequent is not None else len(cats)
             drop_col = int(drop_idx[i])
             if infrequent is not None:
-                drop_col = int(estimator._default_to_infrequent_mappings[i][drop_col])
+                mappings = getattr(estimator, "_default_to_infrequent_mappings", None)
+                if mappings is None or mappings[i] is None:
+                    raise ValueError(
+                        "OneHotEncoder infrequent categories with drop require "
+                        "_default_to_infrequent_mappings; this scikit-learn "
+                        "version or configuration is not supported."
+                    )
+                drop_col = int(mappings[i][drop_col])
             keep_indices = np.array([j for j in range(n_cats) if j != drop_col], dtype=np.int64)
             if len(keep_indices) == 0:
                 # All categories dropped for this feature – skip entirely.

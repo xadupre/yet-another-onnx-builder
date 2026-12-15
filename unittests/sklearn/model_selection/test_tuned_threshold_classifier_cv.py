@@ -2,7 +2,11 @@
 Unit tests for the TunedThresholdClassifierCV converter.
 """
 
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 from sklearn.datasets import make_classification
@@ -15,6 +19,35 @@ from sklearn.svm import LinearSVC
 from yobx.ext_test_case import ExtTestCase, requires_sklearn
 from yobx.reference import ExtendedReferenceEvaluator
 from yobx.sklearn import to_onnx
+
+
+class TestModelSelectionRegistration(unittest.TestCase):
+    def test_optional_imports_are_independent(self):
+        source = (
+            Path(__file__).resolve().parents[3] / "yobx/sklearn/model_selection/__init__.py"
+        ).read_text(encoding="utf-8")
+        modules = ("tuned_threshold_classifier_cv", "fixed_threshold_classifier")
+        for failing in modules:
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as directory:
+                package = Path(directory) / "test_model_selection"
+                package.mkdir()
+                (package / "__init__.py").write_text(source, encoding="utf-8")
+                for module in ("grid_search", "halving_search", "random_search", *modules):
+                    content = "raise ImportError('unavailable')\n" if module == failing else ""
+                    (package / f"{module}.py").write_text(content, encoding="utf-8")
+                successful = next(module for module in modules if module != failing)
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        (
+                            "import sys, test_model_selection as p; p.register(); "
+                            f"assert 'test_model_selection.{successful}' in sys.modules"
+                        ),
+                    ],
+                    cwd=directory,
+                    check=True,
+                )
 
 
 @requires_sklearn("1.5")
@@ -99,6 +132,21 @@ class TestSklearnTunedThresholdClassifierCV(ExtTestCase):
 
 @requires_sklearn("1.5")
 class TestSklearnFixedThresholdClassifier(ExtTestCase):
+    def test_decision_only_unregistered_estimator(self):
+        class CustomLinearSVC(LinearSVC):
+            pass
+
+        x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
+        model = FixedThresholdClassifier(
+            CustomLinearSVC(), response_method="decision_function"
+        ).fit(x, (x[:, 0] > 0).astype(np.int64))
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        self.assertEqual(len(onx.proto.graph.output), 1)
+        self.assertEqualArray(
+            model.predict(x), ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0]
+        )
+        self.assertEqualArray(model.predict(x), self.check_ort(onx).run(None, {"X": x})[0])
+
     def test_auto_probability_threshold(self):
         x = np.linspace(-2, 2, 41, dtype=np.float64).reshape(-1, 1)
         model = FixedThresholdClassifier(LogisticRegression(), threshold=0.7, pos_label=0).fit(

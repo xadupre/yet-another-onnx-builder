@@ -11,6 +11,17 @@ from yobx.reference import ExtendedReferenceEvaluator
 
 @requires_sklearn("1.4")
 class TestOneHotEncoder(ExtTestCase):
+    def test_infrequent_drop_missing_mapping(self):
+        """Checks that an unavailable mapping fails with a clear error."""
+        from sklearn.preprocessing import OneHotEncoder
+        from yobx.sklearn import to_onnx
+
+        X = np.array([[1], [1], [2], [3]], dtype=np.int64)
+        enc = OneHotEncoder(min_frequency=2, drop="first").fit(X)
+        del enc._default_to_infrequent_mappings
+        with self.assertRaisesRegex(ValueError, "infrequent categories with drop require"):
+            to_onnx(enc, (X,), target_opset=21)
+
     def test_one_hot_encoder_infrequent_unknown_and_drop(self):
         """Checks grouped rare categories, unknowns, and dropped encoded columns."""
         from sklearn.preprocessing import OneHotEncoder
