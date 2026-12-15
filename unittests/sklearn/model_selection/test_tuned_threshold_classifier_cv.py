@@ -7,8 +7,10 @@ import unittest
 import numpy as np
 from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import FixedThresholdClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import LinearSVC
 
 from yobx.ext_test_case import ExtTestCase, requires_sklearn
 from yobx.reference import ExtendedReferenceEvaluator
@@ -93,6 +95,47 @@ class TestSklearnTunedThresholdClassifierCV(ExtTestCase):
         clf = TunedThresholdClassifierCV(base, cv="prefit", refit=False)
         clf.fit(X64, self._y)
         self._check_classifier(clf, X64, dtypes=(np.float64,))
+
+
+@requires_sklearn("1.5")
+class TestSklearnFixedThresholdClassifier(ExtTestCase):
+    def test_auto_probability_threshold(self):
+        x = np.linspace(-2, 2, 41, dtype=np.float64).reshape(-1, 1)
+        model = FixedThresholdClassifier(LogisticRegression(), threshold=0.7, pos_label=0).fit(
+            x, (x[:, 0] > 0).astype(np.int64)
+        )
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        for actual in (
+            ExtendedReferenceEvaluator(onx).run(None, {"X": x}),
+            self.check_ort(onx).run(None, {"X": x}),
+        ):
+            self.assertEqualArray(model.predict(x), actual[0])
+            self.assertEqualArray(model.predict_proba(x), actual[1], atol=1e-10)
+
+    def test_explicit_decision_threshold_and_positive_label(self):
+        x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
+        y = (x[:, 0] > 0).astype(np.int64)
+        for base in (LogisticRegression(), LinearSVC()):
+            for pos_label in (0, 1):
+                with self.subTest(base=type(base).__name__, pos_label=pos_label):
+                    model = FixedThresholdClassifier(
+                        base,
+                        threshold=0.5,
+                        response_method="decision_function",
+                        pos_label=pos_label,
+                    ).fit(x, y)
+                    onx = to_onnx(model, (x[:1],), target_opset=21)
+                    for actual in (
+                        ExtendedReferenceEvaluator(onx).run(None, {"X": x}),
+                        self.check_ort(onx).run(None, {"X": x}),
+                    ):
+                        self.assertEqualArray(model.predict(x), actual[0])
+                        if len(actual) > 1:
+                            self.assertEqualArray(
+                                model.predict_proba(x).astype(actual[1].dtype),
+                                actual[1],
+                                atol=1e-5,
+                            )
 
 
 if __name__ == "__main__":

@@ -129,11 +129,17 @@ def sklearn_one_vs_rest_classifier(
         scores = g.op.Concat(*pos_probs, axis=1, name=f"{name}_scores")  # [n, n_classes]
 
     # Normalise rows so they sum to 1.
-    sum_ = g.op.ReduceSum(scores, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_sum")
-    proba_norm = g.op.Div(scores, sum_, name=f"{name}_normalize")
+    sum_ = g.op.ReduceSumAnyOpset(scores, axes=[1], keepdims=1, name=f"{name}_sum")
+    safe_sum = g.op.Where(
+        g.op.Equal(sum_, np.array([0], dtype=dtype)),
+        np.array([1], dtype=dtype),
+        sum_,
+        name=f"{name}_safe_sum",
+    )
+    proba_norm = g.op.Div(scores, safe_sum, name=f"{name}_normalize")
 
     # Argmax → label index → class label.
-    label_idx_raw = g.op.ArgMax(proba_norm, axis=1, keepdims=0, name=f"{name}_argmax")
+    label_idx_raw = g.op.ArgMax(scores, axis=1, keepdims=0, name=f"{name}_argmax")
     label_idx = g.op.Cast(label_idx_raw, to=onnx.TensorProto.INT64, name=f"{name}_cast")
 
     if np.issubdtype(classes.dtype, np.integer):

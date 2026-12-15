@@ -12,6 +12,21 @@ from yobx.sklearn import to_onnx
 
 @requires_sklearn("1.4")
 class TestSklearnGradientBoosting(ExtTestCase):
+    def test_exponential_loss_probabilities(self):
+        x = np.linspace(-2, 2, 40, dtype=np.float32).reshape(-1, 1)
+        model = GradientBoostingClassifier(loss="exponential", random_state=0).fit(
+            x, (x[:, 0] > 0).astype(np.int64)
+        )
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        for actual in (
+            ExtendedReferenceEvaluator(onx).run(None, {"X": x}),
+            self.check_ort(onx).run(None, {"X": x}),
+        ):
+            self.assertEqualArray(model.predict(x), actual[0])
+            self.assertEqualArray(
+                model.predict_proba(x).astype(actual[1].dtype), actual[1], atol=1e-6
+            )
+
     # ------------------------------------------------------------------ #
     # Regression                                                           #
     # ------------------------------------------------------------------ #

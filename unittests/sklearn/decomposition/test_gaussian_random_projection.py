@@ -51,6 +51,22 @@ class TestGaussianRandomProjection(ExtTestCase):
         expected = proj.transform(X)
         self.assertEqualArray(expected, result, atol=1e-10)
 
+    def test_gaussian_random_projection_integer_output_dtype(self):
+        from sklearn.random_projection import GaussianRandomProjection
+        from yobx.sklearn import to_onnx
+
+        for dtype in (np.int32, np.int64):
+            with self.subTest(dtype=dtype):
+                x = np.arange(30, dtype=dtype).reshape(5, 6)
+                proj = GaussianRandomProjection(n_components=3, random_state=0).fit(x)
+                onx = to_onnx(proj, (x[:1],), target_opset=21)
+                expected = proj.transform(x)
+                actual = ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0]
+                self.assertEqual(actual.dtype, expected.dtype)
+                self.assertEqualArray(expected, actual, atol=1e-10)
+                session = self.check_ort(onx)
+                self.assertEqualArray(expected, session.run(None, {"X": x})[0], atol=1e-10)
+
     def test_pipeline_gaussian_random_projection(self):
         from sklearn.random_projection import GaussianRandomProjection
         from sklearn.linear_model import LogisticRegression

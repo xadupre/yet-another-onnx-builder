@@ -554,8 +554,17 @@ def sklearn_gradient_boosting_classifier(
     raw_typed = g.op.Cast(raw, to=itype, name=f"{name}_cast_raw")
 
     if is_binary:
-        # raw_typed: (N, 1) → sigmoid → p1, complement → p0, concat → (N, 2)
-        p1 = g.op.Sigmoid(raw_typed, name=f"{name}_sigmoid")
+        # Exponential loss uses sigmoid(2 * decision_function).
+        logits = (
+            g.op.Mul(
+                raw_typed,
+                np.array(2, dtype=tensor_dtype_to_np_dtype(itype)),
+                name=f"{name}_exponential_logits",
+            )
+            if estimator.loss == "exponential"
+            else raw_typed
+        )
+        p1 = g.op.Sigmoid(logits, name=f"{name}_sigmoid")
         one_cst = np.ones((1, 1), dtype=tensor_dtype_to_np_dtype(itype))
         p0 = g.op.Sub(one_cst, p1, name=f"{name}_p0")
         proba_raw = g.op.Concat(p0, p1, axis=1, name=f"{name}_concat")

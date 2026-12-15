@@ -103,6 +103,46 @@ class TestSklearnIsolationForest(ExtTestCase):
         ort_results = sess.run(None, {"X": Xd})
         self.assertEqualArray(expected_label, ort_results[0])
 
+    def test_single_sample_and_warm_start_normalization(self):
+        """Uses a score of -0.5 when max_samples_ equals one."""
+        for train in (
+            np.array([[1.0, 2.0]], dtype=np.float32),
+            np.array([[0.0], [1.0]], dtype=np.float32),
+        ):
+            model = IsolationForest(
+                n_estimators=1, max_samples=1, warm_start=True, random_state=0
+            ).fit(train)
+            if len(train) > 1:
+                model.set_params(n_estimators=2, max_samples=2).fit(train)
+                model.set_params(n_estimators=3, max_samples=1).fit(train)
+            query = np.vstack((train, train + 10))
+            for ml_opset in (1, 5):
+                with self.subTest(samples=len(train), ml_opset=ml_opset):
+                    onx = to_onnx(model, (train,), target_opset={"": 21, "ai.onnx.ml": ml_opset})
+                    label, decision = self.check_ort(onx).run(None, {"X": query})
+                    self.assertEqualArray(model.predict(query), label.ravel())
+                    self.assertEqualArray(
+                        model.decision_function(query).astype(decision.dtype),
+                        decision.ravel(),
+                        atol=1e-6,
+                    )
+
+    def test_integer_input_cast_to_float(self):
+        """Casts integer data to the float32 input expected by ONNX tree operators."""
+        train = np.arange(60, dtype=np.int64).reshape(15, 4)
+        model = IsolationForest(n_estimators=4, random_state=0).fit(train)
+        for ml_opset in (1, 5):
+            with self.subTest(ml_opset=ml_opset):
+                onx = to_onnx(model, (train[:1],), target_opset={"": 21, "ai.onnx.ml": ml_opset})
+                label, decision = self.check_ort(onx).run(None, {"X": train})
+                self.assertEqualArray(model.predict(train), label.ravel())
+                self.assertEqualArray(
+                    model.decision_function(train).astype(decision.dtype),
+                    decision.ravel(),
+                    atol=1e-5,
+                )
+                self.assertEqual(decision.dtype, np.float32)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

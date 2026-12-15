@@ -1,8 +1,9 @@
 from typing import Dict, List
+import numpy as np
 from sklearn.random_projection import GaussianRandomProjection
 from ..register import register_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
-from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
+from ...helpers.onnx_helper import dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
 
 
 @register_sklearn_converter(GaussianRandomProjection)
@@ -40,6 +41,10 @@ def sklearn_gaussian_random_projection(
 
     itype = g.get_type(X)
     dtype = tensor_dtype_to_np_dtype(itype)
+    if np.issubdtype(dtype, np.integer):
+        dtype = np.dtype(np.float64)
+        itype = dtype_to_tensor_dtype(dtype)
+        X = g.op.Cast(X, to=itype, name=f"{name}_cast")
 
     # components_ has shape (n_components, n_features); we need (n_features, n_components).
     components_T = estimator.components_.T.astype(dtype)
