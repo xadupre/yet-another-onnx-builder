@@ -212,10 +212,6 @@ class SklearnOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             _label_nodes(function.node, function_sources, self._root_converter)
         return model, rewrites, report
 
-    def unique_node_name(self, prefix: str) -> str:
-        """Returns a collision-free operator name."""
-        return self.unique_name(prefix)
-
     def unique_function_name(self, prefix: str) -> str:
         """Returns a collision-free local-function name."""
         return self.unique_name(prefix)

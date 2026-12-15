@@ -58,7 +58,7 @@ def wrap_step_as_function(
         # converter (and its normalization wrapper) decide the output names.
         function_output_names = None
     else:
-        function_output_names = [sub_g.unique_name(n) for n in raw_output_names]  # type: ignore
+        function_output_names = sub_g.reserve_output_names(raw_output_names)  # type: ignore
 
     # Run the converter inside the sub-builder (no function_options propagation).
     with converter_scope(sub_g, converter, estimator):

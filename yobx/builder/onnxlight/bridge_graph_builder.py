@@ -397,10 +397,6 @@ class OnnxLightGraphBuilder:
         self.verbose = verbose
         self.as_function = as_function
         self._devices = {}
-        self._dimension_names = set()
-        self._prefix_stack = []
-        self._reserved_names = set()
-        self._node_names = set()
         self._shape_names = set()
         self._inputs: dict[str, onnx.ValueInfoProto] = {}
         self._outputs: list[onnx.ValueInfoProto] = []
@@ -449,7 +445,6 @@ class OnnxLightGraphBuilder:
             )
             self._inputs = {str(value.name): value for value in model.graph.input}
             self._outputs = [self._output_value_info(value) for value in model.graph.output]
-            self._node_names.update(str(node.name) for node in model.graph.node if node.name)
             self.opsets = {}
             for opset in model.opset_import:
                 self.set_opset(str(opset.domain), opset.version)
@@ -596,39 +591,41 @@ class OnnxLightGraphBuilder:
 
     def unique_name(self, prefix="value"):
         """Returns a collision-free name in the current prefix scope."""
-        prefix = "__".join([*self._prefix_stack, prefix or "value"])
-        name = prefix
-        index = 2
-        while name in self._reserved_names or name in self._node_names or self.has_name(name):
-            name = f"{prefix}_{index}"
-            index += 1
-        self._reserved_names.add(name)
+        name = self._inner.unique_name(prefix or "value", reserve_only=True)
+        # Native value and node names use separate namespaces.
+        while self._inner.has_node_name(name):
+            name = self._inner.unique_name(prefix or "value", reserve_only=True)
         return name
+
+    def unique_node_name(self, prefix: str = "node") -> str:
+        """Returns a fresh native node name for explicit use."""
+        return self._inner.unique_node_name(prefix or "node")
+
+    def reserve_output_names(self, names: Sequence[str]) -> list[str]:
+        """Reserves public output names, generating alternatives only for collisions."""
+        outputs = []
+        seen = set()
+        for name in names:
+            if name in seen or self.has_name(name) or self._inner.has_node_name(name):
+                name = self.unique_name(name)
+            else:
+                self._inner.reserve_name(name)
+            outputs.append(name)
+            seen.add(name)
+        return outputs
 
     def unique_dimension_name(self, prefix="dim"):
         """Returns a symbolic dimension name absent from native descriptors."""
-        occupied = {
-            dimension
-            for name in self._shape_names
-            for dimension in self.get_shape(name)
-            if isinstance(dimension, str)
-        } | self._dimension_names
-        name = prefix or "dim"
-        index = 2
-        while name in occupied:
-            name = f"{prefix or 'dim'}_{index}"
-            index += 1
-        self._dimension_names.add(name)
-        return name
+        return self._inner.unique_dimension_name(prefix or "dim")
 
     @contextlib.contextmanager
     def prefix_name_context(self, prefix):
         """Scopes generated names to a nested converter prefix."""
-        self._prefix_stack.append(prefix)
+        self._inner.push_name_prefix(prefix)
         try:
             yield
         finally:
-            self._prefix_stack.pop()
+            self._inner.pop_name_prefix()
 
     def has_name(self, name):
         """Returns whether the native builder knows a value."""
@@ -968,12 +965,7 @@ class OnnxLightGraphBuilder:
             for key, value in kwargs.items()
             if value is not None
         )
-        base_name = str(name) if name else self.unique_name(op_type)
-        node_name = base_name
-        index = 2
-        while node_name in self._node_names:
-            node_name = f"{base_name}_{index}"
-            index += 1
+        node_name = str(name) if name else self.unique_name(op_type)
         self._inner.make_node(
             op_type, normalized_inputs, outputs, domain, node_name, native_attributes
         )
@@ -987,7 +979,6 @@ class OnnxLightGraphBuilder:
                 self.set_shape(output, (left_shape[0], right_shape[0]))
             else:
                 self.set_rank(output, 2)
-        self._node_names.add(node_name)
         self._shape_names.update(output for output in outputs if self.shapes_context.has(output))
         return outputs[0] if len(outputs) == 1 else tuple(outputs)
 
