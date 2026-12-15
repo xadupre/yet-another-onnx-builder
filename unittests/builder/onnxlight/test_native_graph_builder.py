@@ -114,7 +114,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_function_registry_does_not_export_model(self):
         from yobx.builder.onnxlight import FunctionOptions
 
-        child = self.make_builder(18, as_function=True)
+        child = self.make_builder(18)
         child.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
         child.make_tensor_output(child.op.Neg("X"))
         builder = self.make_builder(18)
@@ -314,7 +314,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_native_function_export_constants_and_parameters(self):
         from yobx.builder.onnxlight import FunctionOptions
 
-        builder = self.make_builder(18, as_function=True)
+        builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 4))
         weights = numpy.arange(12, dtype=numpy.float32).reshape(4, 3)
         builder.op.MatMul("X", weights, outputs=["Y"])
@@ -372,7 +372,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         for reciprocal in (False, True):
             for inline in (False, True):
                 with self.subTest(reciprocal=reciprocal, inline=inline):
-                    function = self.make_builder(18, as_function=True)
+                    function = self.make_builder(18)
                     function.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
                     constant = numpy.array([2.0], dtype=numpy.float32)
                     inputs = [constant, "X"] if reciprocal else ["X", constant]
@@ -406,7 +406,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_native_local_function_converter_registration(self):
         from yobx.builder.onnxlight import FunctionOptions
 
-        function = self.make_builder(18, as_function=True)
+        function = self.make_builder(18)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 4))
         weights = numpy.ones((4, 3), dtype=numpy.float32)
         function.op.MatMul("X", weights, outputs=["Y"])
@@ -433,7 +433,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_native_local_function_renames_exact_division(self):
         from yobx.builder.onnxlight import FunctionOptions
 
-        function = self.make_builder(18, as_function=True)
+        function = self.make_builder(18)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, ("n",))
         function.op.Reshape("X", numpy.array([2, -1], dtype=numpy.int64), outputs=["Y"])
         function.make_tensor_output("Y")
@@ -455,7 +455,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         from yobx.builder.onnxlight import FunctionOptions
 
         opsets = {"": 18, "custom": 1}
-        function = self.make_builder(opsets, as_function=True)
+        function = self.make_builder(opsets)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
         function.make_node("Unknown", ["X"], ["Y"], domain="custom", _infer_shapes=False)
         function.set_type("Y", onnx.TensorProto.FLOAT)
@@ -527,7 +527,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                 )
                 rotation = builder.op.Concat(builder.op.Neg(right), left, axis=-1)
                 output = builder.op.Add(builder.op.Mul("X", cos), builder.op.Mul(rotation, sin))
-                function = self.make_builder(24, as_function=True)
+                function = self.make_builder(24)
                 function.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 2, 3, 8))
                 function.op.Identity("X", outputs=["Y"])
                 function.make_tensor_output("Y")
@@ -605,7 +605,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         probabilities = builder.op.Softmax(builder.op.Add(scores, bias), axis=-1)
         filtered = builder.op.Where(builder.op.IsNaN(probabilities), zero, probabilities)
         output = builder.op.MatMul(filtered, "V")
-        function = self.make_builder(24, as_function=True)
+        function = self.make_builder(24)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, (1, 2, 3, 4))
         function.op.Identity("X", outputs=["Y"])
         function.make_tensor_output("Y")
@@ -638,7 +638,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_native_local_function_merge_and_rename(self):
         from yobx.builder.onnxlight import FunctionOptions
 
-        function = self.make_builder(18, as_function=True)
+        function = self.make_builder(18)
         function.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
         function.op.Add("X", numpy.ones(3, dtype=numpy.float32), outputs=["Y"])
         function.make_tensor_output("Y")
@@ -665,7 +665,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         from yobx.builder.onnxlight import FunctionOptions
 
         def make_function(rows):
-            function = self.make_builder(18, as_function=True)
+            function = self.make_builder(18)
             function.make_tensor_input("X", onnx.TensorProto.FLOAT, (rows, 3))
             function.op.Add("X", numpy.ones(3, dtype=numpy.float32), outputs=["Y"])
             function.make_tensor_output("Y")
@@ -695,11 +695,11 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_native_nested_functions_and_imported_annotations(self):
         from yobx.builder.onnxlight import FunctionOptions
 
-        leaf = self.make_builder(18, as_function=True)
+        leaf = self.make_builder(18)
         leaf.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
         leaf.op.Add("X", numpy.ones(3, dtype=numpy.float32), outputs=["Y"])
         leaf.make_tensor_output("Y")
-        wrapper = self.make_builder(18, as_function=True)
+        wrapper = self.make_builder(18)
         wrapper.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
         wrapper.make_local_function(leaf, FunctionOptions(name="Bias", domain="custom"))
         wrapper.op.Neg(wrapper.op.Bias("X", domain="custom"), outputs=["Y"])
@@ -808,8 +808,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                                 helper.make_opsetid("", 18),
                                 helper.make_opsetid(domain, 1),
                             ],
-                        ),
-                        as_function=True,
+                        )
                     )
                     options = FunctionOptions(name=f"Bias{index}", domain="custom")
                     if index and domain == "custom.nested":
@@ -887,11 +886,11 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         from yobx.builder.onnxlight import FunctionOptions
 
         def make_wrapper(bias):
-            leaf = self.make_builder(18, as_function=True)
+            leaf = self.make_builder(18)
             leaf.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
             leaf.op.Add("X", numpy.full(3, bias, dtype=numpy.float32), outputs=["Y"])
             leaf.make_tensor_output("Y")
-            wrapper = self.make_builder(18, as_function=True)
+            wrapper = self.make_builder(18)
             wrapper.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
             wrapper.make_local_function(leaf, FunctionOptions(name="Bias", domain="custom"))
             wrapper.op.Bias("X", domain="custom", outputs=["Y"])
@@ -1612,13 +1611,20 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         numpy.testing.assert_array_equal(builder.get_constant("big_endian"), big_endian)
 
     def test_small_integer_initializer_supports_shape_inference_chain(self):
-        builder = self.make_builder(18)
-        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
-        axes = builder.make_initializer("axes", numpy.array([1], dtype=numpy.int32))
-        axes_i64 = builder.op.Cast(axes, to=onnx.TensorProto.INT64)
-        axes_1d = builder.op.Reshape(axes_i64, numpy.array([-1], dtype=numpy.int64))
-        output = builder.op.ReduceMean("X", axes_1d, keepdims=0)
-        self.assertEqual(builder.get_rank(output), 1)
+        values = [numpy.array([1], dtype=numpy.int32)]
+        if importlib.util.find_spec("torch"):
+            import torch
+
+            values.append(torch.tensor([1], dtype=torch.int32))
+        for value in values:
+            with self.subTest(source=type(value).__name__):
+                builder = self.make_builder(18)
+                builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+                axes = builder.make_initializer("axes", value)
+                axes_i64 = builder.op.Cast(axes, to=onnx.TensorProto.INT64)
+                axes_1d = builder.op.Reshape(axes_i64, numpy.array([-1], dtype=numpy.int64))
+                output = builder.op.ReduceMean("X", axes_1d, keepdims=0)
+                self.assertEqual(builder.get_rank(output), 1)
 
     @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is not installed")
     def test_torch_initializer_borrowed_storage_and_lifetime(self):
@@ -1667,7 +1673,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
             builder.make_initializer("weight", torch.empty(3, dtype=torch.float4_e2m1fn_x2))
 
     @unittest.skipUnless(importlib.util.find_spec("torch"), "PyTorch is not installed")
-    def test_torch_gradient_initializer_retains_detached_source(self):
+    def test_torch_gradient_initializer_preserves_borrowed_storage(self):
         import torch
 
         values = torch.arange(4, dtype=torch.float32, requires_grad=True)
@@ -1675,11 +1681,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         pointer = values.data_ptr()
         builder = self.make_builder(18)
         builder.make_initializer("weight", values)
-        self.assertEqual(len(builder._borrowed_sources), 1)
-        retained = builder._borrowed_sources[0]
-        self.assertFalse(retained.requires_grad)
-        self.assertIsNone(retained.grad_fn)
-        self.assertEqual(retained.data_ptr(), pointer)
+        builder.make_tensor_output("weight")
         del values
         gc.collect()
         self.assertIsNone(source())
@@ -1687,8 +1689,12 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(numpy.from_dlpack(model.graph.initializer[0]).ctypes.data, pointer)
         del builder
         gc.collect()
+        expected = numpy.arange(4, dtype=numpy.float32)
+        numpy.testing.assert_array_equal(numpy.from_dlpack(model.graph.initializer[0]), expected)
+        serialized = onnx.ModelProto()
+        serialized.ParseFromString(model.SerializeToString())
         numpy.testing.assert_array_equal(
-            numpy.from_dlpack(model.graph.initializer[0]), numpy.arange(4, dtype=numpy.float32)
+            ReferenceEvaluator(serialized).run(None, {})[0], expected
         )
 
     @requires_onnxruntime()

@@ -6,7 +6,7 @@ import sys
 from dataclasses import dataclass
 from functools import partial
 from types import MappingProxyType
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Iterable, Optional, Sequence, Union
 
 import numpy
 from onnx_light import onnx
@@ -382,7 +382,6 @@ class OnnxLightGraphBuilder:
         optimization_options=None,
         convert_options=None,
         verbose=0,
-        as_function=False,
     ):
         if optimization_options is not None and not isinstance(
             optimization_options, OnnxLightOptimizationOptions
@@ -394,13 +393,11 @@ class OnnxLightGraphBuilder:
         self.optimization_options = optimization_options or OnnxLightOptimizationOptions()
         self.convert_options = convert_options or DefaultConvertOptions()
         self.verbose = verbose
-        self.as_function = as_function
         self._devices = {}
         self._function_descriptors = {}
         self._functions: dict[tuple[str, str], onnx.FunctionProto] = {}
         self._function_view = MappingProxyType(self._functions)
         self._imported_function_keys: set[tuple[str, str]] = set()
-        self._borrowed_sources = []
         self.op = OnnxLightGraphBuilderOpset(self)
         self.anyop = self.op
         if isinstance(target_opset_or_existing_proto, int | dict):
@@ -513,7 +510,7 @@ class OnnxLightGraphBuilder:
         }
         return MappingProxyType(imported | self._functions)
 
-    def empty_copy(self, as_function=False):
+    def empty_copy(self):
         """Creates an independent native builder with the same converter options."""
         return type(self)(
             self.opsets,
@@ -521,12 +518,20 @@ class OnnxLightGraphBuilder:
             optimization_options=self.optimization_options,
             convert_options=self.convert_options,
             verbose=self.verbose,
-            as_function=as_function,
         )
 
     def make_subset_builder(self, input_names, name="", domain="", add_local_functions=False):
         """Creates an independent native function builder from selected input descriptors."""
-        builder = self.empty_copy(as_function=True)
+        builder = self.empty_copy()
+        self._populate_subset_builder(builder, input_names, add_local_functions)
+        return builder
+
+    def _populate_subset_builder(
+        self,
+        builder: "OnnxLightGraphBuilder",
+        input_names: Iterable[str],
+        add_local_functions: bool,
+    ) -> None:
         for input_name in input_names:
             builder.make_tensor_input(
                 input_name,
@@ -537,7 +542,6 @@ class OnnxLightGraphBuilder:
         if add_local_functions:
             for function in self.functions.values():
                 builder._import_local_function(function)
-        return builder
 
     def _import_local_function(self, function):
         domain, name, _ = self._inner.make_local_function(function)
@@ -813,8 +817,6 @@ class OnnxLightGraphBuilder:
             name = self.unique_name(name or "init")
         elif self.has_name(name):
             raise ValueError(f"Initializer name {name!r} already exists.")
-        borrowed = False
-        borrowed_source = None
         if type(value).__module__.startswith("torch") and hasattr(value, "detach"):
             fake_tensor_type = importlib.import_module("torch._subclasses.fake_tensor").FakeTensor
             if isinstance(value, fake_tensor_type) or value.is_meta:
@@ -828,9 +830,23 @@ class OnnxLightGraphBuilder:
                 raise ValueError(
                     "Native PyTorch initializers require a contiguous, strided CPU tensor."
                 )
-            borrowed_source = value.detach() if value.requires_grad else value
-            tensor = onnx.TensorProto.from_dlpack(borrowed_source, name=name)
-            borrowed = True
+            tensor = onnx.TensorProto.from_dlpack(
+                value.detach() if value.requires_grad else value, name=name
+            )
+            # Native inference and folding require owned raw_data for small shape constants.
+            if (
+                not tensor.dims or (len(tensor.dims) == 1 and tensor.dims[0] <= 64)
+            ) and tensor.data_type in {
+                onnx.TensorProto.INT8,
+                onnx.TensorProto.INT16,
+                onnx.TensorProto.INT32,
+                onnx.TensorProto.INT64,
+                onnx.TensorProto.UINT8,
+                onnx.TensorProto.UINT16,
+                onnx.TensorProto.UINT32,
+                onnx.TensorProto.UINT64,
+            }:
+                tensor = numpy_helper.from_array(numpy.from_dlpack(tensor), name=name)
         elif isinstance(value, onnx.TensorProto):
             tensor = _native_proto(value, onnx.TensorProto)
             tensor.name = name
@@ -878,28 +894,7 @@ class OnnxLightGraphBuilder:
                 tensor._set_raw_data_from_buffer(value)
             else:
                 tensor = numpy_helper.from_array(value, name=name)
-        # Native inference and folding require owned raw_data for small shape constants.
-        if (
-            borrowed
-            and (not tensor.dims or (len(tensor.dims) == 1 and tensor.dims[0] <= 64))
-            and tensor.data_type
-            in {
-                onnx.TensorProto.INT8,
-                onnx.TensorProto.INT16,
-                onnx.TensorProto.INT32,
-                onnx.TensorProto.INT64,
-                onnx.TensorProto.UINT8,
-                onnx.TensorProto.UINT16,
-                onnx.TensorProto.UINT32,
-                onnx.TensorProto.UINT64,
-            }
-        ):
-            tensor = numpy_helper.from_array(numpy.from_dlpack(tensor), name=name)
-            borrowed = False
-        self._inner.make_initializer(tensor)
-        if borrowed and borrowed_source is not None and borrowed_source is not value:
-            self._borrowed_sources.append(borrowed_source)
-        return name
+        return self._inner.make_initializer_move(tensor)
 
     def make_node(
         self,
