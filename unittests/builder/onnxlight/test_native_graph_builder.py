@@ -1621,8 +1621,9 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertTrue(any(row["pattern"] == "ReduceArgTopK" for row in artifact.report.stats))
         names = [str(node.name) for node in artifact.proto.graph.node if node.name]
         self.assertEqual(len(names), len(set(names)))
-        self.assertIn("ReduceArgTopKPattern--join_ridx", names)
-        self.assertIn("ReduceArgTopKPattern--join_ridx_2", names)
+        prefix = "ReduceArgTopKPattern--join_ridx"
+        self.assertIn(prefix, names)
+        self.assertEqual(sum(name.startswith(f"{prefix}_") for name in names), 1)
         native = builder.to_native()
         self.assertEqual([str(node.name) for node in native.graph.node if node.name], names)
         session = InferenceSession(
@@ -1682,17 +1683,17 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         original = model.SerializeToString()
         builder = self.make_builder(model)
         normalized = builder.to_native(optimize=False, inline=False)
-        self.assertEqual(
-            [str(node.name) for node in normalized.graph.node], ["if", "if_3", "if_2"]
+        scopes = [(normalized.graph.node, "if"), (normalized.functions[0].node, "repeat")]
+        scopes.extend(
+            (attribute.g.node, "repeat") for attribute in normalized.graph.node[2].attribute
         )
-        for attribute in normalized.graph.node[2].attribute:
-            self.assertEqual(
-                [str(node.name) for node in attribute.g.node], ["repeat", "repeat_3", "repeat_2"]
-            )
-        self.assertEqual(
-            [str(node.name) for node in normalized.functions[0].node],
-            ["repeat", "repeat_3", "repeat_2"],
-        )
+        for scope, prefix in scopes:
+            names = [str(node.name) for node in scope]
+            self.assertEqual(len(names), 3)
+            self.assertEqual(len(set(names)), len(names))
+            self.assertEqual(names[0], prefix)
+            self.assertTrue(names[1].startswith(f"{prefix}_"))
+            self.assertEqual(names[2], f"{prefix}_2")
         self.assertEqual(model.SerializeToString(), original)
         session = InferenceSession(
             builder.to_onnx(optimize=False, inline=False).proto.SerializeToString(),

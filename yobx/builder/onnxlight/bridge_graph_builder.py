@@ -166,7 +166,9 @@ def _rename_function_calls(graph, renaming):
 
 
 def _contains_untyped_tensor_annotation(graph, inputs_only=False):
-    """Returns whether a graph contains a tensor annotation without a dtype."""
+    """Returns whether graph inputs lack types or tensor annotations lack dtypes."""
+    if any(value.type.WhichOneof("value") is None for value in graph.input):
+        return True
     annotations = graph.input if inputs_only else [*graph.input, *graph.output, *graph.value_info]
     if any(
         value.type.HasField("tensor_type") and not value.type.tensor_type.elem_type
@@ -390,13 +392,13 @@ def _refresh_graph_view_after(method):
 
 
 class _InspectableGraphBuilder(GraphBuilder):
-    """Tracks node and initializer descriptors not exposed by the pinned wheel."""
+    """Tracks materialized subgraph descriptors and indexes initializers by name."""
 
     def __init__(self, source, functions, shape_callbacks):
         super().__init__(source)
-        self.nodes: list[onnx.NodeProto] = []
-        self.initializers: dict[str, onnx.TensorProto] = {}
-        self.initializer_view = MappingProxyType(self.initializers)
+        self.node_descriptors: list[onnx.NodeProto] = []
+        self._initializers_by_name: dict[str, onnx.TensorProto] = {}
+        self.initializer_view = MappingProxyType(self._initializers_by_name)
         self._functions = functions
         self._shape_callbacks = shape_callbacks
         self._imported_function_keys = set()
@@ -409,12 +411,14 @@ class _InspectableGraphBuilder(GraphBuilder):
 
     def replace_graph_view(self, graph):
         """Uses the descriptors from an already materialized graph."""
-        self.nodes[:] = graph.node
-        self.initializers.clear()
-        self.initializers.update((str(tensor.name), tensor) for tensor in graph.initializer)
+        self.node_descriptors[:] = graph.node
+        self._initializers_by_name.clear()
+        self._initializers_by_name.update(
+            (str(tensor.name), tensor) for tensor in graph.initializer
+        )
 
     def make_node(self, op_type, inputs, outputs=None, domain="", name="", attributes=None):
-        """Adds a native node and records its public descriptor."""
+        """Records the node with its graph attributes before native lowering."""
         node = helper.make_node(op_type, inputs, [], domain=domain or None, name=name)
         if isinstance(attributes, dict):
             node.attribute.extend(
@@ -424,13 +428,13 @@ class _InspectableGraphBuilder(GraphBuilder):
             node.attribute.extend(attributes)
         resolved = super().make_node(op_type, inputs, outputs, domain, name, node.attribute)
         node.output.extend(resolved)
-        self.nodes.append(node)
+        self.node_descriptors.append(node)
         return resolved
 
     def make_initializer(self, tensor):
         """Registers a native initializer whose tensor storage remains shared."""
         name = super().make_initializer(tensor)
-        self.initializers[name] = tensor
+        self._initializers_by_name[name] = tensor
         return name
 
     # Native passes can rewrite existing nodes (including nested graphs) and initializers.
@@ -457,7 +461,7 @@ class _InspectableGraphBuilder(GraphBuilder):
     def remove_unused_nodes(self):
         """Refreshes descriptors when cleanup can remove initializers alone."""
         count = super().remove_unused_nodes()
-        if count or self.initializers:
+        if count or self._initializers_by_name:
             self.replace_graph_view(self.build_graph())
         return count
 
@@ -617,7 +621,7 @@ class OnnxLightGraphBuilder:
     @property
     def nodes(self):
         """Returns shared node descriptors, which callers must not modify."""
-        return self._inner.nodes
+        return self._inner.node_descriptors
 
     @property
     def initializers_dict(self):
@@ -671,7 +675,7 @@ class OnnxLightGraphBuilder:
     @property
     def last_added_node(self):
         """Returns the most recently added native node."""
-        return self._inner.nodes[-1] if self._inner.nodes else None
+        return self.nodes[-1] if self.nodes else None
 
     def get_opset(self, domain, exc=True):
         """Returns the registered domain version."""
@@ -1615,7 +1619,7 @@ class OnnxLightGraphBuilder:
                 builder.remove_unused_nodes()
         model = builder.to_onnx(ir_version=self.ir_version)
         if builder is self._inner and optimize:
-            builder.replace_graph_view(model.graph)
+            self._inner.replace_graph_view(model.graph)
         _remove_float_bounds_metadata(model.graph)
         if not inline:
             self._append_local_functions(model)

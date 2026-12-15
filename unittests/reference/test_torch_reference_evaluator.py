@@ -1078,7 +1078,7 @@ class TestTorchReferenceEvaluator(ExtTestCase):
                     oh.make_tensor_value_info("X", TFLOAT, ["N"]),
                     oh.make_tensor_value_info("one", TFLOAT, ["N"]),
                 ],
-                [oh.make_tensor_value_info("Z", onnx.TensorProto.UNDEFINED, ["N"])],
+                [oh.make_tensor_value_info("Z", TFLOAT, ["N"])],
                 [
                     onh.from_array(np.array([0], dtype=np.float32), name="zero"),
                     onh.from_array(np.array([2], dtype=np.float32), name="two"),
