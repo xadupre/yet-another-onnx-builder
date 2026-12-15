@@ -1482,10 +1482,10 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         restored = self.make_builder(builder.to_native(optimize=False))
         self.assertNotEqual(restored.unique_dimension_name("dim"), symbol)
 
-    def test_reserve_output_names_preserves_available_names(self):
+    def test_reserve_preferred_names_preserves_available_names(self):
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [2])
-        names = builder.reserve_output_names(["X", "Y", "Y", "", ""])
+        names = builder.reserve_preferred_names(["X", "Y", "Y", "", ""])
         self.assertEqual(names[1], "Y")
         self.assertNotIn("X", names)
         self.assertNotIn("", names)

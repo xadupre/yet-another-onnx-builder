@@ -601,8 +601,8 @@ class OnnxLightGraphBuilder:
         """Returns a fresh native node name for explicit use."""
         return self._inner.unique_node_name(prefix or "node")
 
-    def reserve_output_names(self, names: Sequence[str]) -> list[str]:
-        """Reserves public output names, replacing empty or conflicting names."""
+    def reserve_preferred_names(self, names: Sequence[str]) -> list[str]:
+        """Reserves explicit names when available, replacing empty or conflicting names."""
         outputs = []
         seen = set()
         for name in names:

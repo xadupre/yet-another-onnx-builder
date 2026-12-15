@@ -210,7 +210,7 @@ def to_onnx(
         f"main__{estimator.steps[-1][0]}" if isinstance(estimator, Pipeline) else "main"
     )
     output_names = get_output_names(estimator, g.convert_options, top_level_node_name)
-    output_names = g.reserve_output_names(output_names) if output_names else None
+    output_names = g.reserve_preferred_names(output_names) if output_names else None
 
     is_container = isinstance(estimator, (Pipeline, ColumnTransformer, FeatureUnion))
 
