@@ -1373,6 +1373,52 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         with self.assertRaises(ValueError):
             builder.set_shape("rank_only", (0, 3))
 
+    def test_tensor_rank_distinctions_survive_inference_and_export(self):
+        for shape in (None, (), (None, None)):
+            with self.subTest(shape=shape):
+                builder = self.make_builder({"": 18, "custom": 1})
+                dtype = onnx.TensorProto.FLOAT
+                builder.make_tensor_input("X", dtype, ())
+                value = builder.make_node("Unknown", ["X"], "value", domain="custom")
+                if shape is not None:
+                    builder.set_shape(value, shape)
+                builder.set_type(value, dtype)
+                output = builder.make_node(
+                    "Identity", [value], "Y", _infer_shapes=shape is not None
+                )
+                for name in (value, output):
+                    self.assertEqual(builder.get_type(name), dtype)
+                    self.assertEqual(builder.shapes_context.has_shape(name), shape is not None)
+                    self.assertEqual(builder.has_rank(name), shape is not None)
+                    if shape is not None:
+                        self.assertEqual(builder.get_shape(name), shape)
+                builder.make_tensor_output(output)
+                graph = builder.to_native(optimize=False, inline=False).graph
+                annotations = {
+                    str(info.name): info for info in [*graph.value_info, *graph.output]
+                }
+                for name in (value, output):
+                    tensor_type = annotations[name].type.tensor_type
+                    self.assertEqual(tensor_type.elem_type, dtype)
+                    self.assertEqual(tensor_type.HasField("shape"), shape is not None)
+                    if shape is not None:
+                        self.assertEqual(len(tensor_type.shape.dim), len(shape))
+                        for dimension in tensor_type.shape.dim:
+                            self.assertFalse(
+                                dimension.HasField("dim_param") and str(dimension.dim_param)
+                            )
+                            self.assertFalse(dimension.HasField("dim_value"))
+
+    def test_untyped_output_does_not_acquire_a_native_scalar(self):
+        builder = self.make_builder({"": 18, "custom": 1})
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ())
+        builder.make_node("Unknown", ["X"], "Y", domain="custom")
+        builder.make_tensor_output(
+            "Y", elem_type=onnx.TensorProto.UNDEFINED, allow_untyped_output=True
+        )
+        self.assertFalse(builder.shapes_context.has_shape("Y"))
+        self.assertFalse(builder.has_type("Y"))
+
     def test_reject_input_annotation_changes_after_consumer(self):
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
