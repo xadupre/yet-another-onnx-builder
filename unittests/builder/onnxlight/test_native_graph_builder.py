@@ -1485,14 +1485,15 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_reserve_output_names_preserves_available_names(self):
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [2])
-        first, second, third = builder.reserve_output_names(["X", "Y", "Y"])
-        self.assertEqual(second, "Y")
-        self.assertNotIn("X", (first, second, third))
-        self.assertEqual(len({first, second, third}), 3)
-        for name in (first, second, third):
+        names = builder.reserve_output_names(["X", "Y", "Y", "", ""])
+        self.assertEqual(names[1], "Y")
+        self.assertNotIn("X", names)
+        self.assertNotIn("", names)
+        self.assertEqual(len(set(names)), len(names))
+        for name in names:
             builder.op.Identity("X", outputs=[name])
             builder.make_tensor_output(name)
-        self.assertEqual(builder.output_names, [first, second, third])
+        self.assertEqual(builder.output_names, names)
 
     def test_numpy_initializer_borrowed_storage_and_lifetime(self):
         values = numpy.arange(12, dtype=numpy.float32).reshape(3, 4)

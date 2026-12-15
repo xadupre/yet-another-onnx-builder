@@ -602,11 +602,11 @@ class OnnxLightGraphBuilder:
         return self._inner.unique_node_name(prefix or "node")
 
     def reserve_output_names(self, names: Sequence[str]) -> list[str]:
-        """Reserves public output names, generating alternatives only for collisions."""
+        """Reserves public output names, replacing empty or conflicting names."""
         outputs = []
         seen = set()
         for name in names:
-            if name in seen or self.has_name(name) or self._inner.has_node_name(name):
+            if not name or name in seen or self.has_name(name) or self._inner.has_node_name(name):
                 name = self.unique_name(name)
             else:
                 self._inner.reserve_name(name)
