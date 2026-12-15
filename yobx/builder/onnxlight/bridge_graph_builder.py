@@ -6,7 +6,7 @@ import sys
 from dataclasses import dataclass
 from functools import partial
 from types import MappingProxyType
-from typing import Any, Optional, Sequence, Union
+from typing import Any, Iterable, Optional, Sequence, Union
 
 import numpy
 from onnx_light import onnx
@@ -383,7 +383,6 @@ class OnnxLightGraphBuilder:
         optimization_options=None,
         convert_options=None,
         verbose=0,
-        as_function=False,
     ):
         if optimization_options is not None and not isinstance(
             optimization_options, OnnxLightOptimizationOptions
@@ -395,7 +394,6 @@ class OnnxLightGraphBuilder:
         self.optimization_options = optimization_options or OnnxLightOptimizationOptions()
         self.convert_options = convert_options or DefaultConvertOptions()
         self.verbose = verbose
-        self.as_function = as_function
         self._devices = {}
         self._shape_names = set()
         self._inputs: dict[str, onnx.ValueInfoProto] = {}
@@ -520,7 +518,7 @@ class OnnxLightGraphBuilder:
         }
         return MappingProxyType(imported | self._functions)
 
-    def empty_copy(self, as_function=False):
+    def empty_copy(self):
         """Creates an independent native builder with the same converter options."""
         return type(self)(
             self.opsets,
@@ -528,12 +526,20 @@ class OnnxLightGraphBuilder:
             optimization_options=self.optimization_options,
             convert_options=self.convert_options,
             verbose=self.verbose,
-            as_function=as_function,
         )
 
     def make_subset_builder(self, input_names, name="", domain="", add_local_functions=False):
         """Creates an independent native function builder from selected input descriptors."""
-        builder = self.empty_copy(as_function=True)
+        builder = self.empty_copy()
+        self._populate_subset_builder(builder, input_names, add_local_functions)
+        return builder
+
+    def _populate_subset_builder(
+        self,
+        builder: "OnnxLightGraphBuilder",
+        input_names: Iterable[str],
+        add_local_functions: bool,
+    ) -> None:
         for input_name in input_names:
             builder.make_tensor_input(
                 input_name,
@@ -544,7 +550,6 @@ class OnnxLightGraphBuilder:
         if add_local_functions:
             for function in self.functions.values():
                 builder._import_local_function(function)
-        return builder
 
     def _import_local_function(self, function):
         domain, name, _ = self._inner.make_local_function(function)

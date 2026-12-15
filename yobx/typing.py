@@ -560,6 +560,8 @@ class GraphBuilderTorchProtocol(GraphBuilderExtendedProtocol, Protocol):
     # Attributes / properties
     # ------------------------------------------------------------------
 
+    as_function: bool
+
     @property
     def anyop(self) -> "OpsetProtocol":
         """An opset helper that allows operators from any domain.

@@ -588,6 +588,55 @@ class TestTorchOnnxLightGraphBuilder(ExtTestCase):
         self.assertEqual(builder.output_names, ["output"])
         self.assertEqual([str(node.op_type) for node in builder.nodes], ["Relu", "Identity"])
 
+    def test_fx_function_mode_accepts_missing_example_and_unknown_output_rank(self):
+        """Lowers a local function without example metadata while validating model inputs."""
+        import torch
+
+        from yobx.torch.export_options import ExportOptions
+        from yobx.torch.interpreter.interpreter import FxGraphInterpreter
+
+        graph = torch.fx.Graph()
+        argument = graph.placeholder("x")
+        output = graph.output(argument)
+        builder = TorchOnnxLightGraphBuilder(18)
+        child = builder.make_subset_builder([])
+
+        def interpreter(current):
+            return FxGraphInterpreter(
+                current,
+                lambda *args, **kwargs: None,
+                example_inputs=(None,),
+                export_options=ExportOptions(),
+            )
+
+        function_fx = interpreter(child)
+        self.assertEqual(function_fx.placeholder(argument), "x")
+        self.assertEqual(child.input_names, ["x"])
+        self.assertFalse(child.has_rank("x"))
+        child.set_type("x", onnx.TensorProto.FLOAT)
+        self.assertEqual(function_fx.output(output), ["output"])
+        artifact = child.to_onnx(
+            optimize=False,
+            function_options=FunctionOptions(
+                name="identity", domain="torch.local", export_as_function=True
+            ),
+        )
+        function = artifact.proto
+        self.assertIsInstance(function, onnx.FunctionProto)
+        self.assertEqual(list(function.input), ["x"])
+        self.assertEqual(list(function.output), ["output"])
+
+        model_fx = interpreter(builder)
+        self.assertIsNone(model_fx.placeholder(argument))
+        self.assertEqual(builder.input_names, [])
+        argument.meta["val"] = torch.empty(2, 3)
+        with self.assertRaisesRegex(AssertionError, "is None but it is used"):
+            interpreter(builder).placeholder(argument)
+        builder.make_tensor_input("x")
+        builder.set_type("x", onnx.TensorProto.FLOAT)
+        with self.assertRaisesRegex(RuntimeError, "has_rank=False"):
+            model_fx.output(output)
+
     def test_legacy_export_factory_uses_adapter(self):
         """Constructs the dedicated adapter in the legacy export setup."""
         import torch

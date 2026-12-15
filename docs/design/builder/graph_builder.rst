@@ -456,7 +456,7 @@ A sub-graph can be exported as a reusable ONNX local function (a
 
     TFLOAT = onnx.TensorProto.FLOAT
 
-    g = GraphBuilder(18, ir_version=10, as_function=True)
+    g = GraphBuilder(18, ir_version=10)
     g.make_tensor_input("X", TFLOAT, ("batch", 64))
     r = g.op.Relu("X")
     g.make_tensor_output(r, indexed=False)
