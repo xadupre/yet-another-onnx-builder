@@ -166,7 +166,9 @@ def _rename_function_calls(graph, renaming):
 
 
 def _contains_untyped_tensor_annotation(graph, inputs_only=False):
-    """Returns whether a graph contains a tensor annotation without a dtype."""
+    """Returns whether graph inputs lack types or tensor annotations lack dtypes."""
+    if any(value.type.WhichOneof("value") is None for value in graph.input):
+        return True
     annotations = graph.input if inputs_only else [*graph.input, *graph.output, *graph.value_info]
     if any(
         value.type.HasField("tensor_type") and not value.type.tensor_type.elem_type
