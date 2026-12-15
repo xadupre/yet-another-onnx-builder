@@ -398,8 +398,6 @@ class OnnxLightGraphBuilder:
         self.as_function = as_function
         self._devices = {}
         self._shape_names = set()
-        self._inputs: dict[str, onnx.ValueInfoProto] = {}
-        self._outputs: list[onnx.ValueInfoProto] = []
         self._function_descriptors = {}
         self._functions: dict[tuple[str, str], onnx.FunctionProto] = {}
         self._function_view = MappingProxyType(self._functions)
@@ -443,8 +441,6 @@ class OnnxLightGraphBuilder:
             self._imported_function_keys.update(
                 (str(function.domain), str(function.name)) for function in model.functions
             )
-            self._inputs = {str(value.name): value for value in model.graph.input}
-            self._outputs = [self._output_value_info(value) for value in model.graph.output]
             self.opsets = {}
             for opset in model.opset_import:
                 self.set_opset(str(opset.domain), opset.version)
@@ -475,23 +471,23 @@ class OnnxLightGraphBuilder:
 
     @property
     def inputs(self):
-        """Returns shared input value infos, which callers must not modify."""
-        return list(self._inputs.values())
+        """Returns native input value infos, which callers must not modify."""
+        return list(self._inner.inputs)
 
     @property
     def outputs(self):
-        """Returns shared output value infos, which callers must not modify."""
-        return list(self._outputs)
+        """Returns native output value infos, which callers must not modify."""
+        return list(self._inner.outputs)
 
     @property
     def input_names(self):
         """Returns declared input names."""
-        return list(self._inputs)
+        return [str(value.name) for value in self._inner.inputs]
 
     @property
     def output_names(self):
         """Returns declared output names."""
-        return [str(value.name) for value in self._outputs]
+        return [str(value.name) for value in self._inner.outputs]
 
     @property
     def nodes(self):
@@ -633,13 +629,24 @@ class OnnxLightGraphBuilder:
 
     def has_type(self, name):
         """Returns whether the native shape context knows a tensor dtype."""
-        return self.shapes_context.has(name) and bool(self.shapes_context.get(name).dtype)
+        return bool(self._tensor_dtype(name))
 
     def get_type(self, name):
         """Returns a tensor dtype from the native context."""
-        if not self.has_type(name):
+        dtype = self._tensor_dtype(name)
+        if not dtype:
             raise KeyError(f"No tensor type is known for {name!r}.")
-        return self.shapes_context.get(name).dtype
+        return dtype
+
+    def _tensor_dtype(self, name):
+        shapes = self.shapes_context
+        if shapes.has(name):
+            return shapes.get(name).dtype
+        if shapes.has_type(name):
+            value_type = shapes.get_type(name)
+            if value_type.HasField("tensor_type"):
+                return value_type.tensor_type.elem_type
+        return 0
 
     def has_shape(self, name):
         """Returns whether the tensor shape, including its rank, is known."""
@@ -657,11 +664,9 @@ class OnnxLightGraphBuilder:
     def _set_tensor(self, name, dtype, shape):
         if not self.has_name(name):
             raise KeyError(f"Unknown tensor {name!r}.")
-        input_info = self._inputs.get(name)
-        if (
-            input_info is not None
-            and self.nodes
-            and any(
+        previous = self.shapes_context.get(name) if self.shapes_context.has(name) else None
+        if any(str(value.name) == name for value in self._inner.inputs):
+            if self.nodes and any(
                 name in node.input
                 or any(
                     (attribute.HasField("g") and name in get_hidden_inputs(attribute.g))
@@ -669,19 +674,22 @@ class OnnxLightGraphBuilder:
                     for attribute in node.attribute
                 )
                 for node in self._inner.build_graph().node
-            )
-        ):
-            raise ValueError(f"Cannot change the annotation of input {name!r} with consumers.")
-        previous = self.shapes_context.get(name) if self.shapes_context.has(name) else None
+            ):
+                raise ValueError(
+                    f"Cannot change the annotation of input {name!r} with consumers."
+                )
+            self._inner.update_input(helper.make_tensor_value_info(name, dtype, shape))
+            if (
+                previous is not None
+                and previous.has_value_as_shape()
+                and self.shapes_context.has(name)
+            ):
+                self.set_value_shape(name, previous.value_as_shape().dims())
+            return
         tensor = SymTensor(dtype, _native_shape(shape if shape is not None else ()))
         if previous is not None and previous.has_value_as_shape():
             tensor.set_value_as_shape(previous.value_as_shape())
         self.shapes_context.set(name, tensor)
-        if input_info is not None:
-            updated = onnx.ValueInfoProto()
-            updated.CopyFrom(input_info)
-            updated.type.CopyFrom(helper.make_tensor_value_info(name, dtype, shape).type)
-            self._inputs[name] = updated
 
     def set_type(self, name, itype):
         """Sets an explicit dtype in the native context."""
@@ -751,24 +759,12 @@ class OnnxLightGraphBuilder:
             raise TypeError(f"Expected an integer device index, not {type(device)!r}.")
         if self.has_name(name):
             raise ValueError(f"Input name {name!r} already exists.")
-        self._declare_input(helper.make_tensor_value_info(name, elem_type or 0, shape))
+        self._inner.make_input(helper.make_tensor_value_info(name, elem_type or 0, shape))
         if shape is not None:
             self._shape_names.add(name)
         if device is not None:
             self.set_device(name, device)
         return name
-
-    def _declare_input(self, value):
-        self._inner.make_input(value)
-        self._inputs[str(value.name)] = value
-
-    def _output_value_info(self, value):
-        name = str(value.name)
-        if value.type.HasField("tensor_type") and self.shapes_context.has(name):
-            tensor = self.shapes_context.get(name)
-            inferred = helper.make_tensor_value_info(name, tensor.dtype, tensor.shape.dims())
-            value.type.tensor_type.CopyFrom(inferred.type.tensor_type)
-        return value
 
     def make_tensor_output(
         self,
@@ -799,7 +795,6 @@ class OnnxLightGraphBuilder:
             self.get_shape(name) if self.has_shape(name) else None,
         )
         self._inner.make_output(value)
-        self._outputs.append(self._output_value_info(value))
         return name
 
     def make_initializer(
@@ -1008,13 +1003,12 @@ class OnnxLightGraphBuilder:
                         name, tensor.dtype, self.get_shape(name) if self.has_shape(name) else None
                     )
                 )
-        # Native export preserves declared inputs; explicit converter overrides must win.
         self._replace_model_annotations(model)
         return model
 
     def _replace_model_annotations(self, model):
-        """Replaces serialized annotations with the explicit native context."""
-        for field in ("input", "output", "value_info"):
+        """Restores explicit annotations on exported tensor values other than inputs."""
+        for field in ("output", "value_info"):
             for value in getattr(model.graph, field):
                 name = str(value.name)
                 if self.shapes_context.has(name) and value.type.HasField("tensor_type"):
