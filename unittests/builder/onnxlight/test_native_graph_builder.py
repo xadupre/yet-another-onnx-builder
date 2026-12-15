@@ -1249,22 +1249,27 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(artifact.report.stats[0]["pattern"], "TransposeTranspose")
         self.assertEqual(artifact.report.stats[0]["added"], 1)
         self.assertEqual(artifact.report.stats[0]["removed"], 2)
-        self.assertEqual(artifact.proto.producer_name, source.producer_name)
-        self.assertEqual(artifact.proto.producer_version, source.producer_version)
-        self.assertEqual(artifact.proto.domain, source.domain)
-        self.assertEqual(artifact.proto.model_version, source.model_version)
-        self.assertEqual(artifact.proto.ir_version, source.ir_version)
-        self.assertEqual(artifact.proto.doc_string, source.doc_string)
-        self.assertEqual(artifact.proto.graph.doc_string, source.graph.doc_string)
-        self.assertEqual(artifact.proto.graph.name, source.graph.name)
-        self.assertEqual(
-            [(p.key, p.value) for p in artifact.proto.graph.metadata_props],
-            [(p.key, p.value) for p in source.graph.metadata_props],
-        )
-        self.assertEqual(
-            [(p.key, p.value) for p in artifact.proto.metadata_props],
-            [(p.key, p.value) for p in source.metadata_props],
-        )
+        for model in (
+            unoptimized,
+            artifact.proto,
+            builder.to_native(optimize=False, inline=False),
+        ):
+            self.assertEqual(model.producer_name, source.producer_name)
+            self.assertEqual(model.producer_version, source.producer_version)
+            self.assertEqual(model.domain, source.domain)
+            self.assertEqual(model.model_version, source.model_version)
+            self.assertEqual(model.ir_version, source.ir_version)
+            self.assertEqual(model.doc_string, source.doc_string)
+            self.assertEqual(model.graph.doc_string, source.graph.doc_string)
+            self.assertEqual(model.graph.name, source.graph.name)
+            self.assertEqual(
+                [(p.key, p.value) for p in model.graph.metadata_props],
+                [(p.key, p.value) for p in source.graph.metadata_props],
+            )
+            self.assertEqual(
+                [(p.key, p.value) for p in model.metadata_props],
+                [(p.key, p.value) for p in source.metadata_props],
+            )
         self.assertEqual(source.SerializeToString(), original_bytes)
         self.assertEqual(len(builder.to_onnx(optimize=False).proto.graph.node), 2)
         checker.check_model(artifact.proto)

@@ -361,14 +361,10 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                     if output and self.has_type(output) and not self.has_device(output):
                         self.set_device(output, device)
         if metadata_props:
-            model = self._native_model()
-            node = model.graph.node[-1]
-            node.metadata_props.extend(
+            self.last_added_node.metadata_props.extend(
                 onnx.StringStringEntryProto(key=str(key), value=str(value))
                 for key, value in metadata_props.items()
             )
-            self._load_native_model(model)
-            self._register_native_shape_callbacks()
         return result
 
     @staticmethod
@@ -973,16 +969,13 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         )
         self.functions_builder[key] = builder
         if metadata_props:
-            model = self._native_model()
-            function = next(
-                value for value in model.functions if (str(value.domain), str(value.name)) == key
-            )
+            function = self.functions[key]
+            keys = {str(prop.key) for prop in function.metadata_props}
             function.metadata_props.extend(
                 onnx.StringStringEntryProto(key=str(k), value=str(v))
                 for k, v in metadata_props.items()
+                if str(k) not in keys
             )
-            self._load_native_model(model)
-            self._register_native_shape_callbacks()
         return initializers, key
 
     def make_nodes(
@@ -1075,14 +1068,9 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         return output_names[0] if len(output_names) == 1 else tuple(output_names)
 
     def _import_local_functions(self, builder):
-        missing = [
-            function for key, function in builder.functions.items() if key not in self.functions
-        ]
-        if missing:
-            model = self._native_model()
-            model.functions.extend(missing)
-            self._load_native_model(model)
-            self._register_native_shape_callbacks()
+        for key, function in builder.functions.items():
+            if key not in self.functions:
+                self._inner.import_local_function(function)
         self.functions_builder.update(builder.functions_builder)
 
     def _copy_output_metadata(self, builder, output_names):

@@ -61,6 +61,33 @@ class TestTorchOnnxLightGraphBuilder(ExtTestCase):
         with self.assertRaises(AssertionError):
             builder.register_users("X", [])
 
+    def test_node_metadata_keeps_native_shape_callbacks(self):
+        """Preserves registered callbacks when a Torch node carries metadata."""
+        builder = TorchOnnxLightGraphBuilder({"": 18, "custom": 1})
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        native = builder.inner_builder
+        seen = []
+
+        def callback(context, node):
+            output = str(node.output[0])
+            seen.append(output)
+            context.set(output, context.get(str(node.input[0])))
+
+        native.shapes.set_custom_shape_inference_function("custom", "Copy", callback)
+        builder.make_node(
+            "Copy", ["X"], ["Y"], domain="custom", metadata_props={"source": "test"}
+        )
+        builder.make_node("Copy", ["Y"], ["Z"], domain="custom")
+        builder.make_tensor_output("Z")
+        model = builder.to_native(optimize=False, inline=False)
+
+        self.assertIs(builder.inner_builder, native)
+        self.assertEqual(seen, ["Y", "Z"])
+        self.assertEqual(builder.get_shape("Z"), ("batch", 3))
+        self.assertIn(
+            ("source", "test"), [(p.key, p.value) for p in model.graph.node[0].metadata_props]
+        )
+
     def test_noncontiguous_torch_initializer_uses_copying_fallback(self):
         """Copies non-contiguous Torch parameters accepted by the exporter adapter."""
         import torch
