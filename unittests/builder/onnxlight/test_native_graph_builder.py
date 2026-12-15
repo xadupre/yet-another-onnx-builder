@@ -100,8 +100,10 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
             builder.outputs[0].type.tensor_type.shape.dim[0].dim_param, "result_batch"
         )
         inputs, outputs = builder.inputs, builder.outputs
-        self.assertIs(inputs.pop(), builder.inputs[-1])
-        self.assertIs(outputs.pop(), builder.outputs[-1])
+        self.assertIs(inputs.pop(), builder.inner_builder.inputs[1])
+        self.assertIs(outputs.pop(), builder.inner_builder.outputs[1])
+        self.assertEqual(builder.input_names, ["X", "Y"])
+        self.assertEqual(builder.output_names, ["negative", "sum"])
         self.assertEqual([str(node.op_type) for node in builder.nodes], ["Add", "Neg"])
         self.assertIs(builder.nodes[-1], builder.last_added_node)
         self.assertIs(builder.initializers_dict[weight], builder.initializers_dict[weight])
@@ -170,6 +172,27 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertEqual(builder.inputs[0].doc_string, "source")
         self.assertEqual(builder.inputs[0].type.tensor_type.shape.dim[0].dim_value, 5)
         self.assertEqual(builder.output_names, ["Y"])
+
+    def test_unused_input_update_preserves_metadata_and_forwarded_output(self):
+        helper = onnx.helper
+        value = helper.make_tensor_value_info("sizes", onnx.TensorProto.INT64, ["n"])
+        value.doc_string = "shape input"
+        model = helper.make_model(
+            helper.make_graph([], "graph", [value], [value]),
+            opset_imports=[helper.make_opsetid("", 18)],
+        )
+        builder = self.make_builder(model)
+        builder.set_value_shape("sizes", (2, 3))
+        builder.set_shape("sizes", (2,))
+        self.assertEqual(builder.value_as_shape("sizes"), (2, 3))
+        self.assertEqual(builder.inputs[0].doc_string, "shape input")
+        for descriptor in (builder.inputs[0], builder.outputs[0]):
+            self.assertEqual(descriptor.type.tensor_type.shape.dim[0].dim_value, 2)
+        exported = builder.to_native(optimize=False, inline=False)
+        checker.check_model(exported)
+        self.assertEqual(exported.graph.input[0].doc_string, "shape input")
+        self.assertEqual(exported.graph.input[0].type.tensor_type.shape.dim[0].dim_value, 2)
+        self.assertEqual(exported.graph.output[0].type.tensor_type.shape.dim[0].dim_value, 2)
 
     def test_remove_unused_option(self):
         from yobx.builder.onnxlight import OnnxLightOptimizationOptions
@@ -1327,6 +1350,8 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         self.assertIs(builder.inner_builder, native_builder)
         self.assertEqual(builder.inputs[0].type.tensor_type.elem_type, 11)
         self.assertEqual(builder.inputs[0].type.tensor_type.shape.dim[1].dim_value, 4)
+        self.assertEqual(native_builder.inputs[0].type.tensor_type.elem_type, 11)
+        self.assertEqual(native_builder.inputs[0].type.tensor_type.shape.dim[1].dim_value, 4)
         self.assertEqual(builder.inner_builder.get_shape("X").dtype, 11)
         self.assertEqual(builder.inner_builder.get_shape("X").shape.dims(), ["batch", 4])
         output = builder.op.Identity("X")
@@ -1337,8 +1362,10 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         checker.check_model(artifact.proto)
         self.assertEqual(artifact.proto.graph.output[0].type.tensor_type.elem_type, 11)
         builder.make_tensor_input("rank_only")
-        builder.set_rank("rank_only", 3)
         builder.set_type("rank_only", onnx.TensorProto.FLOAT)
+        self.assertEqual(builder.get_type("rank_only"), onnx.TensorProto.FLOAT)
+        self.assertFalse(builder.has_rank("rank_only"))
+        builder.set_rank("rank_only", 3)
         self.assertTrue(builder.has_rank("rank_only"))
         self.assertEqual(builder.get_rank("rank_only"), 3)
         self.assertEqual(builder.get_shape("rank_only"), (None, None, None))
@@ -1922,12 +1949,12 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         checker.check_model(builder.to_onnx(optimize=False).proto)
 
     def test_native_shape_context_is_shared(self):
-        from onnx_light.onnx_core.shape_inference import SymTensor
-
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
         native_builder = builder.inner_builder
-        native_builder.shapes.set("X", SymTensor(onnx.TensorProto.DOUBLE, ["batch", 4]))
+        native_builder.update_input(
+            onnx.helper.make_tensor_value_info("X", onnx.TensorProto.DOUBLE, ["batch", 4])
+        )
         output = builder.op.Neg("X")
         self.assertEqual(builder.get_type("X"), onnx.TensorProto.DOUBLE)
         self.assertEqual(builder.get_shape(output), ("batch", 4))
@@ -1940,6 +1967,7 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
     def test_native_callback_runs_once_without_rebuilding_for_annotations(self):
         builder = self.make_builder({"": 18, "custom": 1})
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 3))
+        builder.make_tensor_input("unused", onnx.TensorProto.FLOAT, (2,))
         native_builder = builder.inner_builder
         seen = []
 
@@ -1950,6 +1978,8 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         native_builder.shapes.set_custom_shape_inference_function("custom", "Unknown", callback)
         builder.make_node("Unknown", ["X"], ["Y"], domain="custom")
         self.assertEqual(builder.get_shape("Y"), ("batch", 3))
+        builder.set_shape("unused", (3,))
+        self.assertEqual(seen, ["Y"])
         builder.set_shape("Y", (None, 3))
         builder.make_tensor_output("Y")
         builder.make_node("Unknown", ["Y"], ["Z"], domain="custom")

@@ -903,7 +903,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         shape = self.verify_dynamic_shape(shape, name=input_name)
         dtype = _get_type(elem_type)
         value = helper.make_tensor_sequence_value_info(input_name, dtype, shape)
-        self._declare_input(value)
+        self._inner.make_input(value)
         metadata = {
             "dtype": dtype,
             "shapes": (shape,) if shape is not None else None,
