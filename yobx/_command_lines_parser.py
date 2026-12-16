@@ -916,6 +916,49 @@ def _cmd_architecture(argv: List[Any]):
         _print_architecture_summary(args.output, time.perf_counter() - begin)
 
 
+def get_parser_load_transformers() -> ArgumentParser:
+    parser = ArgumentParser(
+        prog="load-transformers",
+        description="Loads a Transformers model or downloads its checkpoint without loading it.",
+    )
+    parser.add_argument("-m", "--model", required=True, help="Hub model ID or local directory.")
+    parser.add_argument("--revision", default="main", help="Hub branch, tag, or commit.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--random-weights",
+        action="store_true",
+        help="Initializes weights instead of loading them.",
+    )
+    mode.add_argument(
+        "--download-only", metavar="DIR", help="Downloads the original Hub snapshot to DIR."
+    )
+    parser.add_argument(
+        "--num-hidden-layers", type=int, help="Overrides the depth when loading the model."
+    )
+    return parser
+
+
+def _cmd_load_transformers(argv: List[Any]):
+    from .transformers_model import download_transformers_model, load_transformers_model
+
+    parser = get_parser_load_transformers()
+    args = parser.parse_args(argv[1:])
+    if args.download_only is not None:
+        if args.num_hidden_layers is not None:
+            parser.error("--num-hidden-layers cannot be used with --download-only")
+        print(download_transformers_model(args.model, args.download_only, revision=args.revision))
+        return
+    if args.num_hidden_layers is not None and args.num_hidden_layers < 1:
+        parser.error("--num-hidden-layers must be positive")
+    model = load_transformers_model(
+        args.model,
+        random_weights=args.random_weights,
+        num_hidden_layers=args.num_hidden_layers,
+        revision=args.revision,
+    )
+    print(f"Loaded {type(model).__name__} from {args.model!r}")
+
+
 def get_parser_validate() -> ArgumentParser:
     _DEFAULT_PROMPT = "Continue: it rains, what should I do?"
     parser = ArgumentParser(
@@ -1206,6 +1249,7 @@ def get_main_parser() -> ArgumentParser:
             dot               - converts an onnx model into dot format
             export            - exports a model into ONNX
             find              - find node consuming or producing a result
+            load-transformers - loads or downloads a Transformers model
             mermaid           - converts an onnx model into Mermaid flowchart format
             partition         - partition a model, each partition appears as local function
             print             - prints the model on standard output
@@ -1223,6 +1267,7 @@ def get_main_parser() -> ArgumentParser:
             "dot",
             "export",
             "find",
+            "load-transformers",
             "mermaid",
             "partition",
             "print",
@@ -1243,6 +1288,7 @@ def main(argv: Optional[List[Any]] = None):
         dot=_cmd_dot,
         export=_cmd_export,
         find=_cmd_find,
+        **{"load-transformers": _cmd_load_transformers},
         mermaid=_cmd_mermaid,
         partition=_cmd_partition,
         print=_cmd_print,
@@ -1265,6 +1311,7 @@ def main(argv: Optional[List[Any]] = None):
                 dot=get_parser_dot,
                 export=get_parser_export,
                 find=get_parser_find,
+                **{"load-transformers": get_parser_load_transformers},
                 mermaid=get_parser_mermaid,
                 partition=get_parser_partition,
                 print=get_parser_print,

@@ -101,15 +101,15 @@ class TestValidateModel(ExtTestCase):
         self.assertFalse(sig.parameters["random_weights"].default)
 
     def test_apply_config_override_nested(self):
-        """_apply_config_override forwards to text_config (multimodal)."""
+        """Checks that an override is forwarded to text_config (multimodal)."""
         from transformers import Gemma3Config
-        from yobx.torch.validate import _apply_config_override
+        from yobx.torch._validate_model_loader import apply_config_override
 
         config = Gemma3Config()
         original_text = config.text_config.num_hidden_layers
         original_vision = config.vision_config.num_hidden_layers
         self.assertNotEqual(original_text, 2)
-        _apply_config_override(config, "num_hidden_layers", 2)
+        apply_config_override(config, "num_hidden_layers", 2)
         # text_config (the conventional language sub-config) receives it.
         self.assertEqual(config.text_config.num_hidden_layers, 2)
         # vision_config must NOT be touched: reducing its layer count would
@@ -119,44 +119,45 @@ class TestValidateModel(ExtTestCase):
         self.assertNotIn("num_hidden_layers", vars(config))
 
     def test_apply_config_override_dotted_path(self):
-        """_apply_config_override supports dotted paths into sub-configs."""
+        """Checks that overrides support dotted paths into sub-configs."""
         from transformers import Gemma3Config
-        from yobx.torch.validate import _apply_config_override
+        from yobx.torch._validate_model_loader import apply_config_override
 
         config = Gemma3Config()
-        _apply_config_override(config, "text_config.num_hidden_layers", 3)
+        apply_config_override(config, "text_config.num_hidden_layers", 3)
         self.assertEqual(config.text_config.num_hidden_layers, 3)
         # Dotted form can also target the vision tower explicitly.
-        _apply_config_override(config, "vision_config.num_hidden_layers", 4)
+        apply_config_override(config, "vision_config.num_hidden_layers", 4)
         self.assertEqual(config.vision_config.num_hidden_layers, 4)
 
     def test_apply_config_override_dotted_missing_intermediate(self):
-        """_apply_config_override raises AttributeError when an intermediate is absent."""
+        """Checks that an override raises AttributeError when an intermediate is absent."""
         from transformers import LlamaConfig
-        from yobx.torch.validate import _apply_config_override
+        from yobx.torch._validate_model_loader import apply_config_override
 
         config = LlamaConfig()
         with self.assertRaises(AttributeError) as ctx:
-            _apply_config_override(config, "vision_config.num_hidden_layers", 2)
+            apply_config_override(config, "vision_config.num_hidden_layers", 2)
         msg = str(ctx.exception)
         self.assertIn("vision_config.num_hidden_layers", msg)
         self.assertIn("vision_config", msg)
         self.assertIn("LlamaConfig", msg)
 
     def test_apply_config_override_plain_attribute(self):
-        """_apply_config_override sets attributes on flat (non-multimodal) configs."""
+        """Checks that an override sets attributes on flat (non-multimodal) configs."""
         from transformers import LlamaConfig
-        from yobx.torch.validate import _apply_config_override
+        from yobx.torch._validate_model_loader import apply_config_override
 
         config = LlamaConfig()
-        _apply_config_override(config, "num_hidden_layers", 2)
+        apply_config_override(config, "num_hidden_layers", 2)
         self.assertEqual(config.num_hidden_layers, 2)
 
     def test_load_model_uses_text_config_for_multimodal(self):
-        """_load_model picks the text sub-config to instantiate a text-only causal LM."""
+        """Checks that loading picks the text sub-config for a text-only causal LM."""
         import torch
         from transformers import Gemma3Config
-        from yobx.torch.validate import _load_model, ValidateSummary, ValidateData
+        from yobx.torch._validate_model_loader import load_model
+        from yobx.torch.validate import ValidateSummary, ValidateData
 
         config = Gemma3Config()
         config.text_config.num_hidden_layers = 2
@@ -168,7 +169,7 @@ class TestValidateModel(ExtTestCase):
 
         summary = ValidateSummary(model_id="google/gemma-3-4b-it", prompt="p")
         data = ValidateData()
-        model = _load_model(
+        model = load_model(
             "google/gemma-3-4b-it",
             config,
             random_weights=True,
@@ -178,6 +179,7 @@ class TestValidateModel(ExtTestCase):
             quiet=False,
             summary=summary,
             collected_data=data,
+            task="causal-lm",
         )
         # Must be the text-only causal LM, not the full multimodal wrapper.
         self.assertEqual(type(model).__name__, "Gemma3ForCausalLM")
@@ -683,12 +685,12 @@ class TestValidateModel(ExtTestCase):
     @requires_torch()
     @requires_transformers("4.0")
     def test_detect_task_image_classification(self):
-        """_detect_task returns 'image-classification' for vision classifiers."""
+        """Checks that task detection identifies vision classifiers."""
         from transformers import BeitConfig, LlamaConfig
-        from yobx.torch.validate import _detect_task
+        from yobx.torch._validate_model_loader import detect_task
 
-        self.assertEqual(_detect_task(BeitConfig()), "image-classification")
-        self.assertEqual(_detect_task(LlamaConfig()), "causal-lm")
+        self.assertEqual(detect_task(BeitConfig()), "image-classification")
+        self.assertEqual(detect_task(LlamaConfig()), "causal-lm")
 
     @requires_torch()
     @requires_transformers("4.0")
@@ -729,22 +731,59 @@ class TestValidateModel(ExtTestCase):
         self.assertIsNotNone(data.filename)
         self.assertIsNone(summary.error_tokenizer)
 
+    @skipif_ci_windows("file paths")
+    def test_validate_model_image_classification_pretrained(self):
+        """Uses local weights with a depth override and the requested dtype."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        import torch
+        from transformers import BeitConfig, BeitForImageClassification
+        from yobx.torch.validate import validate_model
+
+        config = BeitConfig(
+            num_hidden_layers=2,
+            hidden_size=16,
+            num_attention_heads=2,
+            intermediate_size=24,
+            image_size=8,
+            patch_size=4,
+        )
+        original = BeitForImageClassification(config).double()
+        with TemporaryDirectory() as folder:
+            original.save_pretrained(folder)
+            summary, data = validate_model(
+                folder,
+                config_overrides={"num_hidden_layers": 1},
+                dtype="float32",
+                dump_folder=str(Path(folder) / "dump"),
+                do_run=False,
+            )
+
+        self.assertEqual(summary.config_from_cache, "local")
+        self.assertTrue(summary.model_from_cache)
+        self.assertEqual(summary.export, "OK")
+        self.assertEqual(len(data.model.beit.layers), 1)
+        torch.testing.assert_close(
+            data.model.classifier.weight, original.classifier.weight.float()
+        )
+
     @requires_torch()
     @requires_transformers("4.0")
     def test_detect_task_feature_extraction(self):
-        """_detect_task returns 'feature-extraction' for bare encoder models (e.g. Funnel)."""
+        """Checks that task detection identifies bare encoder models (e.g. Funnel)."""
         from transformers import FunnelConfig, LlamaConfig
-        from yobx.torch.validate import _detect_task
+        from yobx.torch._validate_model_loader import detect_task
 
         c = FunnelConfig()
         c.architectures = ["FunnelBaseModel"]
-        self.assertEqual(_detect_task(c), "feature-extraction")
+        self.assertEqual(detect_task(c), "feature-extraction")
         c.architectures = ["FunnelModel"]
-        self.assertEqual(_detect_task(c), "feature-extraction")
+        self.assertEqual(detect_task(c), "feature-extraction")
         # Task-specific heads keep the default causal-lm fallback (not a base model).
         c.architectures = ["FunnelForMaskedLM"]
-        self.assertEqual(_detect_task(c), "causal-lm")
-        self.assertEqual(_detect_task(LlamaConfig()), "causal-lm")
+        self.assertEqual(detect_task(c), "causal-lm")
+        self.assertEqual(detect_task(LlamaConfig()), "causal-lm")
 
     @requires_torch()
     @requires_transformers("4.0")

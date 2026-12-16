@@ -6,6 +6,7 @@ API
    :caption: Core
 
    convert
+   transformers_model
    typing
    builder/index
    container/index
