@@ -1,10 +1,20 @@
 from __future__ import annotations
 import contextlib
-from typing import Any, Dict, Generator, List, Optional, Sequence, Set, Union, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Dict,
+    Generator,
+    List,
+    Optional,
+    Sequence,
+    Set,
+    Union,
+    Tuple,
+)
 import numpy as np
 from onnx_light import onnx
 from onnx_light.onnx import TensorProto, helper, numpy_helper, shape_inference
-import onnx_ir as ir
 from ...typing import ONNX_SHAPE, OpsetProtocol
 from ...container import ExtendedModelContainer, ExportArtifact
 from ...container.model_container import make_large_tensor_proto
@@ -12,6 +22,9 @@ from ...helpers.helper import size_type
 from ...helpers.onnx_helper import compatible_ir_version
 from .._optional_bridge import OptionalBridge
 from .._opset import OpsetAdapter
+
+if TYPE_CHECKING:
+    import onnx_ir as ir
 
 
 def to_ir_dtype(elem_type: Optional[int]) -> Optional[ir.DataType]:
@@ -24,6 +37,8 @@ def to_ir_dtype(elem_type: Optional[int]) -> Optional[ir.DataType]:
     """
     if not elem_type:
         return None
+    import onnx_ir as ir
+
     return ir.DataType(elem_type)
 
 
@@ -38,6 +53,8 @@ def to_ir_shape(shape: Optional[Sequence[Optional[Union[int, str]]]]) -> Optiona
     """
     if shape is None:
         return None
+    import onnx_ir as ir
+
     return ir.Shape(list(shape))
 
 
@@ -58,6 +75,8 @@ def value_to_ir_tensor(value: Any, name: str) -> ir.TensorProtocol:
         :meth:`onnxscript._internal.builder.GraphBuilder.initializer`.
     :raises TypeError: When *value* has an unsupported type.
     """
+    import onnx_ir as ir
+
     if isinstance(value, onnx.TensorProto):
         from onnx import TensorProto as ReferenceTensorProto
 
@@ -134,8 +153,10 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         convert_options=None,
     ) -> None:
         from onnxscript._internal.builder import GraphBuilder as OSGraphBuilder
+        import onnx_ir as ir
 
         super().__init__(convert_options)
+        self._ir = ir
         if isinstance(target_opset_or_existing_proto, (int, dict)):
             self.opsets = (
                 {"": target_opset_or_existing_proto}
@@ -324,7 +345,7 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         if name not in self._name_to_value:
             return False
         value = self._name_to_value[name]
-        value.type = ir.TensorType(ir.DataType(itype))
+        value.type = self._ir.TensorType(self._ir.DataType(itype))
 
     def has_shape(self, name: str) -> bool:
         """Tells if a value has a shape."""
@@ -350,7 +371,7 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         if name not in self._name_to_value:
             return False
         value = self._name_to_value[name]
-        value.shape = ir.Shape(shape)
+        value.shape = self._ir.Shape(shape)
         assert (
             allow_zero or not shape or 0 not in shape
         ), f"Shape {shape} for name={name!r} is null."
@@ -390,7 +411,9 @@ class OnnxScriptGraphBuilder(OptionalBridge):
 
     def _register(self, name: str, value: ir.Value) -> None:
         """Register *value* under *name* in the internal name registry."""
-        assert isinstance(value, ir.Value), f"Unexpected type {type(value)} for name={name!r}"
+        assert isinstance(
+            value, self._ir.Value
+        ), f"Unexpected type {type(value)} for name={name!r}"
         value.name = name
         self._name_to_value[name] = value
         self._unique_names.add(name)
@@ -420,8 +443,8 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         dtype = to_ir_dtype(elem_type)
         ir_shape = to_ir_shape(shape)
 
-        tensor_type: Optional[ir.TensorType] = ir.TensorType(dtype) if dtype is not None else None
-        value = ir.Value(name=name, type=tensor_type, shape=ir_shape)
+        tensor_type = self._ir.TensorType(dtype) if dtype is not None else None
+        value = self._ir.Value(name=name, type=tensor_type, shape=ir_shape)
         self._graph.inputs.append(value)
         self._register(name, value)
         return name
@@ -460,7 +483,7 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         # Optionally apply type/shape hints
         dtype = to_ir_dtype(elem_type)
         if dtype is not None and value.type is None:
-            value.type = ir.TensorType(dtype)
+            value.type = self._ir.TensorType(dtype)
 
         ir_shape = to_ir_shape(shape)
         if ir_shape is not None and value.shape is None:
@@ -546,7 +569,7 @@ class OnnxScriptGraphBuilder(OptionalBridge):
             from onnx import AttributeProto as ReferenceAttributeProto
 
             for attr in attributes:
-                ir_attr = ir.from_proto(
+                ir_attr = self._ir.from_proto(
                     ReferenceAttributeProto.FromString(attr.SerializeToString())
                 )
                 extra_kwargs[str(attr.name)] = ir_attr.value
@@ -568,7 +591,7 @@ class OnnxScriptGraphBuilder(OptionalBridge):
             name=name,
         )
 
-        if isinstance(result, ir.Value):
+        if isinstance(result, self._ir.Value):
             result_list: List[ir.Value] = [result]
         else:
             result_list = list(result)
@@ -635,9 +658,9 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         :param inline: inline local function it any (this is currently not used)
         :return: artifact
         """
-        ir_model = ir.Model(self._graph, ir_version=self.ir_version)
+        ir_model = self._ir.Model(self._graph, ir_version=self.ir_version)
         proto = onnx.ModelProto()
-        proto.ParseFromString(ir.to_proto(ir_model).SerializeToString())
+        proto.ParseFromString(self._ir.to_proto(ir_model).SerializeToString())
 
         # Converters can reuse a step name for several nodes; ONNX Runtime rejects duplicates.
         used_names = {str(node.name) for node in proto.graph.node}
