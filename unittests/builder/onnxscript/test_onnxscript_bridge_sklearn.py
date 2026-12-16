@@ -17,7 +17,7 @@ This confirms that the two builder paths produce interchangeable graphs.
 import unittest
 import numpy as np
 from yobx._onnx_shim import onnx
-from yobx.ext_test_case import ExtTestCase, requires_onnxscript, requires_sklearn
+from yobx.ext_test_case import ExtTestCase, requires_onnxscript, requires_sklearn, requires_spox
 from yobx.reference import ExtendedReferenceEvaluator
 
 
@@ -71,7 +71,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         (result_bridge,) = self._ref_run(proto, {"X": X})
 
         self.assertEqualArray(expected, result_ref, atol=1e-5)
@@ -93,7 +93,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         (result,) = self._ref_run(proto, {"X": X})
         self.assertEqualArray(expected, result, atol=1e-5)
 
@@ -113,7 +113,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         (result,) = self._ref_run(proto, {"X": X})
         self.assertEqualArray(expected, result, atol=1e-5)
 
@@ -177,7 +177,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("probabilities", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         results_bridge = self._ref_run(proto, {"X": X})
         label_bridge, proba_bridge = results_bridge[0], results_bridge[1]
 
@@ -240,7 +240,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("probabilities", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         results_bridge = self._ref_run(proto, {"X": X})
 
         self.assertEqualArray(results_ref[0], results_bridge[0])
@@ -339,6 +339,58 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
 
         self.assertEqualArray(pipe.predict(X), label)
         self.assertEqualArray(pipe.predict_proba(X).astype(np.float32), proba, atol=1e-5)
+
+    @requires_spox()
+    def test_optional_bridges_runtime(self):
+        from onnxruntime import InferenceSession
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import StandardScaler
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+        from yobx.builder.spox import SpoxGraphBuilder
+        from yobx.sklearn import ConvertOptions, to_onnx
+
+        X = np.arange(12, dtype=np.float32).reshape(6, 2)
+        y = np.array([0, 0, 0, 1, 1, 1])
+        pipe = make_pipeline(StandardScaler(), LogisticRegression()).fit(X, y)
+        for builder in (OnnxScriptGraphBuilder, SpoxGraphBuilder):
+            with self.subTest(builder=builder.__name__):
+                artifact = to_onnx(
+                    pipe,
+                    (X,),
+                    input_names=["label"],
+                    target_opset=21,
+                    builder_cls=builder,
+                    convert_options=ConvertOptions(),
+                )
+                proto = artifact.get_proto()
+                self.assertIsInstance(proto, onnx.ModelProto)
+                self.assertNotEqual(proto.graph.output[0].name, "label")
+                onnx.checker.check_model(proto)
+                session = InferenceSession(
+                    proto.SerializeToString(), providers=["CPUExecutionProvider"]
+                )
+                label, proba = session.run(None, {"label": X[1:]})
+                self.assertEqualArray(pipe.predict(X[1:]), label)
+                self.assertEqualArray(
+                    pipe.predict_proba(X[1:]).astype(np.float32), proba, atol=1e-5
+                )
+
+    @requires_spox()
+    def test_optional_bridges_tree_ensemble(self):
+        from sklearn.tree import DecisionTreeRegressor
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+        from yobx.builder.spox import SpoxGraphBuilder
+        from yobx.sklearn import to_onnx
+
+        X = np.arange(12, dtype=np.float32).reshape(6, 2)
+        tree = DecisionTreeRegressor(max_depth=2).fit(X, X[:, 0])
+        for builder in (OnnxScriptGraphBuilder, SpoxGraphBuilder):
+            with self.subTest(builder=builder.__name__):
+                artifact = to_onnx(tree, (X,), target_opset=21, builder_cls=builder)
+                self.assertIn("TreeEnsemble", [node.op_type for node in artifact.graph.node])
+                (prediction,) = self.check_ort(artifact).run(None, {"X": X})
+                self.assertEqualArray(tree.predict(X).astype(np.float32), prediction.ravel())
 
 
 if __name__ == "__main__":

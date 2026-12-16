@@ -117,7 +117,7 @@ files can execute arbitrary code; only use trusted files.
 
 ## Native onnx-light backend
 
-`onnx-light` is mandatory; the reference `onnx` package is not a dependency.
+`onnx-light` is mandatory; the reference `onnx` package is not a core dependency.
 `yobx.builder.onnxlight.OnnxLightGraphBuilder` uses onnx-light's native `GraphBuilder`,
 pattern optimizer (`GraphGraph`), and symbolic shape inference by default.
 The explicit `graph_backend="onnx-light"` selection remains available.
@@ -125,6 +125,12 @@ The scikit-learn and PyTorch converters use dedicated subclasses that keep
 their converter-specific naming, dynamic-shape, local-function, and FX graph
 contracts without adding those APIs to the shared native builder. For direct
 graph construction, pass `builder_cls=yobx.builder.onnxlight.OnnxLightGraphBuilder`.
+
+Scikit-learn export also supports the optional `OnnxScriptGraphBuilder` and
+`SpoxGraphBuilder` from `yobx.builder.onnxscript` and `yobx.builder.spox`,
+respectively. Install `onnx` and the selected backend (`onnxscript` or `spox`),
+then pass its builder class as `builder_cls` to `yobx.sklearn.to_onnx`.
+These builders still return a native onnx-light export artifact.
 
 Use the **published wheels**, not an editable onnx-light checkout or a source
 build. For example, from this repository on Linux x86-64 with CPython 3.12:
