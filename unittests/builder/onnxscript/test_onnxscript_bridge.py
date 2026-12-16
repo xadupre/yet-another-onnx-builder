@@ -289,18 +289,35 @@ class TestOnnxScriptBridge(ExtTestCase):
         proto = gr.to_onnx()
         self.assertEqual(proto.ir_version, 8)
 
-    def test_to_onnx_shape_field_present(self):
-        """Exported proto should have tensor_type.shape set (onnx >= 1.20 requirement)."""
+    def test_to_onnx_infers_typed_output_rank(self):
+        for shape in (("batch", 3), ()):
+            with self.subTest(shape=shape):
+                gr = self._make_builder()
+                gr.make_tensor_input("X", onnx.TensorProto.FLOAT)
+                gr.make_node("Relu", ["X"], ["Y"])
+                gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
+                gr.set_shape("X", shape)
+                proto = gr.to_onnx().get_proto()
+                check_model(proto)
+                output_shape = proto.graph.output[0].type.tensor_type.shape
+                self.assertEqual(
+                    tuple(d.dim_param or d.dim_value for d in output_shape.dim), shape
+                )
+
+    def test_to_onnx_rejects_unknown_input_rank(self):
+        gr = self._make_builder()
+        gr.make_tensor_input("X", onnx.TensorProto.FLOAT)
+        gr.make_tensor_output(gr.op.Relu("X"), onnx.TensorProto.FLOAT, (None, 3))
+        with self.assertRaisesRegex(ValueError, "input 'X' with unknown tensor rank"):
+            gr.to_onnx()
+
+    def test_to_onnx_rejects_unknown_output_rank_after_inference(self):
         gr = self._make_builder()
         gr.make_tensor_input("X", onnx.TensorProto.FLOAT, (None, 3))
-        gr.make_node("Relu", ["X"], ["Y"])
-        gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
-        proto = gr.to_onnx()
-        for vi in list(proto.graph.input) + list(proto.graph.output):
-            if vi.type.HasField("tensor_type"):
-                self.assertTrue(
-                    vi.type.tensor_type.HasField("shape"), f"shape field missing for {vi.name}"
-                )
+        gr.make_tensor_input("shape", onnx.TensorProto.INT64, (None,))
+        gr.make_tensor_output(gr.op.Reshape("X", "shape", outputs="Y"), onnx.TensorProto.FLOAT)
+        with self.assertRaisesRegex(ValueError, "output 'Y' with unknown tensor rank"):
+            gr.to_onnx()
 
     def test_to_onnx_custom_ir_version_at_construction(self):
         from yobx.builder.onnxscript import OnnxScriptGraphBuilder

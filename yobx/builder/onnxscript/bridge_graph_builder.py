@@ -1,7 +1,6 @@
 from __future__ import annotations
 import contextlib
-from functools import partial
-from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Set, Union, Tuple
+from typing import Any, Dict, Generator, List, Optional, Sequence, Set, Union, Tuple
 import numpy as np
 from onnx_light import onnx
 from onnx_light.onnx import TensorProto, helper, numpy_helper, shape_inference
@@ -12,6 +11,7 @@ from ...container.model_container import make_large_tensor_proto
 from ...helpers.helper import size_type
 from ...helpers.onnx_helper import compatible_ir_version
 from .._optional_bridge import OptionalBridge
+from .._opset import OpsetAdapter
 
 
 def to_ir_dtype(elem_type: Optional[int]) -> Optional[ir.DataType]:
@@ -87,14 +87,14 @@ def to_ir_attribute(value):
     return value
 
 
-class OnnxScriptGraphBuilderOpset(OpsetProtocol):
+class OnnxScriptGraphBuilderOpset(OpsetAdapter):
     """Implements :class:`yobx.typing.OpsetProtocol`."""
 
-    def __init__(self, builder):
-        self.builder = builder
-
-    def __getattr__(self, op_type: str) -> Callable[..., Union[str, Tuple[str, ...]]]:
-        return partial(self.builder._make_node, op_type)
+    def _get_constant(self, name):
+        value = self.builder.get_value(name).const_value
+        if value is None:
+            raise ValueError(f"Expected a constant tensor for {name!r}.")
+        return value.numpy()
 
 
 class OnnxScriptGraphBuilder(OptionalBridge):
@@ -243,61 +243,21 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         self,
         op_type: str,
         *args,
+        outputs: Union[int, str, Sequence[str]],
         domain: str = "",
-        outputs: Optional[Sequence[str]] = None,
+        name: Optional[str] = None,
         **kwargs,
     ):
-        """Creates a node."""
-        new_args = []
-        for a in args:
-            if isinstance(a, str):
-                # Existing values are referenced by name; look up their ir.Value.
-                new_args.append(self._name_to_value[a])
-            elif a is None:
-                # Represent missing optional inputs as None, not as an initializer.
-                new_args.append(None)  # type: ignore
-            else:
-                # Create an initializer and pass its corresponding ir.Value to the op.
-                init_name = self.make_initializer("", a)
-                new_args.append(self._name_to_value[init_name])
-
-        # name= is a call_op parameter, not an ONNX attribute; extract it from kwargs.
-        node_name: Optional[str] = kwargs.pop("name", None)
-
-        # outputs= and domain= are proper call_op parameters; do not embed them in kwargs.
-        outputs_spec: Union[int, List[str]] = list(outputs) if outputs is not None else 1
-        output = self._inner.call_op(
-            op_type,
-            new_args,
-            {key: to_ir_attribute(value) for key, value in kwargs.items()},
-            domain=domain,
-            version=self.opsets.get(domain),
-            outputs=outputs_spec,
-            name=node_name,
-        )
-        if isinstance(output, ir.Value):
-            if outputs:
-                assert len(outputs) == 1
-                self._register(outputs[0], output)
-                return outputs[0]
-            name = self.unique_name(op_type)
-            self._register(name, output)
-            return name
-        res = []
-        for i, o in enumerate(output):
-            assert isinstance(o, ir.Value), (
-                f"This should be an ir.Value not {type(o)} for operator "
-                f"{op_type!r} called with args={new_args}"
-            )
-            if outputs:
-                n = outputs[i]
-                self._register(n, o)
-                res.append(n)
-            else:
-                n = self.unique_name(op_type)
-                self._register(n, o)
-                res.append(n)
-        return tuple(res)
+        """Creates a shortcut node with optional inputs and inline initializers."""
+        if isinstance(outputs, int):
+            if outputs < 0:
+                raise ValueError("The number of outputs cannot be negative.")
+            outputs = [self.unique_name(op_type) for _ in range(outputs)]
+        inputs = [
+            arg if isinstance(arg, str) else "" if arg is None else self.make_initializer("", arg)
+            for arg in args
+        ]
+        return self.make_node(op_type, inputs, outputs, domain=domain, name=name, **kwargs)
 
     def unique_name(self, prefix: str) -> str:
         """Returns a unique name."""
@@ -532,7 +492,7 @@ class OnnxScriptGraphBuilder(OptionalBridge):
         self,
         op_type: str,
         inputs: Union[str, List[str]],
-        outputs: Union[int, str, List[str]] = 1,
+        outputs: Union[int, str, Sequence[str]] = 1,
         domain: str = "",
         attributes: Optional[List[onnx.AttributeProto]] = None,
         name: Optional[str] = None,
@@ -693,17 +653,27 @@ class OnnxScriptGraphBuilder(OptionalBridge):
                 used_names.add(unique_name)
             seen_names.add(name)
 
-        if any(output.type.WhichOneof("value") is None for output in proto.graph.output):
+        if any(
+            output.type.WhichOneof("value") is None
+            or (
+                output.type.HasField("tensor_type")
+                and not output.type.tensor_type.HasField("shape")
+            )
+            for output in proto.graph.output
+        ):
             shape_inference.infer_shapes(proto)
 
-        # onnx >= 1.20 requires the ``shape`` field to be present even when
-        # the shape is fully unknown.  Add an empty TensorShapeProto where
-        # needed.
-        for value_info in list(proto.graph.input) + list(proto.graph.output):
-            if value_info.type.HasField(
-                "tensor_type"
-            ) and not value_info.type.tensor_type.HasField("shape"):
-                value_info.type.tensor_type.shape.CopyFrom(onnx.TensorShapeProto())
+        for kind, values in (("input", proto.graph.input), ("output", proto.graph.output)):
+            for value in values:
+                if value.type.WhichOneof("value") is None:
+                    raise ValueError(f"Cannot export graph {kind} {value.name!r} without a type.")
+                if value.type.HasField("tensor_type") and not value.type.tensor_type.HasField(
+                    "shape"
+                ):
+                    raise ValueError(
+                        f"Cannot export graph {kind} {value.name!r} with unknown tensor rank. "
+                        "Specify a shape, using None for any unknown dimension."
+                    )
 
         if not large_model:
             return ExportArtifact(proto=proto)

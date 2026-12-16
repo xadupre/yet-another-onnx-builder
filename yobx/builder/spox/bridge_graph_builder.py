@@ -5,7 +5,6 @@ import importlib
 import inspect
 import typing
 import warnings
-from functools import partial
 from typing import Any, Callable, Dict, Generator, List, Optional, Sequence, Set, Tuple, Union
 
 import numpy as np
@@ -17,6 +16,7 @@ from ...container import ExportArtifact
 from ...helpers.onnx_helper import attr_proto_to_python, tensor_dtype_to_np_dtype
 from ...typing import ONNX_SHAPE, OpsetProtocol
 from .._optional_bridge import OptionalBridge
+from .._opset import OpsetAdapter
 
 # ---------------------------------------------------------------------------
 # Opset module resolution
@@ -123,14 +123,15 @@ def _is_dtype_like_param(param: inspect.Parameter, ctor: Callable) -> bool:
 # ---------------------------------------------------------------------------
 
 
-class SpoxGraphBuilderOpset(OpsetProtocol):
+class SpoxGraphBuilderOpset(OpsetAdapter):
     """Implements :class:`yobx.typing.OpsetProtocol` for :class:`SpoxGraphBuilder`."""
 
-    def __init__(self, builder: SpoxGraphBuilder) -> None:
-        self._builder = builder
+    @property
+    def _main_opset(self):
+        return _resolve_version(self.builder.main_opset, _SPOX_MAIN_VERSIONS)
 
-    def __getattr__(self, op_type: str) -> Callable[..., Union[str, Tuple[str, ...]]]:
-        return partial(self._builder._make_node, op_type)
+    def _get_constant(self, name):
+        return self.builder._get_var(name)._get_value()
 
 
 # ---------------------------------------------------------------------------
@@ -442,13 +443,13 @@ class SpoxGraphBuilder(OptionalBridge):
         self,
         op_type: str,
         input_vars: List[Any],
-        output_names: Optional[List[str]],
+        outputs: Union[int, str, Sequence[str]],
         domain: str,
         **kwargs: Any,
     ) -> Tuple[str, ...]:
         """
         Calls the spox constructor for (*domain*, *op_type*) with *input_vars*
-        and *kwargs*, registers the results under *output_names* (or auto-names),
+        and *kwargs*, registers the requested results under explicit or generated names,
         and returns the final names as a tuple.
         """
         version = self.opsets.get(domain, self.main_opset) if domain else self.main_opset
@@ -484,15 +485,19 @@ class SpoxGraphBuilder(OptionalBridge):
         else:
             result_list = list(result)
 
-        # Register each output under the requested (or auto-generated) name
-        final_names: List[str] = []
-        for i, var in enumerate(result_list):
-            if output_names and i < len(output_names):
-                n = output_names[i]
-            else:
-                n = self.unique_name(op_type)
+        names = [outputs] if isinstance(outputs, str) else outputs
+        count = names if isinstance(names, int) else len(names)
+        if len(result_list) < count:
+            raise ValueError(
+                f"{op_type} produces only {len(result_list)} outputs, but {count} were requested."
+            )
+        final_names = (
+            [self.unique_name(op_type) for _ in range(count)]
+            if isinstance(names, int)
+            else list(names)
+        )
+        for n, var in zip(final_names, result_list[:count]):
             self._register(n, var)
-            final_names.append(n)
 
         return tuple(final_names)
 
@@ -645,54 +650,28 @@ class SpoxGraphBuilder(OptionalBridge):
                 if attr.name not in kwargs:
                     kwargs[attr.name] = self._attr_proto_to_python(attr)
 
-        # Resolve output names list
-        if isinstance(outputs, int):
-            output_names: Optional[List[str]] = None
-            output_count = outputs
-        elif isinstance(outputs, str):
-            output_names = [outputs]
-            output_count = 1
-        else:
-            output_names = list(outputs)
-            output_count = len(output_names)
-
-        # Convert input strings → Var objects
-        input_vars = [self._arg_to_var(inp) for inp in inputs]
-
-        result_names = self._dispatch_op(op_type, input_vars, output_names, domain, **kwargs)
-
-        # When fewer names were requested than produced, trim (rare edge case)
-        if output_names is None:
-            result_names = result_names[:output_count]
-
-        if len(result_names) == 1:
-            return result_names[0]
-        return result_names
+        return self._make_node(op_type, *inputs, outputs=outputs, domain=domain, **kwargs)
 
     def _make_node(
         self,
         op_type: str,
         *args: Any,
+        outputs: Union[int, str, Sequence[str]],
         domain: str = "",
-        outputs: Optional[Sequence[str]] = None,
+        name: Optional[str] = None,
         **kwargs: Any,
     ) -> Union[str, Tuple[str, ...]]:
         """
         Internal handler called via ``g.op.OpName(...)`` dispatch.
 
         Positional *args* are the input tensors (strings or numpy arrays).
-        ``domain``, ``outputs``, and ``name`` (popped from *kwargs*) are
+        ``domain``, ``outputs``, and ``name`` are
         metadata; all other keyword arguments are operator attributes.
         """
-        # Strip metadata kwargs that are not op attributes
-        kwargs.pop("name", None)
-
-        # Convert positional args → Var objects
+        if isinstance(outputs, int) and outputs < 0:
+            raise ValueError("The number of outputs cannot be negative.")
         input_vars = [self._arg_to_var(a) for a in args]
-
-        output_names_list: Optional[List[str]] = list(outputs) if outputs else None
-
-        result_names = self._dispatch_op(op_type, input_vars, output_names_list, domain, **kwargs)
+        result_names = self._dispatch_op(op_type, input_vars, outputs, domain, **kwargs)
 
         if len(result_names) == 1:
             return result_names[0]

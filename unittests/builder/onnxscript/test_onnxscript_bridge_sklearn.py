@@ -400,6 +400,77 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
 
         self._check_tree_ensemble(SpoxGraphBuilder)
 
+    def _check_normalizer_opsets(self, builder):
+        from sklearn.preprocessing import Normalizer
+        from yobx.sklearn import to_onnx
+
+        X = np.array([[3, 4], [0, 0], [1, 0]], dtype=np.float32)
+        model = Normalizer().fit(X)
+        for opset in (17, 18):
+            with self.subTest(opset=opset):
+                artifact = to_onnx(model, (X[:1],), target_opset=opset, builder_cls=builder)
+                onnx.checker.check_model(artifact.get_proto())
+                reduce = next(node for node in artifact.graph.node if node.op_type == "ReduceL2")
+                self.assertEqual(len(reduce.input), 1 if opset == 17 else 2)
+                (actual,) = self.check_ort(artifact).run(None, {"X": X})
+                self.assertEqualArray(model.transform(X), actual, atol=1e-6)
+
+    def test_onnxscript_normalizer_opsets(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_normalizer_opsets(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_normalizer_opsets(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_normalizer_opsets(SpoxGraphBuilder)
+
+    def _check_multi_output_ops(self, builder):
+        from sklearn.ensemble import AdaBoostRegressor
+        from sklearn.preprocessing import LabelBinarizer
+        from yobx.sklearn import to_onnx
+
+        X = np.array([[3, 4], [0, 0], [1, 1], [0, 4]], dtype=np.float32)
+        labels = np.array([0, 1, 1, 0], dtype=np.int64)
+        for estimator, data, method in (
+            (
+                AdaBoostRegressor(n_estimators=3, random_state=0).fit(X, [1, 2, 3, 5]),
+                X,
+                "predict",
+            ),
+            (LabelBinarizer().fit(labels), labels, "transform"),
+        ):
+            with self.subTest(estimator=type(estimator).__name__):
+                artifact = to_onnx(estimator, (data,), target_opset=21, builder_cls=builder)
+                onnx.checker.check_model(artifact.get_proto())
+                (actual,) = self.check_ort(artifact).run(None, {"X": data})
+                expected = getattr(estimator, method)(data)
+                self.assertEqualArray(expected.astype(actual.dtype), actual)
+
+        gr = builder(18)
+        gr.make_tensor_input("X", onnx.TensorProto.FLOAT, (None, 2))
+        values, indices = gr.op.TopK("X", np.array([1], dtype=np.int64))
+        unique = gr.op.Unique(indices, outputs=1)
+        for output in (values, unique):
+            gr.make_tensor_output(output)
+        artifact = gr.to_onnx()
+        onnx.checker.check_model(artifact.get_proto())
+        actual_values, actual_unique = self.check_ort(artifact).run(None, {"X": X})
+        self.assertEqualArray(X.max(axis=1, keepdims=True), actual_values)
+        self.assertEqualArray(np.array([0, 1], dtype=np.int64), actual_unique)
+
+    def test_onnxscript_multi_output_ops(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_multi_output_ops(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_multi_output_ops(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_multi_output_ops(SpoxGraphBuilder)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
