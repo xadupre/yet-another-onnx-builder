@@ -37,12 +37,14 @@ def sklearn_fixed_threshold_classifier(
         raise ValueError(f"{type(inner).__name__} does not expose decision_function.")
 
     dtype = tensor_dtype_to_np_dtype(g.get_type(X))
-    inner_outputs = [g.unique_name(f"{name}_inner_label")]
-    if hasattr(inner, "predict_proba"):
-        inner_outputs.append(g.unique_name(f"{name}_inner_proba"))
-    inner_fct = get_sklearn_converter(type(inner))
-    converted = inner_fct(g, sts, inner_outputs, inner, X, name=f"{name}_inner")
-    probas = converted[1] if isinstance(converted, tuple) and len(converted) > 1 else None
+    probas = None
+    if use_proba or len(outputs) > 1:
+        inner_outputs = [g.unique_name(f"{name}_inner_label")]
+        if hasattr(inner, "predict_proba"):
+            inner_outputs.append(g.unique_name(f"{name}_inner_proba"))
+        inner_fct = get_sklearn_converter(type(inner))
+        converted = inner_fct(g, sts, inner_outputs, inner, X, name=f"{name}_inner")
+        probas = converted[1] if isinstance(converted, tuple) and len(converted) > 1 else None
     positive = (
         1
         if estimator.pos_label is None
