@@ -340,57 +340,65 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         self.assertEqualArray(pipe.predict(X), label)
         self.assertEqualArray(pipe.predict_proba(X).astype(np.float32), proba, atol=1e-5)
 
-    @requires_spox()
-    def test_optional_bridges_runtime(self):
+    def _check_pipeline_runtime(self, builder):
         from onnxruntime import InferenceSession
         from sklearn.linear_model import LogisticRegression
         from sklearn.pipeline import make_pipeline
         from sklearn.preprocessing import StandardScaler
-        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
-        from yobx.builder.spox import SpoxGraphBuilder
         from yobx.sklearn import ConvertOptions, to_onnx
 
         X = np.arange(12, dtype=np.float32).reshape(6, 2)
         y = np.array([0, 0, 0, 1, 1, 1])
         pipe = make_pipeline(StandardScaler(), LogisticRegression()).fit(X, y)
-        for builder in (OnnxScriptGraphBuilder, SpoxGraphBuilder):
-            with self.subTest(builder=builder.__name__):
-                artifact = to_onnx(
-                    pipe,
-                    (X,),
-                    input_names=["label"],
-                    target_opset=21,
-                    builder_cls=builder,
-                    convert_options=ConvertOptions(),
-                )
-                proto = artifact.get_proto()
-                self.assertIsInstance(proto, onnx.ModelProto)
-                self.assertNotEqual(proto.graph.output[0].name, "label")
-                onnx.checker.check_model(proto)
-                session = InferenceSession(
-                    proto.SerializeToString(), providers=["CPUExecutionProvider"]
-                )
-                label, proba = session.run(None, {"label": X[1:]})
-                self.assertEqualArray(pipe.predict(X[1:]), label)
-                self.assertEqualArray(
-                    pipe.predict_proba(X[1:]).astype(np.float32), proba, atol=1e-5
-                )
+        artifact = to_onnx(
+            pipe,
+            (X,),
+            input_names=["label"],
+            target_opset=21,
+            builder_cls=builder,
+            convert_options=ConvertOptions(),
+        )
+        proto = artifact.get_proto()
+        self.assertIsInstance(proto, onnx.ModelProto)
+        self.assertNotEqual(proto.graph.output[0].name, "label")
+        onnx.checker.check_model(proto)
+        session = InferenceSession(proto.SerializeToString(), providers=["CPUExecutionProvider"])
+        label, proba = session.run(None, {"label": X[1:]})
+        self.assertEqualArray(pipe.predict(X[1:]), label)
+        self.assertEqualArray(pipe.predict_proba(X[1:]).astype(np.float32), proba, atol=1e-5)
+
+    def test_onnxscript_pipeline_runtime(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_pipeline_runtime(OnnxScriptGraphBuilder)
 
     @requires_spox()
-    def test_optional_bridges_tree_ensemble(self):
-        from sklearn.tree import DecisionTreeRegressor
-        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+    def test_spox_pipeline_runtime(self):
         from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_pipeline_runtime(SpoxGraphBuilder)
+
+    def _check_tree_ensemble(self, builder):
+        from sklearn.tree import DecisionTreeRegressor
         from yobx.sklearn import to_onnx
 
         X = np.arange(12, dtype=np.float32).reshape(6, 2)
         tree = DecisionTreeRegressor(max_depth=2).fit(X, X[:, 0])
-        for builder in (OnnxScriptGraphBuilder, SpoxGraphBuilder):
-            with self.subTest(builder=builder.__name__):
-                artifact = to_onnx(tree, (X,), target_opset=21, builder_cls=builder)
-                self.assertIn("TreeEnsemble", [node.op_type for node in artifact.graph.node])
-                (prediction,) = self.check_ort(artifact).run(None, {"X": X})
-                self.assertEqualArray(tree.predict(X).astype(np.float32), prediction.ravel())
+        artifact = to_onnx(tree, (X,), target_opset=21, builder_cls=builder)
+        self.assertIn("TreeEnsemble", [node.op_type for node in artifact.graph.node])
+        (prediction,) = self.check_ort(artifact).run(None, {"X": X})
+        self.assertEqualArray(tree.predict(X).astype(np.float32), prediction.ravel())
+
+    def test_onnxscript_tree_ensemble(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_tree_ensemble(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_tree_ensemble(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_tree_ensemble(SpoxGraphBuilder)
 
 
 if __name__ == "__main__":
