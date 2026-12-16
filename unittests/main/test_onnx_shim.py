@@ -39,7 +39,8 @@ class TestOnnxShim(unittest.TestCase):
                     and isinstance(node, ast.ImportFrom)
                     and node.module == "onnx"
                     and all(
-                        alias.name in {"AttributeProto", "TensorProto"} for alias in node.names
+                        alias.name in {"AttributeProto", "GraphProto", "TensorProto"}
+                        for alias in node.names
                     )
                 ):
                     continue
