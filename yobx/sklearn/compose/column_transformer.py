@@ -7,6 +7,7 @@ from ...typing import GraphBuilderExtendedProtocol
 from ...builder.onnxlight import FunctionOptions
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ..convert import wrap_step_as_function, wrap_step
+from ..convert_helper import concat_transformer_outputs
 
 
 def _resolve_columns(
@@ -97,8 +98,8 @@ def sklearn_column_transformer(
        contribute the gathered sub-matrix directly.
     5. All remaining transformers are converted via their own registered
        converter using :func:`~yobx.sklearn.register.get_sklearn_converter`.
-    6. All partial outputs are concatenated along the feature axis with an ONNX
-       ``Concat`` node (``axis=-1``).
+    6. Partial outputs are promoted to a common dtype and concatenated along
+       the feature axis with an ONNX ``Concat`` node (``axis=-1``).
 
     .. code-block:: text
 
@@ -193,9 +194,4 @@ def sklearn_column_transformer(
             "all transformers are 'drop'."
         )
 
-    if len(parts) == 1:
-        res = g.op.Identity(parts[0], name=name, outputs=outputs)
-    else:
-        res = g.op.Concat(*parts, axis=-1, name=name, outputs=outputs)
-
-    return res
+    return concat_transformer_outputs(g, parts, outputs, name)

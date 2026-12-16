@@ -8,14 +8,29 @@ from ...helpers.onnx_helper import dtype_to_tensor_dtype, tensor_dtype_to_np_dty
 
 
 def _equal(g: GraphBuilderExtendedProtocol, left: str, right: np.ndarray, name: str) -> str:
-    """Compares floating-point categories on opsets predating floating-point Equal."""
+    """Compares categories using the broadcasting rules of the target opset."""
+    broadcast = {}
+    if g.main_opset < 7:
+        # Legacy broadcast only expands the right operand, not the input column.
+        if right.size > 1:
+            left = g.op.Tile(left, np.array([1, right.size], dtype=np.int64), name=f"{name}_tile")
+        right = right.reshape(-1)
+        broadcast["broadcast"] = 1
     if g.main_opset >= 11 or not np.issubdtype(right.dtype, np.floating):
-        return g.op.Equal(left, right, name=name)
+        return g.op.Equal(left, right, name=name, **broadcast)
     # The smallest representable positive value distinguishes zero from nonzero
     # differences and leaves NaN comparisons false.
     smallest = np.nextafter(right.dtype.type(0), right.dtype.type(1))
-    difference = g.op.Abs(g.op.Sub(left, right, name=f"{name}_difference"))
-    return g.op.Less(difference, np.array(smallest, dtype=right.dtype), name=name)
+    difference = g.op.Abs(g.op.Sub(left, right, name=f"{name}_difference", **broadcast))
+    return g.op.Less(difference, np.array(smallest, dtype=right.dtype), name=name, **broadcast)
+
+
+def _any_match(g: GraphBuilderExtendedProtocol, matches: str) -> str:
+    """Returns whether any category matches per row."""
+    numeric = g.op.Cast(matches, to=onnx.TensorProto.INT64)
+    return g.op.Cast(
+        g.op.ReduceMaxAnyOpset(numeric, axes=[1], keepdims=1), to=onnx.TensorProto.BOOL
+    )
 
 
 @register_sklearn_converter(OneHotEncoder)
@@ -72,11 +87,14 @@ def sklearn_one_hot_encoder(
     :param name: prefix used for names of nodes added by this converter
     :return: name of the output tensor
     :raises ValueError: when no output columns remain after applying ``drop``
+    :raises NotImplementedError: when the target opset is older than 6
     """
     assert isinstance(
         estimator, OneHotEncoder
     ), f"Unexpected type {type(estimator)} for estimator."
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
+    if g.main_opset < 6:
+        raise NotImplementedError(f"OneHotEncoder requires opset 6 or later, got {g.main_opset}.")
 
     itype = g.get_type(X)
     dtype = tensor_dtype_to_np_dtype(itype)
@@ -133,21 +151,10 @@ def sklearn_one_hot_encoder(
             infrequent_matches = _equal(
                 g, col_i, cats[infrequent].astype(dtype).reshape(1, -1), f"{name}_infrequent_{i}"
             )
-            infrequent_sum = g.op.ReduceSumAnyOpset(
-                g.op.Cast(infrequent_matches, to=onnx.TensorProto.INT64),
-                np.array([1], dtype=np.int64),
-                keepdims=1,
-            )
-            infrequent_match = g.op.Greater(infrequent_sum, np.array(0, dtype=np.int64))
+            infrequent_match = _any_match(g, infrequent_matches)
             if estimator.handle_unknown in {"infrequent_if_exist", "warn"}:
                 eq = _equal(g, col_i, cats.astype(dtype).reshape(1, -1), f"{name}_eq_{i}")
-                known_sum = g.op.ReduceSumAnyOpset(
-                    g.op.Cast(eq, to=onnx.TensorProto.INT64),
-                    np.array([1], dtype=np.int64),
-                    keepdims=1,
-                )
-                unknown = g.op.Not(g.op.Greater(known_sum, np.array(0, dtype=np.int64)))
-                infrequent_match = g.op.Or(infrequent_match, unknown)
+                infrequent_match = g.op.Or(infrequent_match, g.op.Not(_any_match(g, eq)))
             indicators.append(infrequent_match)
             eq = (
                 g.op.Concat(*indicators, axis=1, name=f"{name}_encoded_{i}")

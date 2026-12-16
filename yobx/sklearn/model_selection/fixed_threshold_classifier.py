@@ -19,9 +19,9 @@ def sklearn_fixed_threshold_classifier(
     X: str,
     name: str = "fixed_threshold_classifier",
 ) -> Union[str, Tuple[str, str]]:
-    """Converts a fitted binary FixedThresholdClassifier into ONNX."""
+    """Converts a binary FixedThresholdClassifier with a fitted estimator into ONNX."""
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
-    inner = estimator.estimator_
+    inner = getattr(estimator, "estimator_", estimator.estimator)
     classes = estimator.classes_
     if len(classes) != 2:
         raise ValueError(f"FixedThresholdClassifier requires two classes, got {classes!r}.")
@@ -36,7 +36,6 @@ def sklearn_fixed_threshold_classifier(
     if not use_proba and not hasattr(inner, "decision_function"):
         raise ValueError(f"{type(inner).__name__} does not expose decision_function.")
 
-    dtype = tensor_dtype_to_np_dtype(g.get_type(X))
     probas = None
     if use_proba or len(outputs) > 1:
         inner_outputs = [g.unique_name(f"{name}_inner_label")]
@@ -58,7 +57,10 @@ def sklearn_fixed_threshold_classifier(
             probas, np.array(positive, dtype=np.int64), axis=1, name=f"{name}_score"
         )
     else:
-        score = emit_decision_function(g, sts, inner, X, np.dtype(dtype), f"{name}_decision")
+        dtype = tensor_dtype_to_np_dtype(g.get_type(X))
+        if np.issubdtype(dtype, np.integer):
+            dtype = np.dtype(np.float64)
+        score = emit_decision_function(g, sts, inner, X, dtype, f"{name}_decision")
         if positive == 0:
             score = g.op.Neg(score, name=f"{name}_negate")
 

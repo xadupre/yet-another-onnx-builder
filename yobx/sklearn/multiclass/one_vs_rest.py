@@ -79,8 +79,6 @@ def sklearn_one_vs_rest_classifier(
             "OneVsRestClassifier with multilabel_ = True is not yet supported."
         )
 
-    itype = g.get_type(X)
-    dtype = tensor_dtype_to_np_dtype(itype)
     classes = estimator.classes_
     emit_proba = len(outputs) > 1
 
@@ -123,7 +121,8 @@ def sklearn_one_vs_rest_classifier(
     if len(pos_probs) == 1:
         # Binary case (single sub-estimator): build [1 - p, p] matrix.
         pos = pos_probs[0]  # shape [n, 1]
-        neg = g.op.Sub(np.array([1], dtype=dtype), pos, name=f"{name}_neg")  # shape [n, 1]
+        pos_dtype = tensor_dtype_to_np_dtype(g.get_type(pos))
+        neg = g.op.Sub(np.array([1], dtype=pos_dtype), pos, name=f"{name}_neg")
         scores = g.op.Concat(neg, pos, axis=1, name=f"{name}_scores")  # [n, 2]
     else:
         # Multiclass: stack positive-class probabilities, then normalise.
@@ -133,9 +132,10 @@ def sklearn_one_vs_rest_classifier(
     sum_ = g.op.ReduceSumAnyOpset(scores, axes=[1], keepdims=1, name=f"{name}_sum")
     # scikit-learn 1.7 stopped dividing rows whose scores sum to zero.
     if has_sklearn("1.7"):
+        sum_dtype = tensor_dtype_to_np_dtype(g.get_type(sum_))
         sum_ = g.op.Where(
-            g.op.Equal(sum_, np.array([0], dtype=dtype)),
-            np.array([1], dtype=dtype),
+            g.op.Equal(sum_, np.array([0], dtype=sum_dtype)),
+            np.array([1], dtype=sum_dtype),
             sum_,
             name=f"{name}_safe_sum",
         )

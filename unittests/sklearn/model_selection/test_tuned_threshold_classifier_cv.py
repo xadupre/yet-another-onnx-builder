@@ -131,6 +131,33 @@ class TestSklearnTunedThresholdClassifierCV(ExtTestCase):
 
 @requires_sklearn("1.5")
 class TestSklearnFixedThresholdClassifier(ExtTestCase):
+    @requires_sklearn("1.6")
+    def test_prefit_estimator_without_fitting_wrapper(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.linspace(-2, 2, 41, dtype=np.float64).reshape(-1, 1)
+        base = LogisticRegression().fit(x, (x[:, 0] > 0).astype(np.int64))
+        model = FixedThresholdClassifier(base, threshold=0.7)
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        for actual in (
+            ExtendedReferenceEvaluator(onx).run(None, {"X": x}),
+            self.check_ort(onx).run(None, {"X": x}),
+        ):
+            self.assertEqualArray(model.predict(x), actual[0])
+            self.assertEqualArray(model.predict_proba(x), actual[1], atol=1e-10)
+
+    def test_integer_input_decision_threshold(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.arange(-12, 13, dtype=np.int64).reshape(-1, 1)
+        model = FixedThresholdClassifier(
+            LinearSVC(random_state=0), threshold=0.5, response_method="decision_function"
+        ).fit(x, (x[:, 0] > 0).astype(np.int64))
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        expected = model.predict(x)
+        self.assertEqualArray(expected, ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0])
+        self.assertEqualArray(expected, self.check_ort(onx).run(None, {"X": x})[0])
+
     def test_decision_only_unregistered_estimator(self):
         from sklearn.model_selection import FixedThresholdClassifier
 

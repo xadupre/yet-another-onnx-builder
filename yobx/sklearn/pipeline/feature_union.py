@@ -5,6 +5,7 @@ from ...typing import GraphBuilderExtendedProtocol
 from ...builder.onnxlight import FunctionOptions
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ..convert import wrap_step_as_function, wrap_step
+from ..convert_helper import concat_transformer_outputs
 
 
 @register_sklearn_converter(FeatureUnion)
@@ -21,8 +22,8 @@ def sklearn_feature_union(
     Converts a :class:`sklearn.pipeline.FeatureUnion` into ONNX.
 
     The converter applies each transformer in the union to the **same**
-    input tensor ``X`` and concatenates their outputs along the feature
-    axis (``axis=-1``) using an ONNX ``Concat`` node, mirroring what
+    input tensor ``X``, promotes their outputs to a common dtype, and
+    concatenates them along the feature axis (``axis=-1``), mirroring what
     :meth:`sklearn.pipeline.FeatureUnion.transform` does.
 
     Transformers whose weight is ``0`` (i.e. they were explicitly disabled
@@ -106,9 +107,4 @@ def sklearn_feature_union(
             "all transformers are 'drop' or have zero weight."
         )
 
-    if len(parts) == 1:
-        res = g.op.Identity(parts[0], name=name, outputs=outputs)
-    else:
-        res = g.op.Concat(*parts, axis=-1, name=name, outputs=outputs)
-
-    return res
+    return concat_transformer_outputs(g, parts, outputs, name)

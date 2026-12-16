@@ -11,6 +11,37 @@ from yobx.reference import ExtendedReferenceEvaluator
 
 @requires_sklearn("1.4")
 class TestOneHotEncoder(ExtTestCase):
+    def test_opset_six_legacy_category_broadcasting(self):
+        from onnx_light.onnx import checker
+        from sklearn.preprocessing import OneHotEncoder
+        from yobx.sklearn import to_onnx
+
+        for dtype in (np.float32, np.int64):
+            with self.subTest(dtype=dtype):
+                x = np.array([[1], [1], [2], [3]], dtype=dtype)
+                query = np.array([[3], [4], [1]], dtype=dtype)
+                model = OneHotEncoder(
+                    sparse_output=False, min_frequency=2, handle_unknown="infrequent_if_exist"
+                ).fit(x)
+                onx = to_onnx(model, (x[:1],), target_opset=6)
+                checker.check_model(onx.proto)
+                comparison_ops = {"Equal", "Sub", "Less"}
+                comparisons = [n for n in onx.proto.graph.node if n.op_type in comparison_ops]
+                self.assertTrue(comparisons)
+                for node in comparisons:
+                    self.assertEqual({a.name: a.i for a in node.attribute}["broadcast"], 1)
+                expected = model.transform(query)
+                actual = ExtendedReferenceEvaluator(onx).run(None, {"X": query})[0]
+                self.assertEqualArray(expected, actual)
+
+    def test_rejects_opset_before_six(self):
+        from sklearn.preprocessing import OneHotEncoder
+        from yobx.sklearn import to_onnx
+
+        x = np.array([[1], [2]], dtype=np.float32)
+        with self.assertRaisesRegex(NotImplementedError, "requires opset 6 or later"):
+            to_onnx(OneHotEncoder().fit(x), (x,), target_opset=5)
+
     def test_infrequent_drop_missing_mapping(self):
         """Checks that an unavailable mapping fails with a clear error."""
         from sklearn.preprocessing import OneHotEncoder

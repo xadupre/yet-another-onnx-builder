@@ -1,7 +1,10 @@
 from typing import Callable, List, Optional, Tuple, Union
+import numpy
 from sklearn.base import BaseEstimator
 from .graph_builder import SklearnOnnxLightGraphBuilder, converter_scope
 from ..builder.onnxlight import FunctionOptions
+from ..helpers.onnx_helper import np_dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
+from ..typing import GraphBuilderExtendedProtocol
 from .sklearn_helper import get_output_names, TraceableMixin
 
 
@@ -14,6 +17,31 @@ def default_ai_onnx_ml(main_opset: int) -> int:
     if main_opset >= 6:
         return 2
     return 1
+
+
+def concat_transformer_outputs(
+    g: GraphBuilderExtendedProtocol, parts: List[str], outputs: List[str], name: str
+) -> str:
+    """Concatenates feature blocks after applying NumPy's dtype promotion."""
+    if len(parts) == 1:
+        result = g.op.Identity(parts[0], name=name, outputs=outputs)
+    else:
+        types = [g.get_type(part) for part in parts]
+        if len(set(types)) > 1:
+            common_type = np_dtype_to_tensor_dtype(
+                numpy.result_type(*(tensor_dtype_to_np_dtype(itype) for itype in types))
+            )
+            promoted = []
+            for part, itype in zip(parts, types):
+                if itype != common_type:
+                    cast_part = g.op.Cast(part, to=common_type, name=f"{name}_cast")
+                    assert isinstance(cast_part, str), cast_part
+                    part = cast_part
+                promoted.append(part)
+            parts = promoted
+        result = g.op.Concat(*parts, axis=-1, name=name, outputs=outputs)
+    assert isinstance(result, str), result
+    return result
 
 
 def wrap_step_as_function(
