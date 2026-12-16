@@ -41,6 +41,7 @@ class TestTransformersModel(ExtTestCase):
     @requires_torch("2.0")
     @requires_transformers("5.0")
     def test_load_random_from_config_only(self):
+        import torch
         from transformers import GPT2Config, GPT2LMHeadModel
 
         config = GPT2Config(
@@ -48,7 +49,9 @@ class TestTransformersModel(ExtTestCase):
         )
         with TemporaryDirectory() as folder:
             config.save_pretrained(folder)
-            model = load_transformers_model(folder, random_weights=True, num_hidden_layers=2)
+            model = load_transformers_model(
+                folder, random_weights=True, num_hidden_layers=2, dtype=torch.float64
+            )
             output = StringIO()
             with redirect_stdout(output):
                 main(
@@ -63,6 +66,7 @@ class TestTransformersModel(ExtTestCase):
                 )
         self.assertIsInstance(model, GPT2LMHeadModel)
         self.assertEqual(len(model.transformer.h), 2)
+        self.assertEqual(model.dtype, torch.float64)
         self.assertIn("Loaded GPT2LMHeadModel", output.getvalue())
 
     def test_download_rejects_depth_override(self):

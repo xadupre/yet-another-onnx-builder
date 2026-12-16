@@ -178,6 +178,7 @@ class TestValidateModel(ExtTestCase):
             quiet=False,
             summary=summary,
             collected_data=data,
+            task="causal-lm",
         )
         # Must be the text-only causal LM, not the full multimodal wrapper.
         self.assertEqual(type(model).__name__, "Gemma3ForCausalLM")
@@ -728,6 +729,43 @@ class TestValidateModel(ExtTestCase):
         self.assertIn("pixel_values", data.kwargs)
         self.assertIsNotNone(data.filename)
         self.assertIsNone(summary.error_tokenizer)
+
+    @skipif_ci_windows("file paths")
+    def test_validate_model_image_classification_pretrained(self):
+        """Uses local weights with a depth override and the requested dtype."""
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        import torch
+        from transformers import BeitConfig, BeitForImageClassification
+        from yobx.torch.validate import validate_model
+
+        config = BeitConfig(
+            num_hidden_layers=2,
+            hidden_size=16,
+            num_attention_heads=2,
+            intermediate_size=24,
+            image_size=8,
+            patch_size=4,
+        )
+        original = BeitForImageClassification(config).double()
+        with TemporaryDirectory() as folder:
+            original.save_pretrained(folder)
+            summary, data = validate_model(
+                folder,
+                config_overrides={"num_hidden_layers": 1},
+                dtype="float32",
+                dump_folder=str(Path(folder) / "dump"),
+                do_run=False,
+            )
+
+        self.assertEqual(summary.config_from_cache, "local")
+        self.assertTrue(summary.model_from_cache)
+        self.assertEqual(summary.export, "OK")
+        self.assertEqual(len(data.model.beit.layers), 1)
+        torch.testing.assert_close(
+            data.model.classifier.weight, original.classifier.weight.float()
+        )
 
     @requires_torch()
     @requires_transformers("4.0")

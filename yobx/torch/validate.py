@@ -14,6 +14,7 @@ import os
 
 from .patch import TransformersPatchEnum, coerce_transformers_patch
 from ..convert import DEFAULT_TARGET_OPSET
+from ..transformers_model import load_transformers_model, TransformersTask
 
 DEFAULT_PROMPT = "Continue: it rains, what should I do?"
 """Default text prompt used when validating text-generation models."""
@@ -333,7 +334,7 @@ def _apply_config_override(config: Any, key: str, value: Any) -> None:
     setattr(config, key, value)
 
 
-def _detect_task(config: Any) -> str:
+def _detect_task(config: Any) -> TransformersTask:
     """Detect the validation task from a HuggingFace config.
 
     Returns one of:
@@ -492,61 +493,6 @@ def _load_tokenizer(
     return tokenizer
 
 
-def _load_auto_model(
-    auto_cls,
-    model_id: str,
-    config,
-    random_weights: bool,
-    dtype,
-    torch_device,
-    verbose: int,
-    quiet: bool,
-    summary: "ValidateSummary",
-    collected_data: "ValidateData",
-    label: str = "model",
-):
-    """Load (or instantiate with random weights) a model via *auto_cls*.
-
-    *auto_cls* is a HuggingFace ``AutoModelFor*`` class. *label* is a short
-    human-readable tag inserted into verbose log lines (e.g. ``"model"`` or
-    ``"image model"``).
-    """
-    import torch
-
-    if verbose:
-        if random_weights:
-            print(
-                f"[validate_model] creating {label} from config (random weights) "
-                f"for {model_id!r}"
-            )
-        else:
-            print(f"[validate_model] loading {label} for {model_id!r}")
-
-    dtype_kwargs: Dict[str, Any] = {"dtype": dtype} if dtype is not None else {}
-    try:
-        if random_weights:
-            model: torch.nn.Module = auto_cls.from_config(config, **dtype_kwargs)
-        else:
-            try:
-                model = auto_cls.from_pretrained(
-                    model_id, config=config, local_files_only=True, **dtype_kwargs
-                )
-                summary.model_from_cache = True
-            except OSError:
-                model = auto_cls.from_pretrained(model_id, config=config, **dtype_kwargs)
-                summary.model_from_cache = False
-        model = model.to(torch_device)
-        model.eval()
-    except Exception as exc:
-        summary.error_model = str(exc)
-        if not quiet:
-            raise
-        return None
-
-    collected_data.model = model
-    return model
-
-
 def _load_model(
     model_id: str,
     config,
@@ -557,104 +503,60 @@ def _load_model(
     quiet: bool,
     summary: "ValidateSummary",
     collected_data: "ValidateData",
+    *,
+    task: TransformersTask,
 ):
-    """Load (or instantiate with random weights) the CausalLM model."""
-    from transformers import AutoModelForCausalLM
+    """Loads a model for the validation task, preferring cached weights."""
+    if task == "causal-lm":
+        # Validates only the language tower of composite models such as Gemma3.
+        for sub_name in ("text_config", "language_config"):
+            sub = getattr(config, sub_name, None)
+            if sub is not None and hasattr(sub, "num_hidden_layers"):
+                if verbose:
+                    print(
+                        f"[validate_model] using {sub_name} from {type(config).__name__} "
+                        f"for text-only causal LM instantiation"
+                    )
+                config = sub
+                break
 
-    # Multimodal configs (e.g. Gemma3Config) instantiate a *ForConditionalGeneration
-    # wrapper with vision/audio towers when fed to AutoModelForCausalLM. Validating
-    # the text-only causal LM is what we actually want here, so when the config
-    # exposes a text sub-config we instantiate from it directly. This also avoids
-    # tracing the vision tower whose symbolic conv shapes can produce confusing
-    # "negative output size" errors during export.
-    causal_config = config
-    for sub_name in ("text_config", "language_config"):
-        sub = getattr(config, sub_name, None)
-        if sub is not None and hasattr(sub, "num_hidden_layers"):
-            causal_config = sub
-            if verbose:
-                print(
-                    f"[validate_model] using {sub_name} from {type(config).__name__} "
-                    f"for text-only causal LM instantiation"
+    if verbose:
+        label = {
+            "causal-lm": "model",
+            "feature-extraction": "encoder model",
+            "image-classification": "image model",
+        }[task]
+        if random_weights:
+            print(
+                f"[validate_model] creating {label} from config (random weights) "
+                f"for {model_id!r}"
+            )
+        else:
+            print(f"[validate_model] loading {label} for {model_id!r}")
+
+    try:
+        if random_weights:
+            model = load_transformers_model(
+                model_id, config=config, task=task, random_weights=True, dtype=dtype
+            )
+        else:
+            try:
+                model = load_transformers_model(
+                    model_id, config=config, task=task, dtype=dtype, local_files_only=True
                 )
-            break
+                summary.model_from_cache = True
+            except OSError:
+                model = load_transformers_model(model_id, config=config, task=task, dtype=dtype)
+                summary.model_from_cache = False
+        model = model.to(torch_device)
+    except Exception as exc:
+        summary.error_model = str(exc)
+        if not quiet:
+            raise
+        return None
 
-    return _load_auto_model(
-        AutoModelForCausalLM,
-        model_id,
-        causal_config,
-        random_weights,
-        dtype,
-        torch_device,
-        verbose,
-        quiet,
-        summary,
-        collected_data,
-        label="model",
-    )
-
-
-def _load_image_model(
-    model_id: str,
-    config,
-    random_weights: bool,
-    dtype,
-    torch_device,
-    verbose: int,
-    quiet: bool,
-    summary: "ValidateSummary",
-    collected_data: "ValidateData",
-):
-    """Load (or instantiate with random weights) an image-classification model."""
-    from transformers import AutoModelForImageClassification
-
-    return _load_auto_model(
-        AutoModelForImageClassification,
-        model_id,
-        config,
-        random_weights,
-        dtype,
-        torch_device,
-        verbose,
-        quiet,
-        summary,
-        collected_data,
-        label="image model",
-    )
-
-
-def _load_feature_extraction_model(
-    model_id: str,
-    config,
-    random_weights: bool,
-    dtype,
-    torch_device,
-    verbose: int,
-    quiet: bool,
-    summary: "ValidateSummary",
-    collected_data: "ValidateData",
-):
-    """Load (or instantiate with random weights) a bare encoder model via ``AutoModel``.
-
-    Used for "feature-extraction" tasks: encoder-only models such as
-    ``FunnelBaseModel`` / ``BertModel`` that have no task head and do not
-    expose a ``generate`` method.
-    """
-    from transformers import AutoModel
-
-    return _load_auto_model(
-        AutoModel,
-        model_id,
-        config,
-        random_weights,
-        dtype,
-        torch_device,
-        verbose,
-        quiet,
-        summary,
-        collected_data,
-        label="encoder model",
-    )
+    collected_data.model = model
+    return model
 
 
 def _build_image_inputs(config, dtype, torch_device) -> Dict[str, Any]:
@@ -995,9 +897,9 @@ def validate_model(
     1. Loads the model config for *model_id* (cached copy preferred).
     2. Optionally applies *config_overrides* to tweak the architecture
        (e.g. reduce ``num_hidden_layers`` for a faster test).
-    3. Loads the tokeniser and the pretrained model weights — or, when
-       *random_weights* is ``True``, instantiates the model directly from the
-       (potentially modified) config without downloading any weights.
+    3. Loads the tokeniser and uses
+       :func:`~yobx.transformers_model.load_transformers_model` to load the
+       pretrained weights or instantiate the model from the modified config.
     4. Runs :meth:`model.generate` with *prompt* inside an
        :class:`InputObserver <yobx.torch.InputObserver>` context to collect
        real input/output tensors.
@@ -1089,22 +991,29 @@ def validate_model(
     if verbose:
         print(f"[validate_model] detected task: {task!r}")
 
-    if task == "image-classification":
-        # Image classifiers do not use a tokenizer; build pixel_values from config.
-        model = _load_image_model(
-            model_id,
-            config,
-            random_weights,
-            dtype,
-            torch_device,
-            verbose,
-            quiet,
-            summary,
-            collected_data,
-        )
-        if model is None:
+    tokenizer = None
+    if task != "image-classification" and tokenized_inputs is None:
+        tokenizer = _load_tokenizer(model_id, verbose, quiet, summary, config=config)
+        if tokenizer is None:
             return summary, collected_data
 
+    model = _load_model(
+        model_id,
+        config,
+        random_weights,
+        dtype,
+        torch_device,
+        verbose,
+        quiet,
+        summary,
+        collected_data,
+        task=task,
+    )
+    if model is None:
+        return summary, collected_data
+
+    if task == "image-classification":
+        # Image classifiers do not use a tokenizer; build pixel_values from config.
         forward_kwargs = _build_image_inputs(config, dtype, torch_device)
         observer = _capture_inputs_forward(
             model, forward_kwargs, patch, verbose, quiet, summary, collected_data
@@ -1169,27 +1078,6 @@ def validate_model(
         # Encoder-only "base" models (e.g. FunnelBaseModel) use a tokenizer
         # but do not expose ``generate``. Capture inputs via a plain forward
         # pass on the tokenized prompt.
-        if tokenized_inputs is None:
-            tokenizer = _load_tokenizer(model_id, verbose, quiet, summary, config=config)
-            if tokenizer is None:
-                return summary, collected_data
-        else:
-            tokenizer = None
-
-        model = _load_feature_extraction_model(
-            model_id,
-            config,
-            random_weights,
-            dtype,
-            torch_device,
-            verbose,
-            quiet,
-            summary,
-            collected_data,
-        )
-        if model is None:
-            return summary, collected_data
-
         if tokenized_inputs is not None:
             forward_kwargs = {
                 k: (v.to(torch_device) if hasattr(v, "to") else v)
@@ -1252,29 +1140,6 @@ def validate_model(
                 artifact.report.discrepancies = collected_data.discrepancies
             artifact.save_report(collected_data.filename)
 
-        return summary, collected_data
-
-    # --------------------------------------------------------------- tokenizer
-    if tokenized_inputs is None:
-        tokenizer = _load_tokenizer(model_id, verbose, quiet, summary, config=config)
-        if tokenizer is None:
-            return summary, collected_data
-    else:
-        tokenizer = None
-
-    # --------------------------------------------------------------- load model
-    model = _load_model(
-        model_id,
-        config,
-        random_weights,
-        dtype,
-        torch_device,
-        verbose,
-        quiet,
-        summary,
-        collected_data,
-    )
-    if model is None:
         return summary, collected_data
 
     # ---------------------------------------------------------- tokenise prompt / use supplied
