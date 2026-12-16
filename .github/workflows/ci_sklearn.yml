@@ -272,6 +272,7 @@ jobs:
           python -c "import onnx, onnxscript, sklearn, spox"
           python -m unittest discover -s unittests/builder/onnxscript
           python -m unittest discover -s unittests/builder/spox
+          python docs/examples/sklearn/plot_sklearn_compare_builders.py
 
   sklearn_parity_tests:
     name: sklearn parity with skl2onnx
