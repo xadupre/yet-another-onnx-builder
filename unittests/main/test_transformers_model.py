@@ -188,7 +188,10 @@ class TestTransformersModel(ExtTestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(Path(result.stdout.strip()), output)
+                downloaded = Path(result.stdout.strip())
+                self.assertTrue(
+                    downloaded.samefile(output), f"{downloaded} did not match {output}"
+                )
                 for name, data in files.items():
                     self.assertEqual((output / name).read_bytes(), data, name)
             finally:
