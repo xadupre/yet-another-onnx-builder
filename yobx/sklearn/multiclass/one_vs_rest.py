@@ -4,6 +4,7 @@ import numpy as np
 from yobx._onnx_shim import onnx
 from sklearn.multiclass import OneVsRestClassifier
 
+from .. import has_sklearn
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ..sklearn_helper import get_n_expected_outputs
@@ -78,8 +79,6 @@ def sklearn_one_vs_rest_classifier(
             "OneVsRestClassifier with multilabel_ = True is not yet supported."
         )
 
-    itype = g.get_type(X)
-    dtype = tensor_dtype_to_np_dtype(itype)
     classes = estimator.classes_
     emit_proba = len(outputs) > 1
 
@@ -122,18 +121,44 @@ def sklearn_one_vs_rest_classifier(
     if len(pos_probs) == 1:
         # Binary case (single sub-estimator): build [1 - p, p] matrix.
         pos = pos_probs[0]  # shape [n, 1]
-        neg = g.op.Sub(np.array([1], dtype=dtype), pos, name=f"{name}_neg")  # shape [n, 1]
+        pos_dtype = tensor_dtype_to_np_dtype(g.get_type(pos))
+        neg = g.op.Sub(np.array([1], dtype=pos_dtype), pos, name=f"{name}_neg")
         scores = g.op.Concat(neg, pos, axis=1, name=f"{name}_scores")  # [n, 2]
     else:
         # Multiclass: stack positive-class probabilities, then normalise.
         scores = g.op.Concat(*pos_probs, axis=1, name=f"{name}_scores")  # [n, n_classes]
 
     # Normalise rows so they sum to 1.
-    sum_ = g.op.ReduceSum(scores, np.array([1], dtype=np.int64), keepdims=1, name=f"{name}_sum")
+    sum_ = g.op.ReduceSumAnyOpset(scores, axes=[1], keepdims=1, name=f"{name}_sum")
+    # scikit-learn 1.7 stopped dividing rows whose scores sum to zero.
+    if has_sklearn("1.7"):
+        sum_dtype = tensor_dtype_to_np_dtype(g.get_type(sum_))
+        sum_ = g.op.Where(
+            g.op.Equal(sum_, np.array([0], dtype=sum_dtype)),
+            np.array([1], dtype=sum_dtype),
+            sum_,
+            name=f"{name}_safe_sum",
+        )
     proba_norm = g.op.Div(scores, sum_, name=f"{name}_normalize")
 
     # Argmax → label index → class label.
-    label_idx_raw = g.op.ArgMax(proba_norm, axis=1, keepdims=0, name=f"{name}_argmax")
+    label_scores = scores
+    argmax_options = {}
+    # Older scikit-learn versions select the last class in a multiclass tie.
+    if len(pos_probs) > 1 and not has_sklearn("1.8"):
+        if g.main_opset >= 12:
+            argmax_options["select_last_index"] = 1
+        else:
+            label_scores = g.op.Gather(
+                scores,
+                np.arange(len(classes) - 1, -1, -1, dtype=np.int64),
+                axis=1,
+                name=f"{name}_reverse_scores",
+            )
+            classes = classes[::-1]
+    label_idx_raw = g.op.ArgMax(
+        label_scores, axis=1, keepdims=0, name=f"{name}_argmax", **argmax_options
+    )
     label_idx = g.op.Cast(label_idx_raw, to=onnx.TensorProto.INT64, name=f"{name}_cast")
 
     if np.issubdtype(classes.dtype, np.integer):

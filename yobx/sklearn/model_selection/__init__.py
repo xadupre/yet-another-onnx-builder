@@ -8,3 +8,9 @@ def register():
     except ImportError:
         # This was introduced in scikit-learn==1.5
         pass
+
+    try:  # noqa: SIM105
+        from . import fixed_threshold_classifier  # noqa: F401
+    except ImportError:
+        # This was introduced in scikit-learn==1.5
+        pass

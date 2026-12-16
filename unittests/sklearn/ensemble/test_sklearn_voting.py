@@ -5,7 +5,7 @@ Unit tests for the VotingClassifier and VotingRegressor converters.
 import unittest
 import numpy as np
 from sklearn.ensemble import VotingClassifier, VotingRegressor
-from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge
+from sklearn.linear_model import LinearRegression, LogisticRegression, Ridge, SGDClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
@@ -101,6 +101,23 @@ class TestSklearnVotingClassifier(ExtTestCase):
 
     def test_hard_weighted(self):
         self._check_hard(self._X, self._y_multi, weights=[3, 1, 1])
+
+    def test_hard_encoded_labels_follow_member_prediction(self):
+        x = np.arange(6, dtype=np.float32).reshape(-1, 1)
+        model = VotingClassifier(
+            [("sgd", SGDClassifier(loss="modified_huber", random_state=0))], voting="hard"
+        ).fit(x, [10, 10, 20, 20, 30, 30])
+        member = model.estimators_[0]
+        member.coef_[:] = [[1], [2], [-1]]
+        member.intercept_[:] = 0
+        query = np.array([[1], [-1]], dtype=np.float32)
+        np.testing.assert_array_equal(member.predict(query), [1, 2])
+        graph = to_onnx(model, (x[:1],), target_opset=21)
+        expected = model.predict(query)
+        self.assertEqualArray(
+            expected, ExtendedReferenceEvaluator(graph).run(None, {"X": query})[0]
+        )
+        self.assertEqualArray(expected, self.check_ort(graph).run(None, {"X": query})[0])
 
     def test_soft_in_pipeline(self):
         """VotingClassifier (soft) as last step in a Pipeline."""

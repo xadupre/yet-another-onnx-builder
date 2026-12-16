@@ -19,7 +19,11 @@ class GreaterOrEqual(NativeOpKernel):
 class Less(NativeOpKernel):
     """Compares broadcast inputs without narrowing float64 values."""
 
-    def _run(self, a, b):
+    def _run(self, a, b, broadcast=0, axis=None):
+        if broadcast and b.size == 1:
+            b = b.reshape(())
+        elif broadcast and axis is not None:
+            b = b.reshape(b.shape + (1,) * (a.ndim - axis - b.ndim))
         return (np.less(a, b),)
 
 

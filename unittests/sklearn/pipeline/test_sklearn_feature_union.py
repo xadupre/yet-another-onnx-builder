@@ -7,7 +7,7 @@ import numpy as np
 from yobx.ext_test_case import ExtTestCase, requires_sklearn
 from yobx.reference import ExtendedReferenceEvaluator
 from sklearn.pipeline import FeatureUnion, Pipeline
-from sklearn.preprocessing import MinMaxScaler, StandardScaler
+from sklearn.preprocessing import MinMaxScaler, OneHotEncoder, StandardScaler
 from sklearn.linear_model import LogisticRegression
 from yobx.builder.onnxlight import FunctionOptions
 from yobx.sklearn import to_onnx
@@ -15,6 +15,18 @@ from yobx.sklearn import to_onnx
 
 @requires_sklearn("1.4")
 class TestSklearnFeatureUnion(ExtTestCase):
+    def test_feature_union_one_hot_and_scaler(self):
+        x = np.array([[0, 2], [1, 4], [0, 6]], dtype=np.float32)
+        model = FeatureUnion(
+            [("encode", OneHotEncoder(sparse_output=False)), ("scale", StandardScaler())]
+        ).fit(x)
+        onx = to_onnx(model, (x,), target_opset=21)
+        expected = model.transform(x)
+        self.assertEqualArray(
+            expected, ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0], atol=1e-6
+        )
+        self.assertEqualArray(expected, self.check_ort(onx).run(None, {"X": x})[0], atol=1e-6)
+
     def test_feature_union_two_scalers(self):
         X = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9], [10, 11, 12]], dtype=np.float32)
         fu = FeatureUnion([("std", StandardScaler()), ("mm", MinMaxScaler())])

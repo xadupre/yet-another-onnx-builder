@@ -10,33 +10,6 @@ from ..register import get_sklearn_converter, register_sklearn_converter
 from ..sklearn_helper import get_n_expected_outputs
 
 
-def _label_to_class_index(
-    g: GraphBuilderExtendedProtocol, label: str, classes_arr: np.ndarray, name: str
-) -> str:
-    """
-    Maps a tensor of class labels to class indices ``0 … C-1`` by broadcasting
-    comparison against the ``classes_`` constant.
-
-    Each predicted label must be present in *classes_arr* exactly once.
-    The result is the argmax of the one-hot-like boolean row, which equals the
-    position of the matching class.
-
-    :param g: graph builder
-    :param label: name of the ``(N,)`` label tensor
-    :param classes_arr: 1-D numpy array of class values (int64 or string)
-    :param name: node name prefix
-    :return: name of the ``(N,)`` int64 class-index tensor
-    """
-    # Reshape label to (N, 1) for broadcasting.
-    label_2d = g.op.Reshape(label, np.array([-1, 1], dtype=np.int64), name=f"{name}_reshape")
-    # equal: (N, C) bool — True where label[i] == classes_[j]
-    equal = g.op.Equal(label_2d, classes_arr, name=f"{name}_equal")
-    # Cast to int64 and argmax over class axis → (N,) class indices.
-    equal_int = g.op.Cast(equal, to=onnx.TensorProto.INT64, name=f"{name}_cast_eq")
-    idx = g.op.ArgMax(equal_int, axis=1, keepdims=0, name=f"{name}_argmax_eq")
-    return idx
-
-
 def _build_label_output(
     g: GraphBuilderExtendedProtocol,
     winner_idx: str,
@@ -185,7 +158,7 @@ def sklearn_voting_classifier(
 
         X ──[sub-est 0]──► label_0 (N,)
         X ──[sub-est 1]──► label_1 (N,)
-          label_to_index ──► idx_0 (N,), idx_1 (N,)
+          (members predict encoded indices 0 … C-1)
               OneHot ──► votes_0 (N, C), votes_1 (N, C)
                   Add ──► total_votes (N, C)
                       ArgMax(axis=1) ──Cast──Gather(classes_) ──► label
@@ -217,11 +190,6 @@ def sklearn_voting_classifier(
     # weights of the estimators not dropped (`estimators_` excludes "drop")
     weights: Optional[List] = estimator._weights_not_none
     emit_proba = len(outputs) > 1
-
-    if np.issubdtype(classes.dtype, np.integer):
-        classes_arr = classes.astype(np.int64)
-    else:
-        classes_arr = np.array(classes.astype(str))
 
     # ------------------------------------------------------------------
     # Soft voting
@@ -296,8 +264,8 @@ def sklearn_voting_classifier(
         fct = get_sklearn_converter(type(sub_est))
         fct(g, sts, sub_outputs_i, sub_est, X, name=sub_name)
 
-        # Map sub_label (class value) → class index (0 … C-1).
-        class_idx = _label_to_class_index(g, sub_label, classes_arr, sub_name)
+        # VotingClassifier fits its members on label-encoded targets (0 … C-1).
+        class_idx = sub_label
         class_idx_i64 = g.op.Cast(
             class_idx, to=onnx.TensorProto.INT64, name=f"{sub_name}_cast_cidx"
         )

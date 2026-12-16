@@ -18,7 +18,7 @@ class TestNativeDtypeKernels(unittest.TestCase):
             if op == "NonZero"
             else (
                 TensorProto.BOOL
-                if op in {"LessOrEqual", "IsInf"}
+                if op in {"Less", "LessOrEqual", "IsInf"}
                 else helper.np_dtype_to_tensor_dtype(inputs[0].dtype)
             )
         )
@@ -305,6 +305,12 @@ class TestNativeDtypeKernels(unittest.TestCase):
             got = self.evaluate("LessOrEqual", x, y)
             self.assert_tensor_equal(got, numpy.less_equal(x, y))
             self.assertFalse(got[0, 0])
+
+    def test_less_legacy_broadcast_axis(self):
+        x = numpy.arange(6, dtype=numpy.float64).reshape(2, 3)
+        y = numpy.array([1.0, 5.0])
+        got = self.evaluate("Less", x, y, opset=6, attributes={"broadcast": 1, "axis": 0})
+        self.assert_tensor_equal(got, x < y[:, None])
 
     def test_min_max_bfloat16_variadic_nan_broadcast(self):
         x = numpy.array([[1], [numpy.nan], [-4]], dtype=ml_dtypes.bfloat16)

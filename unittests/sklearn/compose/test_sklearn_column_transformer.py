@@ -9,7 +9,7 @@ from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import train_test_split
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import MinMaxScaler, StandardScaler
+from sklearn.preprocessing import MinMaxScaler, OneHotEncoder, StandardScaler
 from sklearn.tree import DecisionTreeClassifier
 from yobx.ext_test_case import ExtTestCase, requires_sklearn
 from yobx.reference import ExtendedReferenceEvaluator
@@ -18,6 +18,16 @@ from yobx.sklearn import to_onnx, ConvertOptions
 
 @requires_sklearn("1.4")
 class TestSklearnColumnTransformer(ExtTestCase):
+    def test_column_transformer_one_hot_and_passthrough(self):
+        x = np.array([[0, -0.5], [1, 0.25], [0, 0.75]], dtype=np.float32)
+        model = ColumnTransformer(
+            [("encode", OneHotEncoder(sparse_output=False), [0])], remainder="passthrough"
+        ).fit(x)
+        onx = to_onnx(model, (x,), target_opset=21)
+        expected = model.transform(x)
+        self.assertEqualArray(expected, ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0])
+        self.assertEqualArray(expected, self.check_ort(onx).run(None, {"X": x})[0])
+
     def test_column_transformer_scaler_and_passthrough(self):
         X = np.array(
             [[1, 2, 3, 4], [5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16]], dtype=np.float32

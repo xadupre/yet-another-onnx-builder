@@ -105,6 +105,23 @@ class TestTfidfTransformer(ExtTestCase):
         ort_result = sess.run(None, {"X": X})[0]
         self.assertEqualArray(expected, ort_result, atol=1e-5)
 
+    def test_tfidf_sublinear_tf_without_where(self):
+        from sklearn.feature_extraction.text import TfidfTransformer
+        from yobx.sklearn import to_onnx
+
+        x = np.array([[0, 0.25, 3], [2, 0, 0]], dtype=np.float64)
+        model = TfidfTransformer(norm=None, use_idf=False, sublinear_tf=True).fit(x)
+        expected = model.transform(x).toarray()
+        for opset in (7, 8):
+            with self.subTest(opset=opset):
+                onx = to_onnx(model, (x[:1],), target_opset=opset)
+                self.assertNotIn("Where", [node.op_type for node in onx.graph.node])
+                actual = ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0]
+                self.assertEqualArray(expected, actual, atol=1e-10)
+                self.assertEqualArray(
+                    expected, self.check_ort(onx).run(None, {"X": x})[0], atol=1e-10
+                )
+
     def test_tfidf_norm_l1(self):
         """norm='l1' normalisation."""
         from sklearn.feature_extraction.text import TfidfTransformer

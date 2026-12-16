@@ -2,17 +2,51 @@
 Unit tests for the TunedThresholdClassifierCV converter.
 """
 
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
+from sklearn.svm import LinearSVC
 
 from yobx.ext_test_case import ExtTestCase, requires_sklearn
 from yobx.reference import ExtendedReferenceEvaluator
 from yobx.sklearn import to_onnx
+
+
+class TestModelSelectionRegistration(unittest.TestCase):
+    def test_optional_imports_are_independent(self):
+        source = (
+            Path(__file__).resolve().parents[3] / "yobx/sklearn/model_selection/__init__.py"
+        ).read_text(encoding="utf-8")
+        modules = ("tuned_threshold_classifier_cv", "fixed_threshold_classifier")
+        for failing in modules:
+            with self.subTest(failing=failing), tempfile.TemporaryDirectory() as directory:
+                package = Path(directory) / "test_model_selection"
+                package.mkdir()
+                (package / "__init__.py").write_text(source, encoding="utf-8")
+                for module in ("grid_search", "halving_search", "random_search", *modules):
+                    content = "raise ImportError('unavailable')\n" if module == failing else ""
+                    (package / f"{module}.py").write_text(content, encoding="utf-8")
+                successful = next(module for module in modules if module != failing)
+                subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        (
+                            "import sys, test_model_selection as p; p.register(); "
+                            f"assert 'test_model_selection.{successful}' in sys.modules"
+                        ),
+                    ],
+                    cwd=directory,
+                    check=True,
+                )
 
 
 @requires_sklearn("1.5")
@@ -93,6 +127,95 @@ class TestSklearnTunedThresholdClassifierCV(ExtTestCase):
         clf = TunedThresholdClassifierCV(base, cv="prefit", refit=False)
         clf.fit(X64, self._y)
         self._check_classifier(clf, X64, dtypes=(np.float64,))
+
+
+@requires_sklearn("1.5")
+class TestSklearnFixedThresholdClassifier(ExtTestCase):
+    @requires_sklearn("1.6")
+    def test_prefit_estimator_without_fitting_wrapper(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.linspace(-2, 2, 41, dtype=np.float64).reshape(-1, 1)
+        base = LogisticRegression().fit(x, (x[:, 0] > 0).astype(np.int64))
+        model = FixedThresholdClassifier(base, threshold=0.7)
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        for actual in (
+            ExtendedReferenceEvaluator(onx).run(None, {"X": x}),
+            self.check_ort(onx).run(None, {"X": x}),
+        ):
+            self.assertEqualArray(model.predict(x), actual[0])
+            self.assertEqualArray(model.predict_proba(x), actual[1], atol=1e-10)
+
+    def test_integer_input_decision_threshold(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.arange(-12, 13, dtype=np.int64).reshape(-1, 1)
+        model = FixedThresholdClassifier(
+            LinearSVC(random_state=0), threshold=0.5, response_method="decision_function"
+        ).fit(x, (x[:, 0] > 0).astype(np.int64))
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        expected = model.predict(x)
+        self.assertEqualArray(expected, ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0])
+        self.assertEqualArray(expected, self.check_ort(onx).run(None, {"X": x})[0])
+
+    def test_decision_only_unregistered_estimator(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        class CustomLinearSVC(LinearSVC):
+            pass
+
+        x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
+        model = FixedThresholdClassifier(
+            CustomLinearSVC(), response_method="decision_function"
+        ).fit(x, (x[:, 0] > 0).astype(np.int64))
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        self.assertEqual(len(onx.proto.graph.output), 1)
+        self.assertEqualArray(
+            model.predict(x), ExtendedReferenceEvaluator(onx).run(None, {"X": x})[0]
+        )
+        self.assertEqualArray(model.predict(x), self.check_ort(onx).run(None, {"X": x})[0])
+
+    def test_auto_probability_threshold(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.linspace(-2, 2, 41, dtype=np.float64).reshape(-1, 1)
+        model = FixedThresholdClassifier(LogisticRegression(), threshold=0.7, pos_label=0).fit(
+            x, (x[:, 0] > 0).astype(np.int64)
+        )
+        onx = to_onnx(model, (x[:1],), target_opset=21)
+        for actual in (
+            ExtendedReferenceEvaluator(onx).run(None, {"X": x}),
+            self.check_ort(onx).run(None, {"X": x}),
+        ):
+            self.assertEqualArray(model.predict(x), actual[0])
+            self.assertEqualArray(model.predict_proba(x), actual[1], atol=1e-10)
+
+    def test_explicit_decision_threshold_and_positive_label(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
+        x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
+        y = (x[:, 0] > 0).astype(np.int64)
+        for base in (LogisticRegression(), LinearSVC()):
+            for pos_label in (0, 1):
+                with self.subTest(base=type(base).__name__, pos_label=pos_label):
+                    model = FixedThresholdClassifier(
+                        base,
+                        threshold=0.5,
+                        response_method="decision_function",
+                        pos_label=pos_label,
+                    ).fit(x, y)
+                    onx = to_onnx(model, (x[:1],), target_opset=21)
+                    for actual in (
+                        ExtendedReferenceEvaluator(onx).run(None, {"X": x}),
+                        self.check_ort(onx).run(None, {"X": x}),
+                    ):
+                        self.assertEqualArray(model.predict(x), actual[0])
+                        if len(actual) > 1:
+                            self.assertEqualArray(
+                                model.predict_proba(x).astype(actual[1].dtype),
+                                actual[1],
+                                atol=1e-5,
+                            )
 
 
 if __name__ == "__main__":

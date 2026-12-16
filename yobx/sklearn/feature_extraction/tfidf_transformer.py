@@ -63,9 +63,24 @@ def sklearn_tfidf_transformer(
         zero = np.array(0, dtype=dtype)
         one = np.array(1, dtype=dtype)
         gt_zero = g.op.Greater(tf, zero, name=f"{name}_gt_zero")
-        log_tf = g.op.Log(tf, name=f"{name}_log")
-        log1p_tf = g.op.Add(log_tf, one, name=f"{name}_log1p")
-        tf = g.op.Where(gt_zero, log1p_tf, zero, name=f"{name}_sublinear_tf")
+        if g.get_opset("") < 9:
+            is_zero = g.op.Not(gt_zero, name=f"{name}_is_zero")
+            safe_tf = g.op.Add(
+                tf,
+                g.op.Cast(is_zero, to=itype, name=f"{name}_zero_float"),
+                name=f"{name}_safe_tf",
+            )
+            log_tf = g.op.Log(safe_tf, name=f"{name}_log")
+            log1p_tf = g.op.Add(log_tf, one, name=f"{name}_log1p")
+            tf = g.op.Mul(
+                log1p_tf,
+                g.op.Cast(gt_zero, to=itype, name=f"{name}_positive_float"),
+                name=f"{name}_sublinear_tf",
+            )
+        else:
+            log_tf = g.op.Log(tf, name=f"{name}_log")
+            log1p_tf = g.op.Add(log_tf, one, name=f"{name}_log1p")
+            tf = g.op.Where(gt_zero, log1p_tf, zero, name=f"{name}_sublinear_tf")
 
     # Step 2 – IDF weighting: tf = tf * idf_
     if estimator.use_idf:

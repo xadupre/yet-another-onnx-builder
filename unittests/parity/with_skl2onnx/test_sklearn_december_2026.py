@@ -184,6 +184,18 @@ class TestSklearnDecember2026(ExtTestCase):
                                 self.assertEqual(actual[0].dtype, expected.dtype)
                                 np.testing.assert_array_equal(actual[0], expected)
 
+    def test_label_binarizer_single_class_indicator_values(self):
+        # onnx/sklearn-onnx#1355
+        x = np.array([7, 7, 7], dtype=np.int64)
+        query = np.array([7, 8, 7], dtype=np.int64)
+        for positive, negative in ((1, 0), (5, -2)):
+            with self.subTest(positive=positive, negative=negative):
+                model = LabelBinarizer(pos_label=positive, neg_label=negative).fit(x)
+                _, results = self._run_model(model, x[:1], query)
+                for backend, actual in results:
+                    with self.subTest(backend=backend):
+                        np.testing.assert_array_equal(actual[0], model.transform(query))
+
     def test_label_binarizer_unsigned_integer_extremes(self):
         for dtype, values in (
             (np.uint32, [0, 2**31, 2**32 - 1]),

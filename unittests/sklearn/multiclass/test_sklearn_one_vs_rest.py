@@ -24,6 +24,39 @@ class TestSklearnOneVsRestClassifier(ExtTestCase):
     _X_multi = np.array([[1, 2], [3, 4], [5, 6], [7, 8], [2, 3], [4, 5]], dtype=np.float32)
     _y_multi = np.array([0, 0, 1, 1, 2, 2])
 
+    def test_tree_zero_scores_and_old_opset(self):
+        for dtype in (np.float32, np.float64):
+            x = np.eye(3, dtype=dtype)
+            model = OneVsRestClassifier(DecisionTreeClassifier(random_state=0)).fit(
+                x, [10, 20, 30]
+            )
+            query = np.vstack([x, np.zeros((1, 3), dtype=dtype)])
+            with np.errstate(invalid="ignore"):
+                expected_proba = model.predict_proba(query)
+            for opset in (11, 22):
+                with self.subTest(dtype=dtype, opset=opset):
+                    graph = to_onnx(model, (x[:1],), target_opset=opset)
+                    for actual in (
+                        ExtendedReferenceEvaluator(graph).run(None, {"X": query}),
+                        self.check_ort(graph).run(None, {"X": query}),
+                    ):
+                        self.assertEqualArray(model.predict(query), actual[0])
+                        self.assertEqualArray(
+                            expected_proba.astype(actual[1].dtype), actual[1], atol=1e-6
+                        )
+
+    def test_binary_tree_float64_with_legacy_opset(self):
+        x = self._X_bin.astype(np.float64)
+        model = OneVsRestClassifier(DecisionTreeClassifier(random_state=0)).fit(x, self._y_bin)
+        graph = to_onnx(model, (x[:1],), target_opset=11)
+        expected = model.predict_proba(x).astype(np.float32)
+        for actual in (
+            ExtendedReferenceEvaluator(graph).run(None, {"X": x}),
+            self.check_ort(graph).run(None, {"X": x}),
+        ):
+            self.assertEqualArray(model.predict(x), actual[0])
+            self.assertEqualArray(expected, actual[1])
+
     def test_binary_logistic_regression(self):
         """OVR wrapping binary LogisticRegression."""
         clf = OneVsRestClassifier(LogisticRegression(max_iter=200))

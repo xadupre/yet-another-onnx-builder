@@ -363,6 +363,10 @@ def sklearn_isolation_forest(
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
 
     itype = g.get_type(X)
+    if itype not in (onnx.TensorProto.FLOAT, onnx.TensorProto.DOUBLE):
+        # sklearn converts integer inputs to float32 before traversing the trees.
+        X = g.op.Cast(X, to=onnx.TensorProto.FLOAT, name=f"{name}_input_float")
+        itype = onnx.TensorProto.FLOAT
     ml_opset = g.get_opset("ai.onnx.ml")
     n_estimators = estimator.n_estimators
     estimators = estimator.estimators_
@@ -421,12 +425,19 @@ def sklearn_isolation_forest(
         avg_depth = avg_depth_flat
 
     # score = 2^(-avg_depth / normalization) = exp(avg_depth * (-log(2) / normalization))
-    scale = np_dtype(-np.log(2.0) / normalization)
-    exponent = g.op.Mul(avg_depth, np.array([scale], dtype=np_dtype), name=f"{name}_scale")
-    score = g.op.Exp(exponent, name=f"{name}_exp")
-
-    # score_samples = -score
-    score_samples = g.op.Neg(score, name=f"{name}_score_samples")
+    if normalization == 0:
+        # sklearn defines the anomaly score as -0.5 when max_samples_ is one,
+        # even if warm_start retained trees trained with more samples.
+        score_samples = g.op.Add(
+            g.op.Mul(avg_depth, np.array([0], dtype=np_dtype)),
+            np.array([-0.5], dtype=np_dtype),
+            name=f"{name}_score_samples",
+        )
+    else:
+        scale = np_dtype(-np.log(2.0) / normalization)
+        exponent = g.op.Mul(avg_depth, np.array([scale], dtype=np_dtype), name=f"{name}_scale")
+        score = g.op.Exp(exponent, name=f"{name}_exp")
+        score_samples = g.op.Neg(score, name=f"{name}_score_samples")
 
     # decision_function = score_samples - offset_
     offset_arr = np.array([offset], dtype=np_dtype)
