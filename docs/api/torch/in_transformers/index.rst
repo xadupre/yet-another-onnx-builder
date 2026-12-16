@@ -13,3 +13,4 @@ yobx.torch.in_transformers
     register
     models/index
     classes/index
+    builders/index

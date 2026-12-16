@@ -1,0 +1,274 @@
+"""
+Provides :class:`BlockBuilder`, the base class assembling a causal language
+model block by block into an existing
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
+
+Unlike the other export strategies, nothing is traced: the builder reads the
+loaded weights and appends one ONNX subgraph per Transformer block, the same
+way mbext (``modelbuilder``) does.
+"""
+
+from typing import List, Optional, Tuple
+
+import numpy as np
+import torch
+from onnx_light.onnx import TensorProto
+
+from ....builder.onnxlight import OnnxLightGraphBuilder
+from ...torch_helper import to_numpy, torch_dtype_to_onnx_dtype
+from ..classes.llama_attention import _apply_rope, _repeat_kv, _standard_attention
+from .quantization import QUANTIZATION_BITS, quantize_matmul_nbits
+
+
+class BlockBuilder:
+    """
+    Appends a decoder-only causal language model to an existing builder.
+
+    The produced graph takes INT64 ``input_ids``, ``attention_mask`` and
+    ``position_ids`` and one ``past_key_values.<i>.key`` /
+    ``past_key_values.<i>.value`` pair per layer; it returns ``logits`` and
+    ``present.<i>.key`` / ``present.<i>.value``. :attr:`cache_bindings`
+    pairs every past input with its present output.
+
+    Subclasses implement :meth:`build` for one architecture.
+
+    :param builder: builder receiving the nodes, its main opset must be >= 18
+    :param model: model in evaluation mode, its dtype gives the activation type
+        (float32, float16 or bfloat16)
+    :param quantization: None (no quantization), ``"int2"``, ``"int4"`` or ``"int8"``,
+        linear layers then use ``com.microsoft.MatMulNBits`` with weights
+        quantized symmetrically by blocks along the input dimension
+    :param block_size: quantization block size
+    """
+
+    def __init__(
+        self,
+        builder: OnnxLightGraphBuilder,
+        model: torch.nn.Module,
+        quantization: Optional[str] = None,
+        block_size: int = 32,
+    ):
+        if builder.main_opset < 18:
+            raise ValueError("Block export requires ONNX opset 18 or newer.")
+        if model.training:
+            raise ValueError("Block export requires an evaluation-mode model.")
+        dtype = next(model.parameters()).dtype
+        if dtype not in (torch.float32, torch.float16, torch.bfloat16):
+            raise NotImplementedError(f"Block export does not support {dtype}.")
+        if quantization is not None and quantization not in QUANTIZATION_BITS:
+            raise ValueError(
+                f"Unexpected quantization={quantization!r}, "
+                f"expected None or one of {sorted(QUANTIZATION_BITS)}."
+            )
+        if quantization is not None:
+            if builder.opsets.get("com.microsoft", 1) != 1:
+                raise ValueError("MatMulNBits requires opset 1 of domain 'com.microsoft'.")
+            builder.set_opset("com.microsoft", 1)
+        self.builder = builder
+        self.model = model
+        self.torch_dtype = dtype
+        self.dtype = torch_dtype_to_onnx_dtype(dtype)
+        self.quantization = quantization
+        self.block_size = block_size
+        self.cache_bindings: List[Tuple[str, str]] = []
+
+    def initializer(self, name: str, value: torch.Tensor) -> str:
+        """Adds a weight as an initializer and returns its name."""
+        return self.builder.make_initializer(name, to_numpy(value.detach()))
+
+    def linear(self, x: str, layer: torch.nn.Linear, name: str) -> str:
+        """Appends a linear projection, quantized if :attr:`quantization` is set."""
+        g = self.builder
+        if self.quantization is None:
+            x = g.op.MatMul(x, g.make_initializer(f"{name}.weight", to_numpy(layer.weight).T))
+        else:
+            bits = QUANTIZATION_BITS[self.quantization]
+            n, k = layer.weight.shape
+            packed, scales = quantize_matmul_nbits(
+                to_numpy(layer.weight.float()), bits, self.block_size
+            )
+            shape = (*g.get_shape(x)[:-1], n)
+            x = g.op.MatMulNBits(
+                x,
+                g.make_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
+                g.make_initializer(
+                    f"{name}.weight_scale",
+                    to_numpy(torch.from_numpy(scales).to(self.torch_dtype)),
+                ),
+                domain="com.microsoft",
+                K=k,
+                N=n,
+                bits=bits,
+                block_size=self.block_size,
+            )
+            # The contrib operator has no native shape inference.
+            g.set_type(x, self.dtype)
+            g.set_shape(x, shape)
+        if layer.bias is not None:
+            x = g.op.Add(x, self.initializer(f"{name}.bias", layer.bias))
+        return x
+
+    def rms_norm(self, x: str, weight: torch.Tensor, eps: float, name: str) -> str:
+        """Appends an RMS normalization computed in float32."""
+        g = self.builder
+        x32 = g.op.Cast(x, to=TensorProto.FLOAT) if self.dtype != TensorProto.FLOAT else x
+        variance = g.op.ReduceMean(g.op.Mul(x32, x32), np.array([-1], dtype=np.int64))
+        denom = g.op.Sqrt(g.op.Add(variance, np.array(eps, dtype=np.float32)))
+        norm = g.op.Div(x32, denom)
+        if self.dtype != TensorProto.FLOAT:
+            norm = g.op.Cast(norm, to=self.dtype)
+        return g.op.Mul(norm, self.initializer(f"{name}.weight", weight))
+
+    def rotary_embeddings(
+        self, position_ids: str, inv_freq: torch.Tensor, scaling: float = 1.0
+    ) -> Tuple[str, str]:
+        """Computes the cosine and sine shared by every layer."""
+        g = self.builder
+        positions = g.op.Cast(
+            g.op.Unsqueeze(position_ids, np.array([-1], dtype=np.int64)), to=TensorProto.FLOAT
+        )
+        freqs = g.op.Mul(positions, self.initializer("rotary.inv_freq", inv_freq.float()))
+        embedding = g.op.Concat(freqs, freqs, axis=-1)
+        cos, sin = g.op.Cos(embedding), g.op.Sin(embedding)
+        if scaling != 1.0:
+            factor = np.array(scaling, dtype=np.float32)
+            cos, sin = g.op.Mul(cos, factor), g.op.Mul(sin, factor)
+        axes = np.array([1], dtype=np.int64)
+        return (
+            g.op.Unsqueeze(g.op.Cast(cos, to=self.dtype), axes),
+            g.op.Unsqueeze(g.op.Cast(sin, to=self.dtype), axes),
+        )
+
+    def causal_mask(self, past: str, attention_mask: str) -> str:
+        """Combines the causal mask with the padding mask into an additive mask."""
+        g = self.builder
+        past_len = g.op.Gather(g.op.Shape(past), np.array(2, dtype=np.int64))
+        total_len = g.op.Gather(g.op.Shape(attention_mask), np.array(1, dtype=np.int64))
+        one = np.array(1, dtype=np.int64)
+        query = g.op.Range(past_len, total_len, one)
+        key = g.op.Range(np.array(0, dtype=np.int64), total_len, one)
+        causal = g.op.LessOrEqual(key, g.op.Unsqueeze(query, np.array([1], dtype=np.int64)))
+        visible = g.op.Cast(attention_mask, to=TensorProto.BOOL)
+        mask = g.op.And(causal, g.op.Unsqueeze(visible, np.array([1, 2], dtype=np.int64)))
+        mask = g.op.Where(
+            mask,
+            np.array(0, dtype=np.float32),
+            np.array(torch.finfo(self.torch_dtype).min, dtype=np.float32),
+        )
+        return g.op.Cast(mask, to=self.dtype) if self.dtype != TensorProto.FLOAT else mask
+
+    def split_heads(self, x: str, heads: int, head_dim: int) -> str:
+        """Reshapes ``(batch, seq, heads * head_dim)`` into ``(batch, heads, seq, head_dim)``."""
+        g = self.builder
+        x = g.op.Reshape(x, np.array([0, 0, heads, head_dim], dtype=np.int64))
+        return g.op.Transpose(x, perm=[0, 2, 1, 3])
+
+    def grouped_query_attention(
+        self,
+        x: str,
+        projections: Tuple[torch.nn.Linear, torch.nn.Linear, torch.nn.Linear, torch.nn.Linear],
+        heads: int,
+        kv_heads: int,
+        head_dim: int,
+        scaling: float,
+        cos: str,
+        sin: str,
+        mask: str,
+        past: Tuple[str, str],
+        name: str,
+    ) -> Tuple[str, Tuple[str, str]]:
+        """
+        Appends rotary self-attention with a key/value cache.
+
+        :param projections: query, key, value and output projections
+        :return: the projected output and the present key and value
+        """
+        g = self.builder
+        q_proj, k_proj, v_proj, o_proj = projections
+        query = self.split_heads(self.linear(x, q_proj, f"{name}.q_proj"), heads, head_dim)
+        key = self.split_heads(self.linear(x, k_proj, f"{name}.k_proj"), kv_heads, head_dim)
+        value = self.split_heads(self.linear(x, v_proj, f"{name}.v_proj"), kv_heads, head_dim)
+        query = _apply_rope(g, query, cos, sin, head_dim, name)
+        key = _apply_rope(g, key, cos, sin, head_dim, name)
+        key = g.op.Concat(past[0], key, axis=2)
+        value = g.op.Concat(past[1], value, axis=2)
+        groups = heads // kv_heads
+        output = _standard_attention(
+            g,
+            query,
+            _repeat_kv(g, key, groups, kv_heads, head_dim, name),
+            _repeat_kv(g, value, groups, kv_heads, head_dim, name),
+            mask,
+            scaling,
+            self.dtype,
+            name,
+        )
+        output = g.op.Reshape(
+            g.op.Transpose(output, perm=[0, 2, 1, 3]),
+            np.array([0, 0, heads * head_dim], dtype=np.int64),
+        )
+        return self.linear(output, o_proj, f"{name}.o_proj"), (key, value)
+
+    def swiglu_mlp(
+        self,
+        x: str,
+        gate_proj: torch.nn.Linear,
+        up_proj: torch.nn.Linear,
+        down_proj: torch.nn.Linear,
+        name: str,
+    ) -> str:
+        """
+        Appends ``down_proj(silu(gate_proj(x)) * up_proj(x))``.
+        SiLU is computed in float32 and rounded once, as torch does for half types.
+        """
+        g = self.builder
+        gate = self.linear(x, gate_proj, f"{name}.gate_proj")
+        up = self.linear(x, up_proj, f"{name}.up_proj")
+        if self.dtype != TensorProto.FLOAT:
+            gate32 = g.op.Cast(gate, to=TensorProto.FLOAT)
+            silu = g.op.Cast(g.op.Mul(gate32, g.op.Sigmoid(gate32)), to=self.dtype)
+        else:
+            silu = g.op.Mul(gate, g.op.Sigmoid(gate))
+        gated = g.op.Mul(silu, up)
+        return self.linear(gated, down_proj, f"{name}.down_proj")
+
+    def make_inputs(self, num_layers: int, kv_heads: int, head_dim: int) -> List[Tuple[str, str]]:
+        """Declares the token inputs and the past key/value inputs, returns the latter."""
+        g = self.builder
+        g.make_tensor_input("input_ids", TensorProto.INT64, ("batch", "sequence"))
+        g.make_tensor_input("attention_mask", TensorProto.INT64, ("batch", "total_sequence"))
+        g.make_tensor_input("position_ids", TensorProto.INT64, ("batch", "sequence"))
+        past = []
+        for i in range(num_layers):
+            names = (f"past_key_values.{i}.key", f"past_key_values.{i}.value")
+            for name in names:
+                g.make_tensor_input(
+                    name, self.dtype, ("batch", kv_heads, "past_sequence", head_dim)
+                )
+            past.append(names)
+        return past
+
+    def make_outputs(
+        self,
+        logits: str,
+        vocab_size: int,
+        past: List[Tuple[str, str]],
+        present: List[Tuple[str, str]],
+        kv_heads: int,
+        head_dim: int,
+    ):
+        """Declares ``logits`` and the present key/value outputs."""
+        g = self.builder
+        g.op.Identity(logits, outputs=["logits"])
+        g.make_tensor_output("logits", self.dtype, ("batch", "sequence", vocab_size))
+        shape = ("batch", kv_heads, "total_sequence", head_dim)
+        for i, (past_names, tensors) in enumerate(zip(past, present)):
+            for past_name, tensor, kind in zip(past_names, tensors, ("key", "value")):
+                output = f"present.{i}.{kind}"
+                g.op.Identity(tensor, outputs=[output])
+                g.make_tensor_output(output, self.dtype, shape)
+                self.cache_bindings.append((past_name, output))
+
+    def build(self) -> None:
+        """Appends the whole model to :attr:`builder`."""
+        raise NotImplementedError(f"{type(self).__name__} must implement build.")

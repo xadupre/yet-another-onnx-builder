@@ -9,6 +9,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - PyTorch ONNX export can capture a full graph from a static inference sample
   with `ExportOptions(strategy="compile")` or `yobx.torch.compile_for_onnx`.
+- `ExportOptions(strategy="block")` builds a Transformers `LlamaForCausalLM`
+  (such as `arnir0/Tiny-LLM`) layer by layer with the onnx-light builder,
+  without tracing, with a key/value cache bound for native generation;
+  `yobx.torch.in_transformers.builders.build_block_model` adds int2/int4/int8
+  `MatMulNBits` quantization.
 - `python -m yobx export` converts trusted serialized scikit-learn estimators
   and PyTorch modules, or models defined in Python files, to ONNX.
   `python -m yobx architecture` produces descriptive, non-executable ONNX graphs
