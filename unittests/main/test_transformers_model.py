@@ -1,0 +1,192 @@
+import json
+import os
+import subprocess
+import sys
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Thread
+from urllib.parse import urlsplit
+
+from yobx._command_lines_parser import main
+from yobx.ext_test_case import ExtTestCase, requires_torch, requires_transformers
+from yobx.transformers_model import load_transformers_model
+
+
+class TestTransformersModel(ExtTestCase):
+    @requires_torch("2.0")
+    @requires_transformers("5.0")
+    def test_load_pretrained_with_fewer_layers(self):
+        import torch
+        from transformers import GPT2Config, GPT2LMHeadModel
+
+        model = GPT2LMHeadModel(GPT2Config(n_layer=3, n_head=2, n_embd=8, vocab_size=16))
+        with TemporaryDirectory() as folder:
+            model.save_pretrained(folder)
+            reduced = load_transformers_model(
+                Path(folder), num_hidden_layers=2, local_files_only=True
+            )
+        self.assertIsInstance(reduced, GPT2LMHeadModel)
+        self.assertFalse(reduced.training)
+        self.assertEqual(len(reduced.transformer.h), 2)
+        retained = {
+            name: tensor for name, tensor in model.state_dict().items() if ".h.2." not in name
+        }
+        torch.testing.assert_close(reduced.state_dict(), retained)
+
+    @requires_torch("2.0")
+    @requires_transformers("5.0")
+    def test_load_random_from_config_only(self):
+        from transformers import GPT2Config, GPT2LMHeadModel
+
+        config = GPT2Config(
+            n_layer=1, n_head=2, n_embd=8, vocab_size=16, architectures=["GPT2LMHeadModel"]
+        )
+        with TemporaryDirectory() as folder:
+            config.save_pretrained(folder)
+            model = load_transformers_model(folder, random_weights=True, num_hidden_layers=2)
+            output = StringIO()
+            with redirect_stdout(output):
+                main(
+                    [
+                        "load-transformers",
+                        "-m",
+                        folder,
+                        "--random-weights",
+                        "--num-hidden-layers",
+                        "2",
+                    ]
+                )
+        self.assertIsInstance(model, GPT2LMHeadModel)
+        self.assertEqual(len(model.transformer.h), 2)
+        self.assertIn("Loaded GPT2LMHeadModel", output.getvalue())
+
+    def test_download_rejects_depth_override(self):
+        error = StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as exc:
+            main(
+                [
+                    "load-transformers",
+                    "-m",
+                    "test/model",
+                    "--download-only",
+                    "out",
+                    "--num-hidden-layers",
+                    "2",
+                ]
+            )
+        self.assertEqual(exc.exception.code, 2)
+        self.assertIn("--num-hidden-layers cannot be used with --download-only", error.getvalue())
+
+    @unittest.skipUnless(find_spec("huggingface_hub"), "Requires huggingface_hub")
+    def test_download_snapshot_without_loading_model(self):
+        files = {
+            "config.json": b'{"model_type":"gpt2"}',
+            "model.safetensors.index.json": json.dumps(
+                {
+                    "weight_map": {
+                        "a": "model-00001-of-00002.safetensors",
+                        "b": "model-00002-of-00002.safetensors",
+                    }
+                }
+            ).encode(),
+            "model-00001-of-00002.safetensors": b"first shard (not loadable as tensors)",
+            "model-00002-of-00002.safetensors": b"second shard (not loadable as tensors)",
+        }
+        sha = "a" * 40
+        repo_id = "test/model"
+        revision = "test-tag"
+
+        class HubHandler(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.respond(send_body=False)
+
+            def do_GET(self):
+                self.respond(send_body=True)
+
+            def respond(self, send_body):
+                path = urlsplit(self.path).path
+                if path == f"/api/models/{repo_id}/revision/{revision}":
+                    body = json.dumps(
+                        {
+                            "id": repo_id,
+                            "sha": sha,
+                            "siblings": [{"rfilename": name} for name in files],
+                        }
+                    ).encode()
+                    content_type = "application/json"
+                elif path == f"/api/models/{repo_id}/tree/{sha}":
+                    body = json.dumps(
+                        [
+                            {"type": "file", "path": name, "size": len(data), "oid": sha}
+                            for name, data in files.items()
+                        ]
+                    ).encode()
+                    content_type = "application/json"
+                elif (
+                    path.startswith(f"/{repo_id}/resolve/{sha}/")
+                    and path.rsplit("/", 1)[-1] in files
+                ):
+                    body = files[path.rsplit("/", 1)[-1]]
+                    content_type = "application/octet-stream"
+                else:
+                    self.send_error(404)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", content_type)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("X-Repo-Commit", sha)
+                self.send_header("ETag", f'"{sha}"')
+                self.end_headers()
+                if send_body:
+                    self.wfile.write(body)
+
+        with (
+            TemporaryDirectory() as folder,
+            ThreadingHTTPServer(("127.0.0.1", 0), HubHandler) as server,
+        ):
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                root = Path(folder)
+                output = root / "checkpoint"
+                result = subprocess.run(
+                    [
+                        sys.executable,
+                        "-c",
+                        (
+                            "import sys; sys.modules.update(torch=None, transformers=None); "
+                            "from yobx._command_lines_parser import main; main(sys.argv[1:])"
+                        ),
+                        "load-transformers",
+                        "-m",
+                        repo_id,
+                        "--revision",
+                        revision,
+                        "--download-only",
+                        str(output),
+                    ],
+                    env={
+                        **os.environ,
+                        "HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
+                        "HF_HOME": str(root / "hub"),
+                        "HF_HUB_CACHE": str(root / "hub" / "cache"),
+                        "HF_HUB_OFFLINE": "0",
+                        "NO_PROXY": "127.0.0.1",
+                    },
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(result.stdout.strip()), output)
+                for name, data in files.items():
+                    self.assertEqual((output / name).read_bytes(), data, name)
+            finally:
+                server.shutdown()
+                worker.join()

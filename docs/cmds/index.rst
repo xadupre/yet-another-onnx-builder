@@ -20,6 +20,7 @@ The library implements a couple of command lines.
     dot
     export
     find
+    load_transformers
     mermaid
     partition
     print
