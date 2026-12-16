@@ -426,6 +426,58 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
 
         self._check_normalizer_opsets(SpoxGraphBuilder)
 
+    def _check_microsoft_opset(self, builder):
+        from sklearn.preprocessing import StandardScaler
+        from yobx.sklearn import to_onnx
+
+        data = np.arange(12, dtype=np.float32).reshape(6, 2)
+        estimator = StandardScaler().fit(data)
+        artifact = to_onnx(
+            estimator, (data,), target_opset={"": 21, "com.microsoft": 1}, builder_cls=builder
+        )
+        onnx.checker.check_model(artifact.get_proto())
+        (actual,) = self.check_ort(artifact).run(None, {"X": data})
+        self.assertEqualArray(estimator.transform(data), actual, atol=1e-6)
+
+    def test_onnxscript_microsoft_opset(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_microsoft_opset(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_microsoft_opset(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_microsoft_opset(SpoxGraphBuilder)
+
+    def _check_nmf_loop(self, builder):
+        from sklearn.decomposition import NMF, MiniBatchNMF
+        from yobx.sklearn import to_onnx
+
+        data = np.abs(np.random.default_rng(0).standard_normal((20, 6))).astype(np.float32)
+        for estimator in (
+            NMF(n_components=3, solver="mu", max_iter=200, random_state=0, tol=0.0),
+            MiniBatchNMF(n_components=3, random_state=0, tol=0.0, max_no_improvement=None),
+        ):
+            with self.subTest(estimator=type(estimator).__name__):
+                estimator.fit(data)
+                artifact = to_onnx(estimator, (data[:1],), target_opset=21, builder_cls=builder)
+                self.assertIn("Loop", [node.op_type for node in artifact.graph.node])
+                onnx.checker.check_model(artifact.get_proto())
+                (actual,) = self.check_ort(artifact).run(None, {"X": data})
+                self.assertEqualArray(estimator.transform(data), actual, atol=1e-4)
+
+    def test_onnxscript_nmf_loop(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_nmf_loop(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_nmf_loop(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_nmf_loop(SpoxGraphBuilder)
+
     def _check_multi_output_ops(self, builder):
         from sklearn.ensemble import AdaBoostRegressor
         from sklearn.preprocessing import LabelBinarizer

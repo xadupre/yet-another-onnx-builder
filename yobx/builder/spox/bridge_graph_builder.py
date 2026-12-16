@@ -18,6 +18,9 @@ from ...typing import ONNX_SHAPE, OpsetProtocol
 from .._optional_bridge import OptionalBridge
 from .._opset import OpsetAdapter
 
+if typing.TYPE_CHECKING:
+    from spox import Var
+
 # ---------------------------------------------------------------------------
 # Opset module resolution
 # ---------------------------------------------------------------------------
@@ -116,6 +119,39 @@ def _is_dtype_like_param(param: inspect.Parameter, ctor: Callable) -> bool:
     if hint is None:
         return False
     return hint is npt.DTypeLike
+
+
+def _call_loop(
+    op_module,
+    M: Optional[Var] = None,
+    cond: Optional[Var] = None,
+    v_initial: Sequence[Var] = (),
+    *,
+    body: Callable[..., Sequence[Var]],
+) -> Sequence[Var]:
+    """Builds a Spox Loop whose body receives scalar control inputs."""
+    from spox import Tensor
+    from spox._attributes import AttrGraph
+    from spox._graph import subgraph
+    from spox._var import create_prop_dict, unwrap_vars
+
+    # Spox 0.19.1's generated constructor uses rank-one control inputs.
+    loop = op_module._Loop
+    graph = subgraph(
+        [Tensor(np.int64, ()), Tensor(np.bool_, ())] + [var.unwrap_type() for var in v_initial],
+        body,
+    )
+    return (
+        loop(
+            loop.Attributes(body=AttrGraph(graph, name="body")),
+            loop.Inputs(
+                M=unwrap_vars(M), cond=unwrap_vars(cond), v_initial=unwrap_vars(v_initial)
+            ),
+            out_variadic=len(graph.requested_results) - 1,
+        )
+        .get_output_vars(create_prop_dict(M=M, cond=cond, v_initial=v_initial))
+        .v_final_and_scan_outputs
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -439,19 +475,45 @@ class SpoxGraphBuilder(OptionalBridge):
             return _onnx_elem_type_to_np_dtype(value)
         return value
 
-    def _dispatch_op(
+    def _graph_callback(
+        self, graph: onnx.GraphProto, outer_vars: Dict[str, Var]
+    ) -> Callable[..., List[Var]]:
+        """Returns a Spox subgraph callback that binds local inputs and captures outer Vars."""
+        from spox.opset.ai.onnx import v17
+
+        def body(*args: Var) -> List[Var]:
+            values = outer_vars.copy()
+            values.update(
+                (str(info.name), arg) for info, arg in zip(graph.input, args, strict=True)
+            )
+            for init in graph.initializer:
+                values[str(init.name)] = v17.constant(value=numpy_helper.to_array(init))
+            for node in graph.node:
+                inputs = [values[str(inp)] if inp else None for inp in node.input]
+                kwargs = {
+                    str(attr.name): self._attr_proto_to_python(attr) for attr in node.attribute
+                }
+                results = self._call_op(
+                    str(node.op_type), inputs, str(node.domain), values, **kwargs
+                )
+                for name, var in zip(node.output, results):
+                    if name:
+                        values[str(name)] = var
+            return [values[str(info.name)] for info in graph.output]
+
+        return body
+
+    def _call_op(
         self,
         op_type: str,
-        input_vars: List[Any],
-        outputs: Union[int, str, Sequence[str]],
+        input_vars: List[Optional[Var]],
         domain: str,
+        outer_vars: Dict[str, Var],
         **kwargs: Any,
-    ) -> Tuple[str, ...]:
-        """
-        Calls the spox constructor for (*domain*, *op_type*) with *input_vars*
-        and *kwargs*, registers the requested results under explicit or generated names,
-        and returns the final names as a tuple.
-        """
+    ) -> List[Var]:
+        """Returns the Vars produced by the Spox constructor for this operator."""
+        from spox import Var
+
         version = self.opsets.get(domain, self.main_opset) if domain else self.main_opset
         op_module = _get_op_module(domain, version)
 
@@ -464,42 +526,26 @@ class SpoxGraphBuilder(OptionalBridge):
                 f"Available: {sorted(constructors)}"
             )
 
-        # Adapt keyword arguments (e.g. integer dtype → numpy dtype for Cast)
-        adapted_kwargs = {k: self._adapt_kwarg(k, v, ctor) for k, v in kwargs.items()}
-
-        # Determine how to pass positional inputs
-        pos_params = _positional_params(ctor)
-        if pos_params and _is_sequence_var_param(pos_params[0], ctor):
-            # The first positional param expects a Sequence[Var] (e.g. Concat, Sum).
-            # Pass all inputs as a single list.
-            result = ctor(input_vars, **adapted_kwargs)
-        else:
-            # Each positional param receives one Var.
-            result = ctor(*input_vars, **adapted_kwargs)
-
-        # Normalise the result to a list of Vars
-        from spox import Var
-
-        if isinstance(result, Var):
-            result_list: List[Any] = [result]
-        else:
-            result_list = list(result)
-
-        names = [outputs] if isinstance(outputs, str) else outputs
-        count = names if isinstance(names, int) else len(names)
-        if len(result_list) < count:
-            raise ValueError(
-                f"{op_type} produces only {len(result_list)} outputs, but {count} were requested."
+        adapted_kwargs = {
+            key: (
+                self._graph_callback(value, outer_vars)
+                if isinstance(value, onnx.GraphProto)
+                else self._adapt_kwarg(key, value, ctor)
             )
-        final_names = (
-            [self.unique_name(op_type) for _ in range(count)]
-            if isinstance(names, int)
-            else list(names)
+            for key, value in kwargs.items()
+        }
+        args: List[Any] = list(input_vars)
+        for index, param in enumerate(_positional_params(ctor)):
+            if _is_sequence_var_param(param, ctor):
+                if len(args) >= index:
+                    args[index:] = [input_vars[index:]]
+                break
+        result = (
+            _call_loop(op_module, *args, **adapted_kwargs)
+            if domain == "" and op_type == "Loop"
+            else ctor(*args, **adapted_kwargs)
         )
-        for n, var in zip(final_names, result_list[:count]):
-            self._register(n, var)
-
-        return tuple(final_names)
+        return [result] if isinstance(result, Var) else list(result)
 
     # ------------------------------------------------------------------
     # Core builder API
@@ -671,7 +717,20 @@ class SpoxGraphBuilder(OptionalBridge):
         if isinstance(outputs, int) and outputs < 0:
             raise ValueError("The number of outputs cannot be negative.")
         input_vars = [self._arg_to_var(a) for a in args]
-        result_names = self._dispatch_op(op_type, input_vars, outputs, domain, **kwargs)
+        result = self._call_op(op_type, input_vars, domain, self._name_to_var, **kwargs)
+        names = [outputs] if isinstance(outputs, str) else outputs
+        count = names if isinstance(names, int) else len(names)
+        if len(result) < count:
+            raise ValueError(
+                f"{op_type} produces only {len(result)} outputs, but {count} were requested."
+            )
+        result_names = (
+            tuple(self.unique_name(op_type) for _ in range(count))
+            if isinstance(names, int)
+            else tuple(names)
+        )
+        for output_name, var in zip(result_names, result):
+            self._register(output_name, var)
 
         if len(result_names) == 1:
             return result_names[0]
@@ -680,6 +739,8 @@ class SpoxGraphBuilder(OptionalBridge):
     @staticmethod
     def _attr_proto_to_python(attr: onnx.AttributeProto) -> Any:
         """Converts an :class:`onnx.AttributeProto` to a plain Python value."""
+        if attr.type == onnx.AttributeProto.GRAPH:
+            return attr.g
         return attr_proto_to_python(attr)
 
     # ------------------------------------------------------------------
@@ -695,10 +756,20 @@ class SpoxGraphBuilder(OptionalBridge):
         :param external_threshold: currently unused; present for API compatibility.
         :param inline: inline local functions (this is currently not used)
         """
-        from spox import build
+        from spox import Tensor, build
+        from spox._internal_op import unsafe_reshape
 
         inputs_dict = {n: self._name_to_var[n] for n in self._input_names}
-        outputs_dict = {n: self._name_to_var[n] for n in self._output_names}
+        outputs_dict = {}
+        for name in self._output_names:
+            var = self._get_var(name)
+            if (
+                name in self._shape_map
+                and isinstance(var.type, Tensor)
+                and var.type.shape is None
+            ):
+                var = unsafe_reshape(var, self._shape_map[name])
+            outputs_dict[name] = var
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             model = build(inputs_dict, outputs_dict)

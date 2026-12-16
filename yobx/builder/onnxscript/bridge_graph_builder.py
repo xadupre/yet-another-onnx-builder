@@ -97,12 +97,19 @@ def value_to_ir_tensor(value: Any, name: str) -> ir.TensorProtocol:
     )
 
 
-def to_ir_attribute(value):
-    """Converts native tensor attributes to ONNXScript IR values."""
+def to_ir_attribute(value, outer_values: Dict[str, ir.Value]):
+    """Converts native tensor and graph attributes to ONNXScript IR values."""
     if isinstance(value, onnx.TensorProto):
         return value_to_ir_tensor(value, str(value.name))
+    if isinstance(value, onnx.GraphProto):
+        from onnx import GraphProto as ReferenceGraphProto
+        from onnx_ir import serde
+
+        graph = ReferenceGraphProto.FromString(value.SerializeToString())
+        # The standalone deserializer cannot bind references to the enclosing graph.
+        return serde._deserialize_graph(graph, [outer_values])
     if isinstance(value, (tuple, list)):
-        return [to_ir_attribute(item) for item in value]
+        return [to_ir_attribute(item, outer_values) for item in value]
     return value
 
 
@@ -569,12 +576,19 @@ class OnnxScriptGraphBuilder(OptionalBridge):
             from onnx import AttributeProto as ReferenceAttributeProto
 
             for attr in attributes:
-                ir_attr = self._ir.from_proto(
-                    ReferenceAttributeProto.FromString(attr.SerializeToString())
-                )
-                extra_kwargs[str(attr.name)] = ir_attr.value
+                if attr.type == onnx.AttributeProto.GRAPH:
+                    extra_kwargs[str(attr.name)] = attr.g
+                elif attr.type == onnx.AttributeProto.GRAPHS:
+                    extra_kwargs[str(attr.name)] = list(attr.graphs)
+                else:
+                    extra_kwargs[str(attr.name)] = self._ir.from_proto(
+                        ReferenceAttributeProto.FromString(attr.SerializeToString())
+                    ).value
 
-        all_kwargs = {**extra_kwargs, **{key: to_ir_attribute(v) for key, v in kwargs.items()}}
+        all_kwargs = {
+            key: to_ir_attribute(value, self._name_to_value)
+            for key, value in {**extra_kwargs, **kwargs}.items()
+        }
         # outputs=, domain=, and name= are proper call_op parameters (new onnxscript API);
         # do not embed them in the attributes dict to avoid spurious ONNX attributes.
         outputs_spec: Union[int, List[str]] = (
