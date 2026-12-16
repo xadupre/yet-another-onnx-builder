@@ -132,6 +132,7 @@ def sklearn_nmf(
     n_k_arr = np.array([n_k], dtype=np.int64)
     w_shape = g.op.Concat(batch_size, n_k_arr, axis=0, name=f"{name}_wshape")
     W0 = g.op.Expand(w_11, w_shape, name=f"{name}_W0")  # (N, k)
+    shape = (g.get_shape(X)[0] if g.has_shape(X) else None, n_k)
 
     # --- ONNX Loop body: one MU update step ---
     # Body-internal names (prefixed to keep them unique across converters)
@@ -203,13 +204,11 @@ def sklearn_nmf(
         [
             make_tensor_value_info(b_iter, TensorProto.INT64, []),
             make_tensor_value_info(b_cond_in, TensorProto.BOOL, []),
-            # W has shape (N, k) where N is dynamic at inference time
-            make_tensor_value_info(b_W_in, itype, None),
+            make_tensor_value_info(b_W_in, itype, shape),
         ],
         [
             make_tensor_value_info(b_cond_out, TensorProto.BOOL, []),
-            # W output has the same dynamic shape as the input
-            make_tensor_value_info(b_W_out, itype, None),
+            make_tensor_value_info(b_W_out, itype, shape),
         ],
         body_inits,
     )
@@ -225,4 +224,5 @@ def sklearn_nmf(
 
     res = g.op.Identity(W_final, name=name, outputs=outputs)
     g.set_type(res, itype)
+    g.set_shape(res, shape)
     return res

@@ -249,6 +249,30 @@ jobs:
           files: coverage.xml
           flags: sklearn
 
+  sklearn_optional_bridges:
+    name: sklearn with ONNXScript and Spox
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: ./.github/actions/install-onnx-light
+
+      - name: Install dependencies
+        run: |
+          python -m pip install ".[sklearn]" scikit-learn==1.9.1 onnxruntime==1.32.0 \
+            onnx==1.23.2 onnxscript==0.7.2 spox==0.19.1
+
+      - name: Run optional bridge tests
+        run: |
+          python -c "import onnx, onnxscript, sklearn, spox"
+          python -m unittest discover -s unittests/builder/onnxscript
+          python -m unittest discover -s unittests/builder/spox
+
   sklearn_parity_tests:
     name: sklearn parity with skl2onnx
     runs-on: ubuntu-latest

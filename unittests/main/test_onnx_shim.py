@@ -25,13 +25,25 @@ class TestOnnxShim(unittest.TestCase):
             with self.subTest(value=value), patch.dict("os.environ", USE_OPTIM_ONNX=value):
                 self.assertIs(importlib.reload(_onnx_shim).onnx, onnx)
 
-    def test_no_reference_imports(self):
-        """Rejects reference ONNX imports anywhere in the package."""
+    def test_reference_imports_stay_in_optional_boundary(self):
+        """Restricts reference ONNX imports to the opt-in ONNXScript protobuf boundary."""
         import yobx
 
+        package = pathlib.Path(yobx.__file__).parent
+        boundary = package / "builder" / "onnxscript" / "bridge_graph_builder.py"
         violations = []
-        for path in pathlib.Path(yobx.__file__).parent.rglob("*.py"):
+        for path in package.rglob("*.py"):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if (
+                    path == boundary
+                    and isinstance(node, ast.ImportFrom)
+                    and node.module == "onnx"
+                    and all(
+                        alias.name in {"AttributeProto", "GraphProto", "TensorProto"}
+                        for alias in node.names
+                    )
+                ):
+                    continue
                 modules = (
                     [alias.name for alias in node.names]
                     if isinstance(node, ast.Import)
@@ -40,18 +52,6 @@ class TestOnnxShim(unittest.TestCase):
                 if any(name and (name == "onnx" or name.startswith("onnx.")) for name in modules):
                     violations.append(f"{path}:{node.lineno}")
         self.assertEqual(violations, [])
-
-    def test_reference_dependent_builders_are_retired(self):
-        """Rejects third-party builders instead of reinstalling reference ONNX."""
-        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
-        from yobx.builder.spox import SpoxGraphBuilder
-
-        for builder in (OnnxScriptGraphBuilder, SpoxGraphBuilder):
-            with (
-                self.subTest(builder=builder.__name__),
-                self.assertRaisesRegex(NotImplementedError, "removed reference ONNX"),
-            ):
-                builder(18)
 
     def test_python_pattern_engine_is_removed(self):
         """Prevents shipping obsolete Python matchers or their public interfaces."""

@@ -7,7 +7,7 @@ from .. import DEFAULT_TARGET_OPSET
 from ..typing import ConvertOptionsProtocol
 from ..container import ExportArtifact
 from ..builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
-from ..builder.onnxlight import FunctionOptions
+from ..builder.onnxlight import FunctionOptions, OnnxLightGraphBuilder
 from ..helpers.to_onnx_helper import register_inputs
 from .register import get_sklearn_converter, sklearn_exportable_methods
 from .sklearn_helper import get_output_names
@@ -176,6 +176,8 @@ def to_onnx(
     kwargs = (
         dict(optimization_options=OptimizationOptions())
         if "com.microsoft" in dict_target_opset
+        and isinstance(builder_cls, type)
+        and issubclass(builder_cls, OnnxLightGraphBuilder)
         else {}
     )
     if convert_options:

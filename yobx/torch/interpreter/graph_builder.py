@@ -825,7 +825,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             result = self.make_initializer("", numpy.asarray(normalized, dtype=numpy.int64))
             self._cache_shape[cache_key] = result
             return result
-        parts = []
+        parts: list[str | numpy.ndarray] = []
         for dimension in normalized:
             if isinstance(dimension, int):
                 parts.append(numpy.asarray([dimension], dtype=numpy.int64))
@@ -843,6 +843,7 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
                 raise ValueError(
                     f"Dynamic dimension result {scalar!r} has rank {self.get_rank(scalar)}."
                 )
+            assert isinstance(scalar, str), scalar
             parts.append(scalar)
         result = (
             self.op.Concat(*parts, axis=0, name=f"_mkshape_{name}")

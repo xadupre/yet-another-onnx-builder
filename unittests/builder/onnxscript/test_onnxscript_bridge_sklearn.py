@@ -17,7 +17,7 @@ This confirms that the two builder paths produce interchangeable graphs.
 import unittest
 import numpy as np
 from yobx._onnx_shim import onnx
-from yobx.ext_test_case import ExtTestCase, requires_onnxscript, requires_sklearn
+from yobx.ext_test_case import ExtTestCase, requires_onnxscript, requires_sklearn, requires_spox
 from yobx.reference import ExtendedReferenceEvaluator
 
 
@@ -71,7 +71,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         (result_bridge,) = self._ref_run(proto, {"X": X})
 
         self.assertEqualArray(expected, result_ref, atol=1e-5)
@@ -93,7 +93,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         (result,) = self._ref_run(proto, {"X": X})
         self.assertEqualArray(expected, result, atol=1e-5)
 
@@ -113,7 +113,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         (result,) = self._ref_run(proto, {"X": X})
         self.assertEqualArray(expected, result, atol=1e-5)
 
@@ -177,7 +177,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("probabilities", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         results_bridge = self._ref_run(proto, {"X": X})
         label_bridge, proba_bridge = results_bridge[0], results_bridge[1]
 
@@ -240,7 +240,7 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
         gr.make_tensor_output("probabilities", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
 
-        onnx.checker.check_model(proto)
+        onnx.checker.check_model(proto.get_proto())
         results_bridge = self._ref_run(proto, {"X": X})
 
         self.assertEqualArray(results_ref[0], results_bridge[0])
@@ -339,6 +339,189 @@ class TestOnnxScriptBridgeWithSklearnConverter(ExtTestCase):
 
         self.assertEqualArray(pipe.predict(X), label)
         self.assertEqualArray(pipe.predict_proba(X).astype(np.float32), proba, atol=1e-5)
+
+    def _check_pipeline_runtime(self, builder):
+        from onnxruntime import InferenceSession
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.pipeline import make_pipeline
+        from sklearn.preprocessing import StandardScaler
+        from yobx.sklearn import ConvertOptions, to_onnx
+
+        X = np.arange(12, dtype=np.float32).reshape(6, 2)
+        y = np.array([0, 0, 0, 1, 1, 1])
+        pipe = make_pipeline(StandardScaler(), LogisticRegression()).fit(X, y)
+        artifact = to_onnx(
+            pipe,
+            (X,),
+            input_names=["label"],
+            target_opset=21,
+            builder_cls=builder,
+            convert_options=ConvertOptions(),
+        )
+        proto = artifact.get_proto()
+        self.assertIsInstance(proto, onnx.ModelProto)
+        self.assertNotEqual(proto.graph.output[0].name, "label")
+        onnx.checker.check_model(proto)
+        session = InferenceSession(proto.SerializeToString(), providers=["CPUExecutionProvider"])
+        label, proba = session.run(None, {"label": X[1:]})
+        self.assertEqualArray(pipe.predict(X[1:]), label)
+        self.assertEqualArray(pipe.predict_proba(X[1:]).astype(np.float32), proba, atol=1e-5)
+
+    def test_onnxscript_pipeline_runtime(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_pipeline_runtime(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_pipeline_runtime(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_pipeline_runtime(SpoxGraphBuilder)
+
+    def _check_tree_ensemble(self, builder):
+        from sklearn.tree import DecisionTreeRegressor
+        from yobx.sklearn import to_onnx
+
+        X = np.arange(12, dtype=np.float32).reshape(6, 2)
+        tree = DecisionTreeRegressor(max_depth=2).fit(X, X[:, 0])
+        artifact = to_onnx(tree, (X,), target_opset=21, builder_cls=builder)
+        self.assertIn("TreeEnsemble", [node.op_type for node in artifact.graph.node])
+        (prediction,) = self.check_ort(artifact).run(None, {"X": X})
+        self.assertEqualArray(tree.predict(X).astype(np.float32), prediction.ravel())
+
+    def test_onnxscript_tree_ensemble(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_tree_ensemble(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_tree_ensemble(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_tree_ensemble(SpoxGraphBuilder)
+
+    def _check_normalizer_opsets(self, builder):
+        from sklearn.preprocessing import Normalizer
+        from yobx.sklearn import to_onnx
+
+        X = np.array([[3, 4], [0, 0], [1, 0]], dtype=np.float32)
+        model = Normalizer().fit(X)
+        for opset in (17, 18):
+            with self.subTest(opset=opset):
+                artifact = to_onnx(model, (X[:1],), target_opset=opset, builder_cls=builder)
+                onnx.checker.check_model(artifact.get_proto())
+                reduce = next(node for node in artifact.graph.node if node.op_type == "ReduceL2")
+                self.assertEqual(len(reduce.input), 1 if opset == 17 else 2)
+                (actual,) = self.check_ort(artifact).run(None, {"X": X})
+                self.assertEqualArray(model.transform(X), actual, atol=1e-6)
+
+    def test_onnxscript_normalizer_opsets(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_normalizer_opsets(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_normalizer_opsets(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_normalizer_opsets(SpoxGraphBuilder)
+
+    def _check_microsoft_opset(self, builder):
+        from sklearn.preprocessing import StandardScaler
+        from yobx.sklearn import to_onnx
+
+        data = np.arange(12, dtype=np.float32).reshape(6, 2)
+        estimator = StandardScaler().fit(data)
+        artifact = to_onnx(
+            estimator, (data,), target_opset={"": 21, "com.microsoft": 1}, builder_cls=builder
+        )
+        onnx.checker.check_model(artifact.get_proto())
+        (actual,) = self.check_ort(artifact).run(None, {"X": data})
+        self.assertEqualArray(estimator.transform(data), actual, atol=1e-6)
+
+    def test_onnxscript_microsoft_opset(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_microsoft_opset(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_microsoft_opset(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_microsoft_opset(SpoxGraphBuilder)
+
+    def _check_nmf_loop(self, builder):
+        from sklearn.decomposition import NMF, MiniBatchNMF
+        from yobx.sklearn import to_onnx
+
+        data = np.abs(np.random.default_rng(0).standard_normal((20, 6))).astype(np.float32)
+        for estimator in (
+            NMF(n_components=3, solver="mu", max_iter=200, random_state=0, tol=0.0),
+            MiniBatchNMF(n_components=3, random_state=0, tol=0.0, max_no_improvement=None),
+        ):
+            with self.subTest(estimator=type(estimator).__name__):
+                estimator.fit(data)
+                artifact = to_onnx(estimator, (data[:1],), target_opset=21, builder_cls=builder)
+                self.assertIn("Loop", [node.op_type for node in artifact.graph.node])
+                onnx.checker.check_model(artifact.get_proto())
+                (actual,) = self.check_ort(artifact).run(None, {"X": data})
+                self.assertEqualArray(estimator.transform(data), actual, atol=1e-4)
+
+    def test_onnxscript_nmf_loop(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_nmf_loop(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_nmf_loop(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_nmf_loop(SpoxGraphBuilder)
+
+    def _check_multi_output_ops(self, builder):
+        from sklearn.ensemble import AdaBoostRegressor
+        from sklearn.preprocessing import LabelBinarizer
+        from yobx.sklearn import to_onnx
+
+        X = np.array([[3, 4], [0, 0], [1, 1], [0, 4]], dtype=np.float32)
+        labels = np.array([0, 1, 1, 0], dtype=np.int64)
+        for estimator, data, method in (
+            (
+                AdaBoostRegressor(n_estimators=3, random_state=0).fit(X, [1, 2, 3, 5]),
+                X,
+                "predict",
+            ),
+            (LabelBinarizer().fit(labels), labels, "transform"),
+        ):
+            with self.subTest(estimator=type(estimator).__name__):
+                artifact = to_onnx(estimator, (data,), target_opset=21, builder_cls=builder)
+                onnx.checker.check_model(artifact.get_proto())
+                (actual,) = self.check_ort(artifact).run(None, {"X": data})
+                expected = getattr(estimator, method)(data)
+                self.assertEqualArray(expected.astype(actual.dtype), actual)
+
+        gr = builder(18)
+        gr.make_tensor_input("X", onnx.TensorProto.FLOAT, (None, 2))
+        values, indices = gr.op.TopK("X", np.array([1], dtype=np.int64))
+        unique = gr.op.Unique(indices, outputs=1)
+        for output in (values, unique):
+            gr.make_tensor_output(output)
+        artifact = gr.to_onnx()
+        onnx.checker.check_model(artifact.get_proto())
+        actual_values, actual_unique = self.check_ort(artifact).run(None, {"X": X})
+        self.assertEqualArray(X.max(axis=1, keepdims=True), actual_values)
+        self.assertEqualArray(np.array([0, 1], dtype=np.int64), actual_unique)
+
+    def test_onnxscript_multi_output_ops(self):
+        from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+
+        self._check_multi_output_ops(OnnxScriptGraphBuilder)
+
+    @requires_spox()
+    def test_spox_multi_output_ops(self):
+        from yobx.builder.spox import SpoxGraphBuilder
+
+        self._check_multi_output_ops(SpoxGraphBuilder)
 
 
 if __name__ == "__main__":

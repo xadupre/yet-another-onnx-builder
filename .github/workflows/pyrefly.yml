@@ -33,7 +33,7 @@ jobs:
             perpetual==2.5.0 polars==2.2.0 scikit-survival==0.28.0 statsmodels==0.15.0 \
             jax==0.12.1 tensorflow==2.22.0 accelerate==1.16.0 optree==0.20.0 \
             sentencepiece==0.2.3 torch==2.15.0 huggingface-hub==2.5.0 transformers==5.24.1 \
-            xgboost==3.4.1 pyrefly==1.5.1
+            xgboost==3.4.1 pyrefly==1.5.1 onnx==1.23.2 onnxscript==0.7.2 spox==0.19.1
       - name: Install mbext
         run: |
           pip install --no-deps git+https://github.com/xadupre/mbext.git@de583dc29b0439cf34b99be606c57fce93f9f219

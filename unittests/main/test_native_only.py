@@ -17,13 +17,15 @@ class TestNativeOnly(unittest.TestCase):
             import sys
             import tempfile
 
-            class NoReferenceOnnx(importlib.abc.MetaPathFinder):
+            optional_modules = {"onnx", "onnx_ir", "onnxscript", "spox"}
+
+            class NoOptionalBackends(importlib.abc.MetaPathFinder):
                 def find_spec(self, fullname, path=None, target=None):
-                    if fullname == "onnx" or fullname.startswith("onnx."):
-                        raise AssertionError(f"Reference ONNX import: {fullname}")
+                    if fullname.split(".", 1)[0] in optional_modules:
+                        raise AssertionError(f"Optional backend import: {fullname}")
                     return None
 
-            sys.meta_path.insert(0, NoReferenceOnnx())
+            sys.meta_path.insert(0, NoOptionalBackends())
             from onnx_light import onnx
             from onnx_light.onnx_core.graph_builder import GraphBuilder as NativeBuilder
             import yobx
@@ -32,6 +34,8 @@ class TestNativeOnly(unittest.TestCase):
                 OnnxLightOptimizationOptions as OptimizationOptions,
             )
             from yobx.builder.onnxlight import OnnxLightGraphBuilderOpset as Opset
+            from yobx.builder.onnxscript import OnnxScriptGraphBuilder
+            from yobx.builder.spox import SpoxGraphBuilder
             from yobx.container import ExportArtifact
             assert importlib.util.find_spec("yobx.xbuilder") is None
             shape_package = pathlib.Path(yobx.__file__).parent / "xshape"
@@ -58,7 +62,7 @@ class TestNativeOnly(unittest.TestCase):
                 loaded = ExportArtifact.load(str(path))
                 assert isinstance(loaded.proto, onnx.ModelProto)
                 assert loaded.proto.SerializeToString() == artifact.proto.SerializeToString()
-            assert not any(n == "onnx" or n.startswith("onnx.") for n in sys.modules)
+            assert not optional_modules.intersection(n.split(".", 1)[0] for n in sys.modules)
             """)
         result = subprocess.run(
             [sys.executable, "-c", code],

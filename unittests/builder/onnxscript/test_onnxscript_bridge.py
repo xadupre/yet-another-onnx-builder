@@ -64,7 +64,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Relu", ["X"], ["Y"])
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
 
     def test_make_tensor_input_dynamic_shape_int(self):
         gr = self._make_builder()
@@ -72,7 +72,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Relu", ["X"], ["Y"])
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
 
     def test_make_tensor_input_symbolic_shape(self):
         gr = self._make_builder()
@@ -80,7 +80,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Relu", ["X"], ["Y"])
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
 
     def test_make_tensor_output_returns_name(self):
         gr = self._make_builder()
@@ -180,7 +180,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Relu", ["X"], ["my_relu_out"])
         gr.make_tensor_output("my_relu_out", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         self.assertEqual(proto.graph.node[0].output[0], "my_relu_out")
 
     def test_make_node_single_output_int(self):
@@ -206,7 +206,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         n = gr.make_node("Neg", [r], ["n"])
         gr.make_tensor_output(n, onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         self.assertEqual([node.op_type for node in proto.graph.node], ["Relu", "Neg"])
 
     def test_make_node_with_kwargs_attributes(self):
@@ -215,7 +215,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Transpose", ["X"], ["T"], perm=[1, 0])
         gr.make_tensor_output("T", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         node = proto.graph.node[0]
         self.assertEqual(node.op_type, "Transpose")
         perm_attr = next(a for a in node.attribute if a.name == "perm")
@@ -230,7 +230,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Transpose", ["X"], ["T"], attributes=[attr])
         gr.make_tensor_output("T", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
 
     def test_make_node_with_domain(self):
         """Custom domain nodes are forwarded correctly."""
@@ -250,7 +250,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Unsqueeze", ["X", axes], ["Y"])
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
 
     def test_make_node_unknown_input_raises(self):
         gr = self._make_builder()
@@ -278,7 +278,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_tensor_output("vals", onnx.TensorProto.FLOAT)
         gr.make_tensor_output("idxs", onnx.TensorProto.INT64)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         self.assertEqual(len(proto.graph.output), 2)
 
     def test_to_onnx_ir_version_override(self):
@@ -289,18 +289,35 @@ class TestOnnxScriptBridge(ExtTestCase):
         proto = gr.to_onnx()
         self.assertEqual(proto.ir_version, 8)
 
-    def test_to_onnx_shape_field_present(self):
-        """Exported proto should have tensor_type.shape set (onnx >= 1.20 requirement)."""
+    def test_to_onnx_infers_typed_output_rank(self):
+        for shape in (("batch", 3), ()):
+            with self.subTest(shape=shape):
+                gr = self._make_builder()
+                gr.make_tensor_input("X", onnx.TensorProto.FLOAT)
+                gr.make_node("Relu", ["X"], ["Y"])
+                gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
+                gr.set_shape("X", shape)
+                proto = gr.to_onnx().get_proto()
+                check_model(proto)
+                output_shape = proto.graph.output[0].type.tensor_type.shape
+                self.assertEqual(
+                    tuple(d.dim_param or d.dim_value for d in output_shape.dim), shape
+                )
+
+    def test_to_onnx_rejects_unknown_input_rank(self):
+        gr = self._make_builder()
+        gr.make_tensor_input("X", onnx.TensorProto.FLOAT)
+        gr.make_tensor_output(gr.op.Relu("X"), onnx.TensorProto.FLOAT, (None, 3))
+        with self.assertRaisesRegex(ValueError, "input 'X' with unknown tensor rank"):
+            gr.to_onnx()
+
+    def test_to_onnx_rejects_unknown_output_rank_after_inference(self):
         gr = self._make_builder()
         gr.make_tensor_input("X", onnx.TensorProto.FLOAT, (None, 3))
-        gr.make_node("Relu", ["X"], ["Y"])
-        gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
-        proto = gr.to_onnx()
-        for vi in list(proto.graph.input) + list(proto.graph.output):
-            if vi.type.HasField("tensor_type"):
-                self.assertTrue(
-                    vi.type.tensor_type.HasField("shape"), f"shape field missing for {vi.name}"
-                )
+        gr.make_tensor_input("shape", onnx.TensorProto.INT64, (None,))
+        gr.make_tensor_output(gr.op.Reshape("X", "shape", outputs="Y"), onnx.TensorProto.FLOAT)
+        with self.assertRaisesRegex(ValueError, "output 'Y' with unknown tensor rank"):
+            gr.to_onnx()
 
     def test_to_onnx_custom_ir_version_at_construction(self):
         from yobx.builder.onnxscript import OnnxScriptGraphBuilder
@@ -367,7 +384,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Relu", ["X"], ["Y"], name="my_relu")
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         self.assertEqual(proto.graph.node[0].name, "my_relu")
 
     def test_make_node_op_style_name_forwarded(self):
@@ -377,7 +394,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         result = gr.op.Relu("X", name="relu_via_op")
         gr.make_tensor_output(result, onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         self.assertEqual(proto.graph.node[0].name, "relu_via_op")
 
     def test_make_node_without_name_uses_auto_name(self):
@@ -387,7 +404,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr.make_node("Relu", ["X"], ["Y"])
         gr.make_tensor_output("Y", onnx.TensorProto.FLOAT)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         self.assertNotEqual(proto.graph.node[0].name, "")
 
     # ------------------------------------------------------------------
@@ -405,7 +422,7 @@ class TestOnnxScriptBridge(ExtTestCase):
         gr._graph.outputs.append(y_val)
         gr._register("Y", y_val)
         proto = gr.to_onnx()
-        check_model(proto)
+        check_model(proto.get_proto())
         self.assertEqual(proto.graph.node[0].op_type, "Relu")
 
 
