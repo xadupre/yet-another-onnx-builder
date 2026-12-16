@@ -5,7 +5,6 @@ from sklearn.ensemble import VotingClassifier
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.feature_extraction.text import TfidfTransformer
 from sklearn.linear_model import LogisticRegression, SGDClassifier
-from sklearn.model_selection import FixedThresholdClassifier
 from sklearn.multiclass import OneVsRestClassifier
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -13,7 +12,7 @@ from sklearn.random_projection import GaussianRandomProjection
 from sklearn.svm import LinearSVC, SVC
 from sklearn.tree import DecisionTreeClassifier
 
-from yobx.ext_test_case import ExtTestCase
+from yobx.ext_test_case import ExtTestCase, requires_sklearn
 from yobx.reference import ExtendedReferenceEvaluator
 from yobx.sklearn import to_onnx
 from unittests.parity.with_skl2onnx._common import TARGET_OPSET
@@ -111,8 +110,11 @@ class TestSklearnDecember15(ExtTestCase):
         query = np.vstack([x, np.zeros((1, 3), dtype=np.float32)])
         self._check_classifier(model, x, query, target_opset=22)
 
+    @requires_sklearn("1.5")
     def test_exported_decision_threshold(self):
         # onnx/sklearn-onnx#1350
+        from sklearn.model_selection import FixedThresholdClassifier
+
         x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
         y = (x[:, 0] > 0).astype(np.int64)
         for base in (
@@ -132,8 +134,11 @@ class TestSklearnDecember15(ExtTestCase):
                     ).fit(x, y)
                     self._check_classifier(model, x, x)
 
+    @requires_sklearn("1.5")
     def test_decision_threshold_score_types(self):
         # onnx/sklearn-onnx#1350
+        from sklearn.model_selection import FixedThresholdClassifier
+
         for base, dtype in (
             (LogisticRegression(), np.float64),
             (GradientBoostingClassifier(loss="exponential", random_state=0), np.float32),

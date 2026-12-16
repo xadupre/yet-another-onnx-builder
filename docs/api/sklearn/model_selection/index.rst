@@ -5,6 +5,7 @@ yobx.sklearn.model_selection
     :maxdepth: 1
     :caption: modules
 
+    fixed_threshold_classifier
     grid_search
     halving_search
     random_search

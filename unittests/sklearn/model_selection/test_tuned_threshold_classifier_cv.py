@@ -7,7 +7,6 @@ import unittest
 import numpy as np
 from sklearn.datasets import make_classification
 from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import FixedThresholdClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 from sklearn.svm import LinearSVC
@@ -100,6 +99,8 @@ class TestSklearnTunedThresholdClassifierCV(ExtTestCase):
 @requires_sklearn("1.5")
 class TestSklearnFixedThresholdClassifier(ExtTestCase):
     def test_auto_probability_threshold(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
         x = np.linspace(-2, 2, 41, dtype=np.float64).reshape(-1, 1)
         model = FixedThresholdClassifier(LogisticRegression(), threshold=0.7, pos_label=0).fit(
             x, (x[:, 0] > 0).astype(np.int64)
@@ -113,6 +114,8 @@ class TestSklearnFixedThresholdClassifier(ExtTestCase):
             self.assertEqualArray(model.predict_proba(x), actual[1], atol=1e-10)
 
     def test_explicit_decision_threshold_and_positive_label(self):
+        from sklearn.model_selection import FixedThresholdClassifier
+
         x = np.linspace(-2, 2, 41, dtype=np.float32).reshape(-1, 1)
         y = (x[:, 0] > 0).astype(np.int64)
         for base in (LogisticRegression(), LinearSVC()):

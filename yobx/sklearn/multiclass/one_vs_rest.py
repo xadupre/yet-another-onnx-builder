@@ -4,6 +4,7 @@ import numpy as np
 from yobx._onnx_shim import onnx
 from sklearn.multiclass import OneVsRestClassifier
 
+from .. import has_sklearn
 from ..register import register_sklearn_converter, get_sklearn_converter
 from ...typing import GraphBuilderExtendedProtocol
 from ..sklearn_helper import get_n_expected_outputs
@@ -130,16 +131,34 @@ def sklearn_one_vs_rest_classifier(
 
     # Normalise rows so they sum to 1.
     sum_ = g.op.ReduceSumAnyOpset(scores, axes=[1], keepdims=1, name=f"{name}_sum")
-    safe_sum = g.op.Where(
-        g.op.Equal(sum_, np.array([0], dtype=dtype)),
-        np.array([1], dtype=dtype),
-        sum_,
-        name=f"{name}_safe_sum",
-    )
-    proba_norm = g.op.Div(scores, safe_sum, name=f"{name}_normalize")
+    # scikit-learn 1.7 stopped dividing rows whose scores sum to zero.
+    if has_sklearn("1.7"):
+        sum_ = g.op.Where(
+            g.op.Equal(sum_, np.array([0], dtype=dtype)),
+            np.array([1], dtype=dtype),
+            sum_,
+            name=f"{name}_safe_sum",
+        )
+    proba_norm = g.op.Div(scores, sum_, name=f"{name}_normalize")
 
     # Argmax → label index → class label.
-    label_idx_raw = g.op.ArgMax(scores, axis=1, keepdims=0, name=f"{name}_argmax")
+    label_scores = scores
+    argmax_options = {}
+    # Older scikit-learn versions select the last class in a multiclass tie.
+    if len(pos_probs) > 1 and not has_sklearn("1.8"):
+        if g.main_opset >= 12:
+            argmax_options["select_last_index"] = 1
+        else:
+            label_scores = g.op.Gather(
+                scores,
+                np.arange(len(classes) - 1, -1, -1, dtype=np.int64),
+                axis=1,
+                name=f"{name}_reverse_scores",
+            )
+            classes = classes[::-1]
+    label_idx_raw = g.op.ArgMax(
+        label_scores, axis=1, keepdims=0, name=f"{name}_argmax", **argmax_options
+    )
     label_idx = g.op.Cast(label_idx_raw, to=onnx.TensorProto.INT64, name=f"{name}_cast")
 
     if np.issubdtype(classes.dtype, np.integer):

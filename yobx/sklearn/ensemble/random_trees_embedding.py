@@ -3,6 +3,7 @@ from typing import Dict, List
 from sklearn.ensemble import RandomTreesEmbedding
 
 from ..register import get_sklearn_converter, register_sklearn_converter
+from ...helpers.onnx_helper import tensor_dtype_to_np_dtype
 from ...typing import GraphBuilderExtendedProtocol
 from ..tree.decision_tree import _make_leaf_id_node
 
@@ -37,10 +38,8 @@ def sklearn_random_trees_embedding(
        :class:`~sklearn.preprocessing.OneHotEncoder` converter to obtain the
        final ``(N, total_leaves)`` embedding.
 
-    Both ``float32`` and ``float64`` inputs are handled correctly: the
-    leaf-id tensors inherit the input dtype (``ai.onnx.ml`` opset 5 path),
-    and the one-hot indicator cast respects that dtype too, so the output
-    dtype matches the input dtype.
+    The embedding matches the ``float32`` or ``float64`` input dtype even
+    when the fitted one-hot encoder uses a different output dtype.
 
     :param g: the graph builder to add nodes to
     :param sts: shapes defined by :epkg:`scikit-learn`
@@ -78,7 +77,13 @@ def sklearn_random_trees_embedding(
         leaf_id_matrix = g.op.Concat(*leaf_id_cols, axis=1, name=f"{name}_leaf_concat")
 
     # 3. Apply the fitted one_hot_encoder_ to produce the final embedding.
-    ohe_converter = get_sklearn_converter(type(estimator.one_hot_encoder_))
-    return ohe_converter(
-        g, sts, outputs, estimator.one_hot_encoder_, leaf_id_matrix, name=f"{name}_ohe"
+    encoder = estimator.one_hot_encoder_
+    ohe_converter = get_sklearn_converter(type(encoder))
+    needs_cast = tensor_dtype_to_np_dtype(itype) != encoder.dtype
+    encoded_outputs = [g.unique_name(f"{name}_encoded")] if needs_cast else outputs
+    embedding = ohe_converter(
+        g, sts, encoded_outputs, encoder, leaf_id_matrix, name=f"{name}_ohe"
     )
+    if needs_cast:
+        return g.op.Cast(embedding, to=itype, name=f"{name}_cast", outputs=outputs)
+    return embedding
