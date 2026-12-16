@@ -108,8 +108,10 @@ or URL of the ``yobx`` wheel, keeping the extras in brackets.
 **ONNX graph building**
 
 The native onnx-light graph builder is included in the base installation;
-no extra is needed. The former ``spox`` extra and the Spox/onnxscript builder
-bridges are no longer supported because they require reference ONNX.
+no extra is needed. For scikit-learn export, the optional ONNX Script and
+Spox builders require the reference ``onnx`` package and their respective
+``onnxscript`` or ``spox`` package. See :ref:`l-plot-sklearn-compare-builders`
+for a runnable comparison.
 
 **Multiple extras at once**
 
