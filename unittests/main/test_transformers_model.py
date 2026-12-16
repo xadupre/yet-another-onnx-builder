@@ -50,7 +50,7 @@ class TestTransformersModel(ExtTestCase):
         with TemporaryDirectory() as folder:
             config.save_pretrained(folder)
             model = load_transformers_model(
-                folder, random_weights=True, num_hidden_layers=2, dtype=torch.float64
+                folder, random_weights=True, num_hidden_layers=2, dtype=torch.float16
             )
             output = StringIO()
             with redirect_stdout(output):
@@ -66,8 +66,36 @@ class TestTransformersModel(ExtTestCase):
                 )
         self.assertIsInstance(model, GPT2LMHeadModel)
         self.assertEqual(len(model.transformer.h), 2)
-        self.assertEqual(model.dtype, torch.float64)
+        self.assertEqual(model.dtype, torch.float16)
+        self.assertEqual(model.config.dtype, torch.float16)
         self.assertIn("Loaded GPT2LMHeadModel", output.getvalue())
+
+    @requires_torch("2.0")
+    @requires_transformers("5.24")
+    def test_load_hybrid_model_with_depth_override(self):
+        from yobx.torch.in_transformers.models import get_cached_configuration
+
+        model_id = "local/GraniteMoeHybrid"
+        config = get_cached_configuration(model_id)
+        original_layers = list(config.layer_types)
+        with self.assertRaisesRegex(ValueError, "Cannot increase num_hidden_layers.*layer_types"):
+            load_transformers_model(
+                model_id, config=config, random_weights=True, num_hidden_layers=3
+            )
+        self.assertEqual(config.num_hidden_layers, 2)
+        self.assertEqual(config.layer_types, original_layers)
+
+        reduced = load_transformers_model(
+            model_id, config=config, random_weights=True, num_hidden_layers=1
+        )
+        self.assertEqual(reduced.config.layer_types, original_layers[:1])
+        self.assertEqual(len(reduced.model.layers), 1)
+
+        expanded = load_transformers_model(
+            model_id, config=config, random_weights=True, num_hidden_layers=3
+        )
+        self.assertEqual(expanded.config.layer_types, original_layers[:1] * 3)
+        self.assertEqual(len(expanded.model.layers), 3)
 
     def test_download_rejects_depth_override(self):
         error = StringIO()

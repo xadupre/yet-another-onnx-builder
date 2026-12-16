@@ -21,6 +21,8 @@ without reading any checkpoint weights.
 ``--download-only`` saves the original repository, including the config and
 any sharded weights, without importing Transformers or instantiating the model.
 Apply the depth override when loading the checkpoint, not when downloading it.
+If the model stores an explicit mixed attention or MLP layer schedule, the
+override can reduce the depth but cannot infer the types of additional layers.
 
 The corresponding Python functions are
 :func:`yobx.transformers_model.load_transformers_model` (returns the model) and

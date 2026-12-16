@@ -17,6 +17,40 @@ _AUTO_MODEL_CLASSES: dict[TransformersTask, str] = {
 }
 
 
+def _set_num_hidden_layers(config: "PreTrainedConfig", depth: int) -> None:
+    """Updates the depth and the attention and MLP schedules, if present."""
+    original_depth = config.num_hidden_layers
+    if depth == original_depth:
+        return
+
+    schedules = {}
+    for name in ("layer_types", "mlp_layer_types"):
+        # Derived properties already reflect the depth and cannot be assigned.
+        field = config.attribute_map.get(name, name)
+        layers = vars(config).get(field)
+        if layers is None:
+            continue
+        if len(layers) != original_depth:
+            raise ValueError(
+                f"{type(config).__name__}.{name} has {len(layers)} entries for "
+                f"{original_depth} layers"
+            )
+        if depth <= original_depth:
+            schedules[name] = layers[:depth]
+        elif layers and all(layer == layers[0] for layer in layers):
+            schedules[name] = [layers[0]] * depth
+        else:
+            raise ValueError(
+                f"Cannot increase num_hidden_layers from {original_depth} to {depth} "
+                f"for {type(config).__name__} with a mixed {name} schedule; "
+                "provide a config with the desired depth and complete layer schedule"
+            )
+
+    for name, layers in schedules.items():
+        setattr(config, name, layers)
+    config.num_hidden_layers = depth
+
+
 def load_transformers_model(
     model_id: str | PathLike[str],
     *,
@@ -36,9 +70,11 @@ def load_transformers_model(
             the checkpoint weights.
         num_hidden_layers: Overrides the configured depth before construction.
             Applies to the text config of a composite model. With pretrained
-            weights, matching layers are loaded and any added layers are
-            newly initialized. The checkpoint must still be compatible with
-            the modified architecture.
+            weights, matching layers are loaded and any added layers are newly
+            initialized, provided the checkpoint is compatible. Explicit
+            attention and MLP schedules are truncated when reducing depth and
+            can only be extended if uniform. For mixed schedules, provide a
+            complete config at the desired depth instead.
         revision: Hub branch, tag, or commit to load.
         local_files_only: Uses only local files or the existing Hub cache.
         config: Uses an already loaded configuration instead of reading it
@@ -53,8 +89,14 @@ def load_transformers_model(
     """
     import transformers
 
-    if num_hidden_layers is not None and num_hidden_layers < 1:
-        raise ValueError(f"num_hidden_layers must be positive, got {num_hidden_layers}")
+    if num_hidden_layers is not None and (
+        not isinstance(num_hidden_layers, int)
+        or isinstance(num_hidden_layers, bool)
+        or num_hidden_layers < 1
+    ):
+        raise ValueError(
+            f"num_hidden_layers must be a positive integer, got {num_hidden_layers!r}"
+        )
     if task is not None and task not in _AUTO_MODEL_CLASSES:
         raise ValueError(
             f"Unsupported task {task!r}; expected one of {tuple(_AUTO_MODEL_CLASSES)}"
@@ -69,8 +111,9 @@ def load_transformers_model(
         layer_config = config.get_text_config()
         if not hasattr(layer_config, "num_hidden_layers"):
             raise ValueError(f"{type(layer_config).__name__} does not expose num_hidden_layers")
-        layer_config.num_hidden_layers = num_hidden_layers
+        _set_num_hidden_layers(layer_config, num_hidden_layers)
 
+    dtype_kwargs = {"dtype": dtype} if dtype is not None else {}
     if task is None and config.architectures:
         for architecture in config.architectures:
             model_class = getattr(transformers, architecture, None)
@@ -78,11 +121,7 @@ def load_transformers_model(
                 model_class, transformers.PreTrainedModel
             ):
                 if random_weights:
-                    model = model_class(config)
-                    if dtype is not None:
-                        module: torch.nn.Module = model
-                        module.to(dtype=dtype)
-                    return model.eval()
+                    return model_class._from_config(config, **dtype_kwargs).eval()
                 break
         else:
             raise ValueError(
@@ -91,7 +130,6 @@ def load_transformers_model(
     else:
         model_class = getattr(transformers, _AUTO_MODEL_CLASSES[task or "feature-extraction"])
         if random_weights:
-            dtype_kwargs = {"dtype": dtype} if dtype is not None else {}
             return model_class.from_config(config, **dtype_kwargs).eval()
 
     return model_class.from_pretrained(
