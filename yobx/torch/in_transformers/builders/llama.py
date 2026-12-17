@@ -1,6 +1,6 @@
 """Builds a :class:`transformers.LlamaForCausalLM` (such as ``arnir0/Tiny-LLM``)."""
 
-from typing import Optional
+from typing import Optional, cast
 
 from transformers.models.llama.modeling_llama import LlamaForCausalLM
 
@@ -15,8 +15,6 @@ class LlamaBlockBuilder(BlockBuilder):
     The token embedding remains in float even when the model is quantized,
     a tied ``lm_head`` reuses it only without quantization.
     """
-
-    model: LlamaForCausalLM
 
     def __init__(
         self,
@@ -41,13 +39,13 @@ class LlamaBlockBuilder(BlockBuilder):
     def build(self) -> None:
         """Appends the embedding, every decoder layer, the final norm and the head."""
         g = self.builder
-        model = self.model
+        model = cast(LlamaForCausalLM, self.model)
         config = model.config
         kv_heads = int(config.num_key_value_heads or config.num_attention_heads)
         head_dim = int(config.head_dim or config.hidden_size // config.num_attention_heads)
         past = self.make_inputs(len(model.model.layers), kv_heads, head_dim)
         embedding = self.initializer("embed_tokens.weight", model.model.embed_tokens.weight)
-        x = g.op.Gather(embedding, "input_ids")
+        x = cast(str, g.op.Gather(embedding, "input_ids"))
         rotary = model.model.rotary_emb
         cos, sin = self.rotary_embeddings(
             "position_ids", rotary.inv_freq, rotary.attention_scaling
@@ -71,7 +69,7 @@ class LlamaBlockBuilder(BlockBuilder):
                 layer_past,
                 f"{name}.attn",
             )
-            x = g.op.Add(x, h)
+            x = cast(str, g.op.Add(x, h))
             norm = layer.post_attention_layernorm
             mlp = layer.mlp
             h = self.swiglu_mlp(
@@ -83,12 +81,12 @@ class LlamaBlockBuilder(BlockBuilder):
                 mlp.down_proj,
                 f"{name}.mlp",
             )
-            x = g.op.Add(x, h)
+            x = cast(str, g.op.Add(x, h))
             present.append(layer_present)
         norm = model.model.norm
         x = self.rms_norm(x, norm.weight, norm.variance_epsilon, "norm")
         if self.quantization is None and model.lm_head.weight is model.model.embed_tokens.weight:
-            logits = g.op.MatMul(x, g.op.Transpose(embedding, perm=[1, 0]))
+            logits = cast(str, g.op.MatMul(x, g.op.Transpose(embedding, perm=[1, 0])))
         else:
             logits = self.linear(x, model.lm_head, "lm_head")
         self.make_outputs(logits, config.vocab_size, past, present, kv_heads, head_dim)

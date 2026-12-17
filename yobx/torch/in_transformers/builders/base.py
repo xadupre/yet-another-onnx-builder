@@ -8,7 +8,7 @@ loaded weights and appends one ONNX subgraph per Transformer block, the same
 way mbext (``modelbuilder``) does.
 """
 
-from typing import List, Optional, Tuple
+from typing import List, Optional, Tuple, cast
 
 import numpy as np
 import torch
@@ -102,7 +102,10 @@ class BlockBuilder:
         """Appends a linear projection, quantized if :attr:`quantization` is set."""
         g = self.builder
         if self.quantization is None:
-            x = g.op.MatMul(x, g.make_initializer(f"{name}.weight", to_numpy(layer.weight).T))
+            x = cast(
+                str,
+                g.op.MatMul(x, g.make_initializer(f"{name}.weight", to_numpy(layer.weight).T)),
+            )
         else:
             bits = QUANTIZATION_BITS[self.quantization]
             n, k = layer.weight.shape
@@ -115,27 +118,30 @@ class BlockBuilder:
                 if self.contrib_ops
                 else (matmul_nbits_function_name(bits), MATMUL_NBITS_LOCAL_DOMAIN)
             )
-            x = g.make_node(
-                op_type,
-                [
-                    x,
-                    g.make_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
-                    g.make_initializer(
-                        f"{name}.weight_scale",
-                        to_numpy(torch.from_numpy(scales).to(self.torch_dtype)),
-                    ),
-                ],
-                domain=domain,
-                K=k,
-                N=n,
-                bits=bits,
-                block_size=self.block_size,
+            x = cast(
+                str,
+                g.make_node(
+                    op_type,
+                    [
+                        x,
+                        g.make_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
+                        g.make_initializer(
+                            f"{name}.weight_scale",
+                            to_numpy(torch.from_numpy(scales).to(self.torch_dtype)),
+                        ),
+                    ],
+                    domain=domain,
+                    K=k,
+                    N=n,
+                    bits=bits,
+                    block_size=self.block_size,
+                ),
             )
             # Neither the contrib operator nor the local function has native shape inference.
             g.set_type(x, self.dtype)
             g.set_shape(x, shape)
         if layer.bias is not None:
-            x = g.op.Add(x, self.initializer(f"{name}.bias", layer.bias))
+            x = cast(str, g.op.Add(x, self.initializer(f"{name}.bias", layer.bias)))
         return x
 
     def rms_norm(self, x: str, weight: torch.Tensor, eps: float, name: str) -> str:
@@ -147,7 +153,7 @@ class BlockBuilder:
         norm = g.op.Div(x32, denom)
         if self.dtype != TensorProto.FLOAT:
             norm = g.op.Cast(norm, to=self.dtype)
-        return g.op.Mul(norm, self.initializer(f"{name}.weight", weight))
+        return cast(str, g.op.Mul(norm, self.initializer(f"{name}.weight", weight)))
 
     def rotary_embeddings(
         self, position_ids: str, inv_freq: torch.Tensor, scaling: float = 1.0
@@ -165,8 +171,8 @@ class BlockBuilder:
             cos, sin = g.op.Mul(cos, factor), g.op.Mul(sin, factor)
         axes = np.array([1], dtype=np.int64)
         return (
-            g.op.Unsqueeze(g.op.Cast(cos, to=self.dtype), axes),
-            g.op.Unsqueeze(g.op.Cast(sin, to=self.dtype), axes),
+            cast(str, g.op.Unsqueeze(g.op.Cast(cos, to=self.dtype), axes)),
+            cast(str, g.op.Unsqueeze(g.op.Cast(sin, to=self.dtype), axes)),
         )
 
     def causal_mask(self, past: str, attention_mask: str) -> str:
@@ -185,13 +191,15 @@ class BlockBuilder:
             np.array(0, dtype=np.float32),
             np.array(torch.finfo(self.torch_dtype).min, dtype=np.float32),
         )
-        return g.op.Cast(mask, to=self.dtype) if self.dtype != TensorProto.FLOAT else mask
+        return cast(
+            str, g.op.Cast(mask, to=self.dtype) if self.dtype != TensorProto.FLOAT else mask
+        )
 
     def split_heads(self, x: str, heads: int, head_dim: int) -> str:
         """Reshapes ``(batch, seq, heads * head_dim)`` into ``(batch, heads, seq, head_dim)``."""
         g = self.builder
-        x = g.op.Reshape(x, np.array([0, 0, heads, head_dim], dtype=np.int64))
-        return g.op.Transpose(x, perm=[0, 2, 1, 3])
+        x = cast(str, g.op.Reshape(x, np.array([0, 0, heads, head_dim], dtype=np.int64)))
+        return cast(str, g.op.Transpose(x, perm=[0, 2, 1, 3]))
 
     def grouped_query_attention(
         self,
@@ -220,8 +228,8 @@ class BlockBuilder:
         value = self.split_heads(self.linear(x, v_proj, f"{name}.v_proj"), kv_heads, head_dim)
         query = _apply_rope(g, query, cos, sin, head_dim, name)
         key = _apply_rope(g, key, cos, sin, head_dim, name)
-        key = g.op.Concat(past[0], key, axis=2)
-        value = g.op.Concat(past[1], value, axis=2)
+        key = cast(str, g.op.Concat(past[0], key, axis=2))
+        value = cast(str, g.op.Concat(past[1], value, axis=2))
         groups = heads // kv_heads
         output = _standard_attention(
             g,
@@ -233,9 +241,12 @@ class BlockBuilder:
             self.dtype,
             name,
         )
-        output = g.op.Reshape(
-            g.op.Transpose(output, perm=[0, 2, 1, 3]),
-            np.array([0, 0, heads * head_dim], dtype=np.int64),
+        output = cast(
+            str,
+            g.op.Reshape(
+                g.op.Transpose(output, perm=[0, 2, 1, 3]),
+                np.array([0, 0, heads * head_dim], dtype=np.int64),
+            ),
         )
         return self.linear(output, o_proj, f"{name}.o_proj"), (key, value)
 
@@ -259,7 +270,7 @@ class BlockBuilder:
             silu = g.op.Cast(g.op.Mul(gate32, g.op.Sigmoid(gate32)), to=self.dtype)
         else:
             silu = g.op.Mul(gate, g.op.Sigmoid(gate))
-        gated = g.op.Mul(silu, up)
+        gated = cast(str, g.op.Mul(silu, up))
         return self.linear(gated, down_proj, f"{name}.down_proj")
 
     def make_inputs(self, num_layers: int, kv_heads: int, head_dim: int) -> List[Tuple[str, str]]:

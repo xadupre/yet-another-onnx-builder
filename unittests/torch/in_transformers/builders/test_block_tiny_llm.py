@@ -347,11 +347,18 @@ class TestBlockTinyLLM(ExtTestCase):
         torch.manual_seed(42)
         model = AutoModelForCausalLM.from_config(config).eval()
         self.assertIs(model.lm_head.weight, model.model.embed_tokens.weight)
-        proto = self.export(model, "int4", "cpu", contrib_ops=False).get_proto()
-        self.assertEqual(8, sum(node.op_type == "MatMul4Bits" for node in proto.graph.node))
-        self.assertNotIn("MatMul", {node.op_type for node in proto.graph.node})
-        proto = self.export(model, "int4", "cpu", contrib_ops=True).get_proto()
-        self.assertEqual(8, sum(node.op_type == "MatMulNBits" for node in proto.graph.node))
+        for contrib_ops, domain, op_type in (
+            (False, "yobx.contrib", "MatMul4Bits"),
+            (True, "com.microsoft", "MatMulNBits"),
+        ):
+            with self.subTest(contrib_ops=contrib_ops):
+                proto = self.export(model, "int4", "cpu", contrib_ops=contrib_ops).get_proto()
+                self.assertEqual(8, sum(node.op_type == op_type for node in proto.graph.node))
+                producers = {output: node for node in proto.graph.node for output in node.output}
+                node = producers["logits"]
+                while node.op_type == "Identity":
+                    node = producers[node.input[0]]
+                self.assertEqual((domain, op_type), (node.domain, node.op_type))
 
     def test_quantized_build_without_cpu_kernels(self):
         """Builds a quantized model in a process where onnx_light_cpu is never imported."""
