@@ -80,6 +80,35 @@ class TestNativeContainer(unittest.TestCase):
                         ExportArtifact.load(reserialized).get_proto(), onnx.ModelProto
                     )
 
+    def test_file_initializers_roundtrip_without_embedding(self):
+        weights = {
+            "first": numpy.arange(600_000, dtype=numpy.float32).reshape(300, 2000).T,
+            "second": numpy.array([9, 8, 7], dtype=">i4"),
+        }
+        container = ExtendedModelContainer()
+        initializers = [
+            container.add_file_initializer(name, value) for name, value in weights.items()
+        ]
+        outputs = [
+            helper.make_tensor_value_info(tensor.name, tensor.data_type, list(tensor.dims))
+            for tensor in initializers
+        ]
+        container.model_proto = helper.make_model(
+            helper.make_graph([], "external", [], outputs, initializers)
+        )
+        self.assertTrue(
+            all(not tensor.raw_data for tensor in container.model_proto.graph.initializer)
+        )
+        for together in (True, False):
+            with self.subTest(together=together), tempfile.TemporaryDirectory() as directory:
+                path = os.path.join(directory, "model.onnx")
+                container.save(path, all_tensors_to_one_file=together)
+                model = onnx.load(path, load_external_data=True)
+                for tensor in model.graph.initializer:
+                    numpy.testing.assert_array_equal(
+                        numpy_helper.to_array(tensor), weights[tensor.name]
+                    )
+
     def test_nested_attribute_external_data(self):
         def branch(name):
             return helper.make_graph(

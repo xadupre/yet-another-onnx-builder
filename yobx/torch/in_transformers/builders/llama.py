@@ -5,6 +5,7 @@ from typing import Optional, cast
 from transformers.models.llama.modeling_llama import LlamaForCausalLM
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
+from ....container import ExtendedModelContainer
 from .base import BlockBuilder
 
 
@@ -23,6 +24,9 @@ class LlamaBlockBuilder(BlockBuilder):
         quantization: Optional[str] = None,
         block_size: int = 32,
         contrib_ops: bool = True,
+        *,
+        weight_container: Optional[ExtendedModelContainer] = None,
+        external_threshold: int = 1024,
     ):
         super().__init__(
             builder,
@@ -30,6 +34,8 @@ class LlamaBlockBuilder(BlockBuilder):
             quantization=quantization,
             block_size=block_size,
             contrib_ops=contrib_ops,
+            weight_container=weight_container,
+            external_threshold=external_threshold,
         )
         if model.config.hidden_act != "silu" or model.model.rotary_emb.rope_type != "default":
             raise NotImplementedError("Llama block export requires SiLU and default RoPE.")

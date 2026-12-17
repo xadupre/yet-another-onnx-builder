@@ -15,6 +15,7 @@ import torch
 from onnx_light.onnx import TensorProto
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
+from ....container import ExtendedModelContainer
 from ...torch_helper import to_numpy, torch_dtype_to_onnx_dtype
 from ..classes.llama_attention import _apply_rope, _repeat_kv, _standard_attention
 from .quantization import (
@@ -50,6 +51,8 @@ class BlockBuilder:
         equivalent local function built by
         :func:`~yobx.torch.in_transformers.builders.quantization.make_matmul_nbits_function`
         using only standard operators
+    :param weight_container: optional container for disk-backed weights
+    :param external_threshold: minimum number of elements for a disk-backed weight
     """
 
     def __init__(
@@ -59,6 +62,9 @@ class BlockBuilder:
         quantization: Optional[str] = None,
         block_size: int = 32,
         contrib_ops: bool = True,
+        *,
+        weight_container: Optional[ExtendedModelContainer] = None,
+        external_threshold: int = 1024,
     ):
         if builder.main_opset < 18:
             raise ValueError("Block export requires ONNX opset 18 or newer.")
@@ -92,20 +98,30 @@ class BlockBuilder:
         self.quantization = quantization
         self.block_size = block_size
         self.contrib_ops = contrib_ops
+        self.weight_container = weight_container
+        self.external_threshold = external_threshold
         self.cache_bindings: List[Tuple[str, str]] = []
 
     def initializer(self, name: str, value: torch.Tensor) -> str:
         """Adds a weight as an initializer and returns its name."""
-        return self.builder.make_initializer(name, to_numpy(value.detach()))
+        return self.array_initializer(name, to_numpy(value))
+
+    def array_initializer(self, name: str, value: np.ndarray) -> str:
+        """Adds a weight array, spilling eligible values before native graph construction."""
+        g = self.builder
+        if self.weight_container is None or value.size < self.external_threshold:
+            return g.make_initializer(name, value)
+        if g.has_name(name):
+            name = g.unique_name(name)
+        return g.make_initializer(
+            name, self.weight_container.add_file_initializer(name, value), give_unique_name=False
+        )
 
     def linear(self, x: str, layer: torch.nn.Linear, name: str) -> str:
         """Appends a linear projection, quantized if :attr:`quantization` is set."""
         g = self.builder
         if self.quantization is None:
-            x = cast(
-                str,
-                g.op.MatMul(x, g.make_initializer(f"{name}.weight", to_numpy(layer.weight).T)),
-            )
+            x = cast(str, g.op.MatMul(x, self.initializer(f"{name}.weight", layer.weight.T)))
         else:
             bits = QUANTIZATION_BITS[self.quantization]
             n, k = layer.weight.shape
@@ -126,8 +142,10 @@ class BlockBuilder:
                     op_type,
                     [
                         x,
-                        g.make_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
-                        g.make_initializer(f"{name}.weight_scale", scales),
+                        self.array_initializer(
+                            f"{name}.weight_Q{bits}G{self.block_size}", packed
+                        ),
+                        self.array_initializer(f"{name}.weight_scale", scales),
                     ],
                     domain=domain,
                     K=k,

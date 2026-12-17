@@ -171,6 +171,12 @@ and constructs the decoder block by block. It takes no example inputs or
     artifact = to_onnx(model.eval(), export_options=ExportOptions(strategy="block"))
     artifact.save("decoder.onnx")
 
+Pass ``large_model=True`` to write weights to temporary disk storage as the
+graph is built and stream them into ``decoder.onnx.data`` when saving. This
+avoids keeping a second copy of the large weights in memory during export;
+the source PyTorch model remains loaded. ``external_threshold`` sets the
+minimum number of elements in an external tensor (default: 1024).
+
 The decoder takes INT64 ``input_ids``, ``attention_mask`` and ``position_ids``
 plus ``past_key_values.<layer>.key`` and ``past_key_values.<layer>.value``.
 Use zero-length past tensors for prefill. The graph returns ``logits`` and

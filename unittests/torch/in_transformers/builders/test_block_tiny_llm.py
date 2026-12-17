@@ -112,6 +112,65 @@ class TestBlockTinyLLM(ExtTestCase):
             for kind in ("key", "value")
         }
 
+    def test_external_weights_during_block_export(self):
+        import torch
+        from onnx_light import onnx
+        from transformers import LlamaConfig, LlamaForCausalLM
+        from yobx.torch import ExportOptions, to_onnx
+
+        config = LlamaConfig(
+            vocab_size=16,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            tie_word_embeddings=True,
+        )
+        model = LlamaForCausalLM(config).eval()
+        feed = {
+            "input_ids": np.array([[1, 2]], dtype=np.int64),
+            "attention_mask": np.ones((1, 2), dtype=np.int64),
+            "position_ids": np.array([[0, 1]], dtype=np.int64),
+            **self.empty_cache(config, 1, torch.float32),
+        }
+        for quantization in (None, "int4"):
+            with self.subTest(quantization=quantization), tempfile.TemporaryDirectory() as folder:
+                options = ExportOptions(
+                    strategy="block", block_quantization=quantization, block_contrib_ops=False
+                )
+                expected = self.make_session(
+                    to_onnx(model, export_options=options).get_proto()
+                ).run(None, feed)
+                path = os.path.join(folder, "decoder.onnx")
+                artifact = to_onnx(
+                    model,
+                    export_options=options,
+                    large_model=True,
+                    external_threshold=64,
+                    return_builder=True,
+                    filename=path,
+                )
+                before_export = artifact.builder.initializers_dict
+                weight = "layers.0.attn.q_proj." + (
+                    "weight" if quantization is None else "weight_Q4G32"
+                )
+                for name in ("embed_tokens.weight", weight):
+                    self.assertEqual(before_export[name].data_location, onnx.TensorProto.EXTERNAL)
+                    self.assertFalse(before_export[name].raw_data)
+                self.assertEqual(
+                    before_export["norm.weight"].data_location, onnx.TensorProto.DEFAULT
+                )
+                self.assertTrue(os.path.isfile(path + ".data"))
+                self.assertTrue(
+                    onnx.load(path, load_external_data=False).graph.persistent_bindings
+                )
+                for proto in (artifact.get_proto(), onnx.load(path, load_external_data=True)):
+                    actual = self.make_session(proto).run(None, feed)
+                    self.assertEqual(len(expected), len(actual))
+                    for a, b in zip(expected, actual):
+                        np.testing.assert_allclose(a, b, atol=1e-6, rtol=1e-5)
+
     def common_fast_tiny_llm_random_weights(self, precision, provider):
         import torch
 

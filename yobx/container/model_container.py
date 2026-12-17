@@ -1,7 +1,11 @@
 """Stores native ONNX models with separately owned large tensor data."""
 
 import os
+import tempfile
 import time
+import weakref
+from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Any, Optional
 
 import numpy
@@ -97,6 +101,12 @@ def _get_type(elem_type: Any) -> int:
     return helper.np_dtype_to_tensor_dtype(numpy.dtype(elem_type))
 
 
+@dataclass(frozen=True)
+class _FileTensor:
+    offset: int
+    length: int
+
+
 class ExtendedModelContainer:
     """Owns a native model and external initializers without reference ONNX.
 
@@ -109,6 +119,7 @@ class ExtendedModelContainer:
     def __init__(self, model_proto=None, large_initializers=None):
         self.model_proto_ = None
         self.large_initializers = {}
+        self._weight_file = None
         self._stats = BuildStats()
         self.inline = False
         if model_proto is not None:
@@ -139,13 +150,38 @@ class ExtendedModelContainer:
             if uses_external_data(tensor):
                 self.get_prop(tensor)
 
+    def add_file_initializer(self, name: str, value: numpy.ndarray) -> onnx.TensorProto:
+        """Spills a numeric initializer to temporary storage and returns its placeholder."""
+        key = f"#file:{name}"
+        if key in self.large_initializers:
+            raise ValueError(f"File initializer {name!r} already exists.")
+        tensor = make_large_tensor_proto(
+            key, name, helper.np_dtype_to_tensor_dtype(value.dtype.newbyteorder("=")), value.shape
+        )
+        if self._weight_file is None:
+            with ExitStack() as stack:
+                self._weight_file = stack.enter_context(tempfile.TemporaryFile())
+                weakref.finalize(self, stack.pop_all().close)
+        file = self._weight_file
+        file.seek(0, os.SEEK_END)
+        offset = file.tell()
+        value.astype(value.dtype.newbyteorder("<"), copy=False).tofile(file)
+        self.large_initializers[key] = _FileTensor(offset, value.nbytes)
+        return tensor
+
     def externalize_initializers(self, threshold=1024):
         """Moves numeric tensors of at least threshold elements into owned storage."""
         if not isinstance(threshold, int) or threshold < 0:
             raise ValueError("The external-data threshold must be a nonnegative integer.")
         for index, tensor in enumerate(_get_all_tensors(self.model_proto)):
             if uses_external_data(tensor):
-                raise ValueError("External data must be loaded before externalizing a model.")
+                if not any(
+                    entry.key == "location"
+                    and isinstance(self.large_initializers.get(str(entry.value)), _FileTensor)
+                    for entry in tensor.external_data
+                ):
+                    raise ValueError("External data must be loaded before externalizing a model.")
+                continue
             if tensor.data_type == onnx.TensorProto.STRING or numpy.prod(tensor.dims) < threshold:
                 continue
             value = onnx.TensorProto()
@@ -179,6 +215,10 @@ class ExtendedModelContainer:
     def get_raw_data(self, tensor):
         """Returns little-endian tensor bytes from native, NumPy or framework values."""
         begin = time.perf_counter()
+        if isinstance(tensor, _FileTensor):
+            assert self._weight_file is not None
+            self._weight_file.seek(tensor.offset)
+            return self._weight_file.read(tensor.length)
         if isinstance(tensor, onnx.TensorProto):
             if tensor.raw_data:
                 return bytes(tensor.raw_data)
@@ -197,6 +237,21 @@ class ExtendedModelContainer:
         result = tensor.tobytes()
         self._stats["time_export_tobytes"] += time.perf_counter() - begin
         return result
+
+    def _write_initializer(self, stream, value):
+        """Writes a weight, streaming file-backed data in bounded chunks."""
+        if not isinstance(value, _FileTensor):
+            return stream.write(self.get_raw_data(value))
+        assert self._weight_file is not None
+        self._weight_file.seek(value.offset)
+        remaining = value.length
+        while remaining:
+            chunk = self._weight_file.read(min(remaining, 1024 * 1024))
+            if not chunk:
+                raise EOFError("Temporary initializer storage ended unexpectedly.")
+            stream.write(chunk)
+            remaining -= len(chunk)
+        return value.length
 
     def load(self, file_path, load_large_initializers=True):
         """Loads a native model and optionally owns its external tensor values."""
@@ -247,13 +302,13 @@ class ExtendedModelContainer:
         offset = 0
         for tensor in tensors:
             location = str(self.get_prop(tensor).value)
-            data = self.get_raw_data(self.large_initializers[location])
+            value = self.large_initializers[location]
             begin = time.perf_counter()
             if all_tensors_to_one_file:
-                _set_external_data(tensor, weight_name, offset=offset, length=len(data))
                 with open(file_path + ".data", "ab") as stream:
-                    stream.write(data)
-                offset += len(data)
+                    length = self._write_initializer(stream, value)
+                _set_external_data(tensor, weight_name, offset=offset, length=length)
+                offset += length
             else:
                 safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in location)
                 base = f"{os.path.splitext(os.path.basename(file_path))[0]}-{safe}"
@@ -263,9 +318,9 @@ class ExtendedModelContainer:
                     name = f"{base}_{index}.weight"
                     index += 1
                 names.add(name)
-                _set_external_data(tensor, name, length=len(data))
                 with open(os.path.join(folder, name), "wb") as stream:
-                    stream.write(data)
+                    length = self._write_initializer(stream, value)
+                _set_external_data(tensor, name, length=length)
             self._stats["time_export_write_tensor_bytes"] += time.perf_counter() - begin
         if self.inline:
             copy = inline_local_functions(copy)
