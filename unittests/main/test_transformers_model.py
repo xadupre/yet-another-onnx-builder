@@ -13,7 +13,12 @@ from threading import Thread
 from urllib.parse import urlsplit
 
 from yobx._command_lines_parser import main
-from yobx.ext_test_case import ExtTestCase, requires_torch, requires_transformers
+from yobx.ext_test_case import (
+    ExtTestCase,
+    requires_onnx_light,
+    requires_torch,
+    requires_transformers,
+)
 from yobx.transformers_model import load_transformers_model
 
 
@@ -113,6 +118,43 @@ class TestTransformersModel(ExtTestCase):
             )
         self.assertEqual(exc.exception.code, 2)
         self.assertIn("--num-hidden-layers cannot be used with --download-only", error.getvalue())
+
+    @requires_torch("2.0")
+    @requires_transformers("5.24")
+    @requires_onnx_light("0.2.14")
+    def test_export_transformers_block_quantization(self):
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        model = LlamaForCausalLM(
+            LlamaConfig(
+                architectures=["LlamaForCausalLM"],
+                hidden_size=8,
+                intermediate_size=16,
+                max_position_embeddings=32,
+                num_attention_heads=2,
+                num_hidden_layers=1,
+                num_key_value_heads=1,
+                vocab_size=16,
+            )
+        )
+        with TemporaryDirectory() as folder:
+            checkpoint = Path(folder) / "checkpoint"
+            output = Path(folder) / "decoder.onnx"
+            model.save_pretrained(checkpoint)
+            main(
+                [
+                    "export-transformers",
+                    "-m",
+                    str(checkpoint),
+                    "-o",
+                    str(output),
+                    "--block-quantization",
+                    "int4",
+                    "--no-block-contrib-ops",
+                ]
+            )
+            self.assertTrue(output.is_file())
+            self.assertGreater(output.stat().st_size, 0)
 
     @unittest.skipUnless(find_spec("huggingface_hub"), "Requires huggingface_hub")
     def test_download_snapshot_without_loading_model(self):

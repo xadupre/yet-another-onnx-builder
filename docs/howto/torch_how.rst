@@ -208,15 +208,8 @@ From a shell, export Tiny-LLM in float16 without quantization:
 
 .. code-block:: bash
 
-    python - arnir0/Tiny-LLM <<'PY'
-    import sys
-
-    from transformers import LlamaForCausalLM
-    from yobx.torch import ExportOptions, to_onnx
-
-    model = LlamaForCausalLM.from_pretrained(sys.argv[1], dtype="float16").eval()
-    to_onnx(model, export_options=ExportOptions(strategy="block"), filename="decoder-fp16.onnx")
-    PY
+    python -m yobx export-transformers -m arnir0/Tiny-LLM \
+        --dtype float16 -o decoder-fp16.onnx
 
 Or quantize the linear weights to int4 with standard ONNX operators and keep
 float32 activations and cache tensors. The model ID in either command can
@@ -224,18 +217,11 @@ also be a local Transformers checkpoint directory:
 
 .. code-block:: bash
 
-    python - arnir0/Tiny-LLM <<'PY'
-    import sys
+    python -m yobx export-transformers -m arnir0/Tiny-LLM \
+        --block-quantization int4 --no-block-contrib-ops -o decoder-int4.onnx
 
-    from transformers import LlamaForCausalLM
-    from yobx.torch import ExportOptions, to_onnx
-
-    model = LlamaForCausalLM.from_pretrained(sys.argv[1], dtype="float32").eval()
-    options = ExportOptions(
-        strategy="block", block_quantization="int4", block_contrib_ops=False
-    )
-    to_onnx(model, export_options=options, filename="decoder-int4.onnx")
-    PY
+The CLI also accepts ``int2`` and ``int8`` for ``--block-quantization``.
+Use ``python -m yobx export-transformers --help`` for all options.
 
 ----
 
