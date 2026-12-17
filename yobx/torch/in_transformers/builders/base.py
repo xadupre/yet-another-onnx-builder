@@ -8,7 +8,7 @@ loaded weights and appends one ONNX subgraph per Transformer block, the same
 way mbext (``modelbuilder``) does.
 """
 
-from typing import List, Optional, Tuple, cast
+from typing import Callable, List, Optional, Tuple, cast
 
 import numpy as np
 import torch
@@ -53,6 +53,8 @@ class BlockBuilder:
         using only standard operators
     :param weight_container: optional container for disk-backed weights
     :param external_threshold: minimum number of elements for a disk-backed weight
+    :param weight_loader: optional reader for metadata-only model weights
+    :param weight_initializer: optional external tensor factory for metadata-only weights
     """
 
     def __init__(
@@ -65,6 +67,8 @@ class BlockBuilder:
         *,
         weight_container: Optional[ExtendedModelContainer] = None,
         external_threshold: int = 1024,
+        weight_loader: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
+        weight_initializer: Optional[Callable[[str, torch.Tensor], TensorProto]] = None,
     ):
         if builder.main_opset < 18:
             raise ValueError("Block export requires ONNX opset 18 or newer.")
@@ -100,11 +104,28 @@ class BlockBuilder:
         self.contrib_ops = contrib_ops
         self.weight_container = weight_container
         self.external_threshold = external_threshold
+        self.weight_loader = weight_loader
+        self.weight_initializer = weight_initializer
         self.cache_bindings: List[Tuple[str, str]] = []
+
+    def weight_value(self, value: torch.Tensor) -> torch.Tensor:
+        """Reads a metadata-only parameter on demand."""
+        if value.is_meta:
+            if self.weight_loader is None:
+                raise ValueError("A metadata-only block model requires a weight loader.")
+            return self.weight_loader(value)
+        return value
 
     def initializer(self, name: str, value: torch.Tensor) -> str:
         """Adds a weight as an initializer and returns its name."""
-        return self.array_initializer(name, to_numpy(value))
+        if value.is_meta and self.weight_initializer is not None:
+            g = self.builder
+            tensor = self.weight_initializer(name, value)
+            name = g.make_initializer(name, tensor)
+            if tensor.data_type != self.dtype:
+                return cast(str, g.op.Cast(name, to=self.dtype))
+            return name
+        return self.array_initializer(name, to_numpy(self.weight_value(value)))
 
     def array_initializer(self, name: str, value: np.ndarray) -> str:
         """Adds a weight array, spilling eligible values before native graph construction."""
@@ -121,12 +142,18 @@ class BlockBuilder:
         """Appends a linear projection, quantized if :attr:`quantization` is set."""
         g = self.builder
         if self.quantization is None:
-            x = cast(str, g.op.MatMul(x, self.initializer(f"{name}.weight", layer.weight.T)))
+            if self.weight_initializer is not None:
+                stored = self.initializer(f"{name}.weight", layer.weight)
+                transposed = g.op.Transpose(stored, perm=[1, 0])
+            else:
+                transposed = self.initializer(f"{name}.weight", self.weight_value(layer.weight).T)
+            x = cast(str, g.op.MatMul(x, transposed))
         else:
+            weight = self.weight_value(layer.weight)
             bits = QUANTIZATION_BITS[self.quantization]
-            n, k = layer.weight.shape
+            n, k = weight.shape
             packed, scales = quantize_matmul_nbits(
-                to_numpy(layer.weight.float()), bits, self.block_size
+                to_numpy(weight.float()), bits, self.block_size
             )
             if self.contrib_ops:
                 scales = to_numpy(torch.from_numpy(scales).to(self.torch_dtype))

@@ -186,31 +186,6 @@ class TestValidateModel(ExtTestCase):
         self.assertFalse(hasattr(model, "vision_tower"))
         self.assertFalse(hasattr(getattr(model, "model", None), "vision_tower"))
 
-    def test_cmd_validate_has_random_weights(self):
-        """CLI parser exposes --random-weights and --config-override flags."""
-        from yobx._command_lines_parser import get_parser_validate
-
-        parser = get_parser_validate()
-        dest_names = {a.dest for a in parser._actions}
-        self.assertIn("random_weights", dest_names)
-        self.assertIn("config_override", dest_names)
-
-    def test_cmd_validate_has_atol_rtol(self):
-        """CLI parser exposes --atol and --rtol flags with the expected defaults."""
-        from yobx._command_lines_parser import get_parser_validate
-
-        parser = get_parser_validate()
-        dest_names = {a.dest for a in parser._actions}
-        self.assertIn("atol", dest_names)
-        self.assertIn("rtol", dest_names)
-        args = parser.parse_args(["-m", "arnir0/Tiny-LLM", "--atol", "1e-3", "--rtol", "0.05"])
-        self.assertAlmostEqual(args.atol, 1e-3)
-        self.assertAlmostEqual(args.rtol, 0.05)
-        # atol defaults to None so it can be resolved from the dtype later.
-        default_args = parser.parse_args(["-m", "arnir0/Tiny-LLM"])
-        self.assertIsNone(default_args.atol)
-        self.assertAlmostEqual(default_args.rtol, 0.1)
-
     def test_default_prompt(self):
         from yobx.torch.validate import DEFAULT_PROMPT
 
@@ -221,23 +196,6 @@ class TestValidateModel(ExtTestCase):
         from yobx.torch.validate import validate_model
 
         self.assertIsNotNone(validate_model)
-
-    def test_cmd_validate_help(self):
-        from yobx._command_lines_parser import get_parser_validate
-
-        parser = get_parser_validate()
-        self.assertIsNotNone(parser)
-
-    def test_cmd_validate_registered(self):
-        """Verify the 'validate' command is registered in the main parser."""
-        from yobx._command_lines_parser import get_main_parser
-
-        parser = get_main_parser()
-        for action in parser._actions:
-            if hasattr(action, "choices") and action.choices is not None:
-                if "validate" in action.choices:
-                    return
-        self.fail("'validate' not found in main parser choices")
 
     def test_validate_model_tiny_llm(self):
         import torch
@@ -585,60 +543,8 @@ class TestValidateModel(ExtTestCase):
             if data.discrepancies:
                 self.assertIn("discrepancies", sheets)
 
-    @requires_onnxruntime()
-    def test_cmd_validate_tiny_llm_patch_yobx(self):
-        """End-to-end CLI invocation equivalent to:
-
-        ``python -m yobx validate -m arnir0/Tiny-LLM -e yobx
-        --opt default+onnxruntime --opset 22 --device cpu --dtype float16
-        --patch yobx -r -o dump_test -v 1 --random-weights
-        --config-override num_hidden_layers=2``
-        """
-        import tempfile
-        from contextlib import redirect_stdout
-        from io import StringIO
-        from yobx._command_lines_parser import main
-
-        with tempfile.TemporaryDirectory() as dump_folder:
-            argv = [
-                "validate",
-                "-m",
-                "arnir0/Tiny-LLM",
-                "-e",
-                "yobx",
-                "--opt",
-                "default+onnxruntime",
-                "--opset",
-                "22",
-                "--device",
-                "cpu",
-                "--dtype",
-                "float16",
-                "--patch",
-                "yobx",
-                "-r",
-                "-o",
-                dump_folder,
-                "-v",
-                "1",
-                "--random-weights",
-                "--config-override",
-                "num_hidden_layers=2",
-            ]
-            st = StringIO()
-            with redirect_stdout(st):
-                main(argv)
-            text = st.getvalue()
-        # The CLI prints a ":key,value;" summary block; sanity-check it ran.
-        self.assertIn("-- summary --", text)
-        self.assertIn(":model_id,arnir0/Tiny-LLM;", text)
-
-    def test_validate_model_gemma_cli_equivalent(self):
-        """Python API equivalent of the CLI command:
-
-        ``python -m yobx validate -m google/gemma-3-4b-it -e yobx --opt default
-        --opset 22 --device cpu --dtype float32 --patch -r -o dump_test -v 1
-        --random-weights --config-override num_hidden_layers=2``
+    def test_validate_model_gemma_random_weights(self):
+        """Validates a two-layer Gemma model initialized with random weights.
 
         The model is gated on the HuggingFace Hub, so the test is skipped when
         the config download fails (no network, no token, or gated access).
@@ -791,8 +697,7 @@ class TestValidateModel(ExtTestCase):
     def test_validate_model_funnel_base_random_weights(self):
         """validate_model routes a tiny ``FunnelBaseModel`` through feature-extraction.
 
-        Mirrors ``python -m yobx validate -m funnel-transformer/small-base ...`` with a
-        locally instantiated tiny model so the test does not need network access.
+        Uses a locally instantiated tiny model so the test does not need network access.
 
         The downstream ONNX export may itself fail on funnel attention shapes;
         the test only asserts that the validate routing correctly detects the

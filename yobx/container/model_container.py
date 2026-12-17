@@ -6,7 +6,7 @@ import time
 import weakref
 from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 
 import numpy
 from onnx_light import onnx
@@ -76,7 +76,9 @@ def _set_external_data(
             tensor.external_data.add(key=key, value=str(value))
 
 
-def make_large_tensor_proto(location, tensor_name, tensor_type, shape):
+def make_large_tensor_proto(
+    location, tensor_name, tensor_type, shape, *, offset=None, length=None
+):
     """Creates a native tensor placeholder backed by separately owned data."""
     if tensor_type == onnx.TensorProto.STRING:
         raise NotImplementedError("String tensors must remain inline, not in raw external data.")
@@ -84,7 +86,7 @@ def make_large_tensor_proto(location, tensor_name, tensor_type, shape):
     tensor.name = tensor_name
     tensor.data_type = tensor_type
     tensor.dims.extend(shape)
-    _set_external_data(tensor, location)
+    _set_external_data(tensor, location, offset=offset, length=length)
     return tensor
 
 
@@ -116,10 +118,12 @@ class ExtendedModelContainer:
     multiple tensors share the same external file.
     """
 
-    def __init__(self, model_proto=None, large_initializers=None):
+    def __init__(
+        self, model_proto=None, large_initializers=None, *, weight_file: Optional[BinaryIO] = None
+    ):
         self.model_proto_ = None
         self.large_initializers = {}
-        self._weight_file = None
+        self._weight_file = weight_file
         self._stats = BuildStats()
         self.inline = False
         if model_proto is not None:
@@ -151,7 +155,7 @@ class ExtendedModelContainer:
                 self.get_prop(tensor)
 
     def add_file_initializer(self, name: str, value: numpy.ndarray) -> onnx.TensorProto:
-        """Spills a numeric initializer to temporary storage and returns its placeholder."""
+        """Writes a numeric initializer to the weight stream and returns its placeholder."""
         key = f"#file:{name}"
         if key in self.large_initializers:
             raise ValueError(f"File initializer {name!r} already exists.")
@@ -285,7 +289,19 @@ class ExtendedModelContainer:
         """Saves a native model and writes external weights alongside it."""
         return self._save_external(os.fspath(file_path), all_tensors_to_one_file)
 
-    def _save_external(self, file_path, all_tensors_to_one_file):
+    def save_streamed(self, file_path: str) -> onnx.ModelProto:
+        """Saves a model using the caller-owned ``file_path + '.data'`` weight stream.
+
+        Weights already written to the stream keep their offsets. Only remaining
+        external initializers are appended. The caller closes the stream.
+        """
+        if self._weight_file is None or not os.path.samestat(
+            os.fstat(self._weight_file.fileno()), os.stat(file_path + ".data")
+        ):
+            raise ValueError("The weight stream must be open on the model's companion data file.")
+        return self._save_external(file_path, True, streamed=True)
+
+    def _save_external(self, file_path, all_tensors_to_one_file, *, streamed=False):
         """Writes external buffers without modifying the owned model."""
         self.check_large_initializers()
         copy = onnx.ModelProto()
@@ -295,7 +311,7 @@ class ExtendedModelContainer:
             raise FileNotFoundError(f"Folder {folder!r} does not exist.")
         tensors = [tensor for tensor in _get_all_tensors(copy) if uses_external_data(tensor)]
         weight_name = os.path.basename(file_path) + ".data"
-        if all_tensors_to_one_file and tensors:
+        if all_tensors_to_one_file and tensors and not streamed:
             with open(file_path + ".data", "wb"):
                 pass
         names = set()
@@ -304,7 +320,17 @@ class ExtendedModelContainer:
             location = str(self.get_prop(tensor).value)
             value = self.large_initializers[location]
             begin = time.perf_counter()
-            if all_tensors_to_one_file:
+            if streamed:
+                stream = self._weight_file
+                assert stream is not None
+                if isinstance(value, _FileTensor):
+                    start, length = value.offset, value.length
+                else:
+                    stream.seek(0, os.SEEK_END)
+                    start = stream.tell()
+                    length = self._write_initializer(stream, value)
+                _set_external_data(tensor, weight_name, offset=start, length=length)
+            elif all_tensors_to_one_file:
                 with open(file_path + ".data", "ab") as stream:
                     length = self._write_initializer(stream, value)
                 _set_external_data(tensor, weight_name, offset=offset, length=length)

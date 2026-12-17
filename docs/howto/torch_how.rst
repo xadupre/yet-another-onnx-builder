@@ -177,6 +177,13 @@ avoids keeping a second copy of the large weights in memory during export;
 the source PyTorch model remains loaded. ``external_threshold`` sets the
 minimum number of elements in an external tensor (default: 1024).
 
+If you are starting from a checkpoint rather than a loaded PyTorch model, use
+:func:`~yobx.torch.in_transformers.builders.build_block_checkpoint` directly.
+Without quantization, it references weights in the original Safetensors
+files and emits no companion data file. The shards must be in the directory
+containing the ONNX file or in a subdirectory. This is also the path used by
+``yobx export --format transformers``.
+
 The decoder takes INT64 ``input_ids``, ``attention_mask`` and ``position_ids``
 plus ``past_key_values.<layer>.key`` and ``past_key_values.<layer>.value``.
 Use zero-length past tensors for prefill. The graph returns ``logits`` and
@@ -214,20 +221,18 @@ From a shell, export Tiny-LLM in float16 without quantization:
 
 .. code-block:: bash
 
-    python -m yobx export-transformers -m arnir0/Tiny-LLM \
-        --dtype float16 -o decoder-fp16.onnx
+    hf download arnir0/Tiny-LLM --local-dir ./checkpoint
+    python -m yobx export ./checkpoint --format transformers --dtype float16 -o decoder-fp16.onnx
 
 Or quantize the linear weights to int4 with standard ONNX operators and keep
-float32 activations and cache tensors. The model ID in either command can
-also be a local Transformers checkpoint directory:
+float32 activations and cache tensors:
 
 .. code-block:: bash
 
-    python -m yobx export-transformers -m arnir0/Tiny-LLM \
-        --block-quantization int4 --no-block-contrib-ops -o decoder-int4.onnx
+    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --no-block-contrib-ops -o decoder-int4.onnx
 
 The CLI also accepts ``int2`` and ``int8`` for ``--block-quantization``.
-Use ``python -m yobx export-transformers --help`` for all options.
+See :doc:`../cmds/export` for all options.
 
 ----
 

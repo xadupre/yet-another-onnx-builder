@@ -50,7 +50,21 @@ class TestCommandLineExport(ExtTestCase):
             main(["export", "--help"])
         self.assertEqual(caught.exception.code, 0)
         self.assertIn("--example", output.getvalue())
-        self.assertIn("execute arbitrary code", output.getvalue())
+        self.assertIn("execute arbitrary code", " ".join(output.getvalue().split()))
+
+    def test_checkpoint_options_require_transformers_format(self):
+        self.check_cli_error(
+            ["model.pt", "-o", "model.onnx", "--revision", "main"],
+            "checkpoint options require --format transformers",
+        )
+        self.check_cli_error(
+            ["hub/model", "-o", "model.onnx", "--format", "transformers", "--shape", "1,4"],
+            "derive their inputs from the model",
+        )
+        self.check_cli_error(
+            ["hub/model", "-o", "model.onnx", "--format", "transformers", "--dtype", "int8"],
+            "requires one dtype",
+        )
 
     @requires_sklearn()
     @requires_onnxruntime()
@@ -258,7 +272,11 @@ class TestCommandLineExport(ExtTestCase):
             path.write_text(
                 textwrap.dedent("""
                     import torch
-                    net = torch.nn.ReLU()
+                    class Model(torch.nn.Module):
+                        def forward(self, x):
+                            return torch.relu(x)
+
+                    net = Model()
                     samples = (torch.tensor([[-2., 3., 1.]]),)
                     input_names = ["features"]
                     """),
@@ -274,6 +292,8 @@ class TestCommandLineExport(ExtTestCase):
                 "samples",
                 "--opset",
                 "18",
+                "--strategy",
+                "new-tracing",
             )
             session = onnxruntime.InferenceSession(
                 str(output), providers=["CPUExecutionProvider"]
@@ -281,6 +301,17 @@ class TestCommandLineExport(ExtTestCase):
             X = numpy.array([[-2, 3, 1]], dtype=numpy.float32)
             numpy.testing.assert_array_equal(
                 session.run(None, {"features": X})[0], numpy.maximum(X, 0)
+            )
+
+    def test_strategy_requires_torch_model(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "query.py"
+            path.write_text(
+                "model = 'SELECT x FROM t'\nargs = {'x': 'float32'}\n", encoding="utf-8"
+            )
+            self.check_cli_error(
+                [path, "-o", Path(folder) / "query.onnx", "--strategy", "strict"],
+                "--strategy requires a PyTorch model",
             )
 
     def test_invalid_inputs(self):

@@ -27,14 +27,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Improvements
 
+- Unquantized Transformers block exports reference the original Safetensors
+  shards directly. Quantized exports write derived weights once.
 - Exports default to ONNX opset 28.
 - `OnnxLightGraphBuilder` delegates node creation, initializers, and shape
   inference to the native builder. Graph input annotations cannot be changed
   after an input has been consumed.
 - Supports scikit-learn 1.10.0 alongside 1.9.1.
+- Renamed `yobx agg` to `yobx bench-report`. Graph rendering now uses
+  `yobx print dot` and `yobx print mermaid`. Transformers decoder exports now
+  use `yobx export MODEL --format transformers -o MODEL.onnx`.
+- `yobx model-id` saves a Transformers checkpoint for later export, with
+  pretrained weights by default or random weights with `--random-weights`.
 
 ### Removed
 
+- Removed the standalone CLI commands `dot`, `mermaid`, `export-transformers`,
+  `partition`, `validate`, `render-gallery`, and
+  `run-doc-examples`. The Python loading and validation APIs remain available.
 - Removed FLOPs estimation, including `yobx.xshape.cost_inference`,
   `InferenceMode.COST`, the `run_node(cost=...)` option, and symbolic FLOPs
   report APIs and Excel sheets. Model statistics retain node counts and shapes.

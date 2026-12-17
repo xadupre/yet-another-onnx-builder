@@ -112,6 +112,158 @@ class TestBlockTinyLLM(ExtTestCase):
             for kind in ("key", "value")
         }
 
+    def test_block_checkpoint_reuses_safetensors_files(self):
+        import torch
+        from onnx_light import onnx
+        from onnx_light.onnx import checker, numpy_helper
+        from safetensors.torch import load_file
+        from transformers import LlamaConfig, LlamaForCausalLM
+        from yobx.torch.in_transformers.builders import build_block_checkpoint, build_block_model
+
+        for tied, max_shard_size, dtype, quantization in (
+            (True, "5GB", torch.float32, None),
+            (False, "1KB", torch.float16, None),
+            (False, "1KB", torch.float16, "int4"),
+        ):
+            with self.subTest(tied=tied, dtype=dtype), tempfile.TemporaryDirectory() as directory:
+                config = LlamaConfig(
+                    vocab_size=16,
+                    hidden_size=32,
+                    intermediate_size=64,
+                    num_hidden_layers=1,
+                    num_attention_heads=2,
+                    num_key_value_heads=1,
+                    tie_word_embeddings=tied,
+                )
+                model = LlamaForCausalLM(config).eval()
+                checkpoint = os.path.join(directory, "checkpoint")
+                model.save_pretrained(checkpoint, max_shard_size=max_shard_size)
+                self.assertEqual(
+                    os.path.isfile(os.path.join(checkpoint, "model.safetensors.index.json")),
+                    max_shard_size == "1KB",
+                )
+                path = os.path.join(directory, "decoder.onnx")
+                safetensors_locations = {
+                    f"checkpoint/{name}"
+                    for name in os.listdir(checkpoint)
+                    if name.endswith(".safetensors")
+                }
+                build_block_checkpoint(
+                    checkpoint,
+                    path,
+                    quantization=quantization,
+                    contrib_ops=False,
+                    dtype=dtype,
+                    external_threshold=32,
+                )
+                checker.check_model(path)
+                output = onnx.load(path, load_external_data=False)
+                self.assertTrue(output.graph.persistent_bindings)
+                external = [
+                    t
+                    for t in output.graph.initializer
+                    if t.data_location == onnx.TensorProto.EXTERNAL
+                ]
+                self.assertTrue(external)
+                loaded = onnx.load(path, load_external_data=True)
+                if quantization is None:
+                    self.assertFalse(os.path.exists(path + ".data"))
+                    self.assertEqual(len(external), len(list(model.parameters())))
+                    locations = {
+                        entry.value
+                        for t in external
+                        for entry in t.external_data
+                        if entry.key == "location"
+                    }
+                    self.assertEqual(locations, safetensors_locations)
+                    external_embed = next(t for t in external if t.name == "embed_tokens.weight")
+                    location = next(
+                        entry.value
+                        for entry in external_embed.external_data
+                        if entry.key == "location"
+                    )
+                    original = load_file(os.path.join(directory, location))[
+                        "model.embed_tokens.weight"
+                    ]
+                    loaded_embed = next(
+                        t for t in loaded.graph.initializer if t.name == "embed_tokens.weight"
+                    )
+                    np.testing.assert_array_equal(
+                        numpy_helper.to_array(loaded_embed), original.numpy()
+                    )
+                else:
+                    self.assertGreater(os.path.getsize(path + ".data"), 0)
+                expected = build_block_model(
+                    LlamaForCausalLM.from_pretrained(checkpoint, dtype=dtype).eval(),
+                    quantization=quantization,
+                    contrib_ops=False,
+                ).get_proto()
+                feed = {
+                    "input_ids": np.array([[1, 2]], dtype=np.int64),
+                    "attention_mask": np.ones((1, 2), dtype=np.int64),
+                    "position_ids": np.array([[0, 1]], dtype=np.int64),
+                    **self.empty_cache(config, 1, dtype),
+                }
+                actual = self.make_session(loaded).run(None, feed)
+                reference = self.make_session(expected).run(None, feed)
+                for a, b in zip(actual, reference, strict=True):
+                    np.testing.assert_array_equal(a, b)
+
+    def test_block_checkpoint_rejects_references_outside_output_directory(self):
+        from transformers import LlamaConfig, LlamaForCausalLM
+        from yobx.torch.in_transformers.builders import build_block_checkpoint
+
+        config = LlamaConfig(
+            vocab_size=16,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = os.path.join(directory, "checkpoint")
+            output = os.path.join(directory, "output")
+            LlamaForCausalLM(config).save_pretrained(checkpoint)
+            os.mkdir(output)
+            with self.assertRaisesRegex(ValueError, "checkpoint directory or a common parent"):
+                build_block_checkpoint(checkpoint, os.path.join(output, "decoder.onnx"))
+            self.assertEqual(os.listdir(output), [])
+
+    def test_invalid_checkpoint_keeps_previous_export(self):
+        import torch
+        from safetensors.torch import save_file
+        from transformers import LlamaConfig, LlamaForCausalLM
+        from yobx.torch.in_transformers.builders import build_block_checkpoint
+
+        config = LlamaConfig(
+            vocab_size=16,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=2,
+            num_key_value_heads=1,
+            tie_word_embeddings=False,
+        )
+        weights = LlamaForCausalLM(config).state_dict()
+        weights["model.norm.weight"] = torch.ones(3)
+        with tempfile.TemporaryDirectory() as directory:
+            config.save_pretrained(directory)
+            save_file(weights, os.path.join(directory, "model.safetensors"))
+            path = os.path.join(directory, "decoder.onnx")
+            for name in (path, path + ".data"):
+                with open(name, "wb") as stream:
+                    stream.write(b"previous")
+            with self.assertRaisesRegex(ValueError, "model.norm.weight.*shape"):
+                build_block_checkpoint(directory, path, external_threshold=32)
+            self.assertEqual(
+                sorted(os.listdir(directory)),
+                ["config.json", "decoder.onnx", "decoder.onnx.data", "model.safetensors"],
+            )
+            for name in (path, path + ".data"):
+                with open(name, "rb") as stream:
+                    self.assertEqual(stream.read(), b"previous")
+
     def test_external_weights_during_block_export(self):
         import torch
         from onnx_light import onnx

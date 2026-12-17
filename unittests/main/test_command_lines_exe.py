@@ -1,8 +1,10 @@
 import os
+import shutil
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from pathlib import Path
 from yobx.ext_test_case import ExtTestCase, ignore_warnings, skipif_ci_windows
 from yobx._command_lines_parser import main
 from yobx.helpers.cube_helper import enumerate_csv_files
@@ -14,7 +16,7 @@ class TestCommandLines(ExtTestCase):
         return os.path.abspath(os.path.join(os.path.dirname(__file__), "data", "two_nodes.onnx"))
 
     def test_a_parser_print(self):
-        for fmt in ["raw", "pretty", "printer", "shape", "dot"]:
+        for fmt in ["raw", "pretty", "printer", "shape", "dot", "mermaid"]:
             with self.subTest(format=fmt):
                 st = StringIO()
                 with redirect_stdout(st):
@@ -74,76 +76,57 @@ class TestCommandLines(ExtTestCase):
 
     @ignore_warnings(UserWarning)
     @skipif_ci_windows("crashing")
-    def test_d_parser_agg(self):
+    def test_bench_report(self):
         path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "helpers", "data"))
         assert list(enumerate_csv_files([f"{path}/*.zip"]))
-        output = self.get_dump_file("test_parser_agg.xlsx")
+        output = self.get_dump_file("test_bench_report.xlsx")
         st = StringIO()
         with redirect_stdout(st):
-            main(["agg", output, f"{path}/*.zip", "--filter", ".*.csv", "-v", "1"])
+            main(["bench-report", output, f"{path}/*.zip", "--filter", ".*.csv", "-v", "1"])
         text = st.getvalue()
         self.assertIn("[CubeLogs.to_excel] plots 1 plots", text)
         self.assertExists(output)
 
-    @ignore_warnings(UserWarning)
-    def test_e_parser_dot(self):
-        output = self.get_dump_file("test_i_parser_dot.dot")
-        args = ["dot", self.dummy_path, "-v", "1", "-o", output]
-        if not self.unit_test_going():
-            args.extend(["--run", "svg"])
+    def test_print_output_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for fmt, extension, marker in [
+                ("dot", "dot", "digraph"),
+                ("mermaid", "mmd", "flowchart"),
+            ]:
+                with self.subTest(format=fmt):
+                    target = Path(directory) / f"model.{extension}"
+                    with (
+                        redirect_stdout(StringIO()) as output,
+                        redirect_stderr(StringIO()) as err,
+                    ):
+                        main(["print", fmt, self.dummy_path, "-o", str(target), "-v", "1"])
+                    self.assertEqual(output.getvalue(), "")
+                    self.assertIn(fmt, err.getvalue())
+                    text = target.read_text(encoding="utf-8")
+                    self.assertIn(marker, text)
+                    self.assertIn("Add", text)
 
-        st = StringIO()
-        with redirect_stdout(st):
-            try:
-                main(args)
-            except FileNotFoundError:
-                self.skipTest("dot not available")
-        text = st.getvalue()
-        if text:
-            # text is empty is dot is not installed,
-            # dot may be missing
-            self.assertInOr(("converts into dot", "No such file or directory"), text)
+    @unittest.skipUnless(shutil.which("dot"), "Graphviz dot not available")
+    def test_print_dot_svg(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "model.dot"
+            main(["print", "dot", self.dummy_path, "-o", str(target), "--run", "svg"])
+            self.assertIn("<svg", target.with_suffix(".dot.svg").read_text(encoding="utf-8"))
 
-    def test_f_parser_partition(self):
-        output = self.get_dump_file("test_parser_partition.onnx")
-        st = StringIO()
-        with redirect_stdout(st):
-            main(["partition", self.dummy_path, output, "-v", "1"])
-        text = st.getvalue()
-        self.assertIn("-- done", text)
-
-    def test_g_render_gallery_to_auto_folder(self):
-        example = os.path.abspath(
-            os.path.join(
-                os.path.dirname(__file__),
-                "..",
-                "..",
-                "docs",
-                "examples",
-                "core",
-                "plot_dot_graph.py",
-            )
-        )
-        if not os.path.isfile(example):
-            self.skipTest("gallery example not found")
-        # Determine the expected output path
-        from yobx._command_lines_parser import _gallery_auto_output_path
-
-        out_path = _gallery_auto_output_path(example)
-        self.assertIn("auto_examples_core", out_path)
-        self.assertTrue(out_path.endswith("plot_dot_graph.rst"))
-
-        # Run the command
-        st = StringIO()
-        with redirect_stdout(st):
-            main(["render-gallery", example, "-v", "1"])
-
-        # Output file must exist with expected content
-        self.assertTrue(os.path.isfile(out_path), f"Expected {out_path!r} to exist")
-        with open(out_path, encoding="utf-8") as fh:
-            content = fh.read()
-        self.assertIn(".. _l-plot-dot-graph:", content)
-        self.assertIn(".. code-block:: python", content)
+    def test_print_run_requires_dot_and_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "model.mmd"
+            for args in [
+                ["dot", self.dummy_path],
+                ["mermaid", self.dummy_path, "-o", str(target)],
+            ]:
+                with self.subTest(args=args):
+                    error = StringIO()
+                    with redirect_stderr(error), self.assertRaises(SystemExit) as caught:
+                        main(["print", *args, "--run", "svg"])
+                    self.assertEqual(caught.exception.code, 2)
+                    self.assertIn("--run requires 'dot' format and --output", error.getvalue())
+            self.assertFalse(target.exists())
 
 
 if __name__ == "__main__":

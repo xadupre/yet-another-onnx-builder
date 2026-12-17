@@ -1,11 +1,38 @@
 import os
 import pickle
-from argparse import ArgumentParser, ArgumentTypeError, RawTextHelpFormatter
+from argparse import (
+    ArgumentParser,
+    ArgumentTypeError,
+    BooleanOptionalAction,
+    Namespace,
+    RawDescriptionHelpFormatter,
+)
 from typing import Any, List, Tuple, Union
 
 import numpy
 
 from .convert import DEFAULT_TARGET_OPSET, guess_export, to_onnx
+
+_TORCH_STRATEGIES = (
+    "none",
+    "nostrict",
+    "nostrict-dec",
+    "nostrict-decall",
+    "strict",
+    "strict-dec",
+    "strict-decall",
+    "tracing",
+    "new-tracing",
+    "compile",
+    "jit",
+    "jit-dec",
+    "jit-decall",
+    "dec",
+    "decall",
+    "fake",
+    "transformers",
+    "block",
+)
 
 
 def _parse_shape(value: str) -> Tuple[Union[int, str], ...]:
@@ -31,19 +58,45 @@ def get_parser_export() -> ArgumentParser:
     """Creates the parser for exporting a model to ONNX."""
     parser = ArgumentParser(
         prog="export",
+        usage="python -m yobx export INPUT -o OUTPUT [options]",
         description=(
-            "Exports a trusted scikit-learn or PyTorch model to ONNX. "
-            "Loading pickle, joblib, PyTorch, or Python files can execute arbitrary code."
+            "Exports trusted models to ONNX. Loading pickle, joblib, PyTorch, or\n"
+            "Python files can execute arbitrary code.\n\n"
+            "Examples:\n"
+            "  python -m yobx export model.pkl -o model.onnx --shape batch,4  # scikit-learn\n"
+            "  python -m yobx export model.pt -o model.onnx --shape 2,4 --strategy strict\n"
+            "  python -m yobx export model.py -o model.onnx  # Python definition\n"
+            "  python -m yobx export model.py -o model.onnx --args-name samples\n"
+            "  python -m yobx export linear.pt -o linear.onnx --shape batch,4 "
+            "--input-name features --dtype float64\n"
+            "  python -m yobx export model.pt -o model.onnx --shape batch,4 --shape batch,8 "
+            "--input-name features --input-name context  # two inputs of different widths\n"
+            "  python -m yobx export ./checkpoint -o decoder.onnx --format transformers\n"
+            "  python -m yobx export no_cache.py -o decoder.onnx --strategy transformers\n\n"
+            "Create a random-weight LLM, then export it:\n"
+            "  python -m yobx model-id -m arnir0/Tiny-LLM --random-weights "
+            "--num-hidden-layers 2 -o ./random-llm\n"
+            "  python -m yobx export ./random-llm --format transformers -o random-llm.onnx\n"
         ),
-        formatter_class=RawTextHelpFormatter,
+        formatter_class=RawDescriptionHelpFormatter,
+        epilog=(
+            "See the export documentation for complete examples, including TensorFlow/Keras,\n"
+            "LiteRT, NumPy, SQL, and Polars Python definitions. For unquantized Transformers\n"
+            "exports, keep the original Safetensors files under the ONNX output directory."
+        ),
     )
-    parser.add_argument("input", help="Model file: .pkl, .pickle, .joblib, .pt, .pth, or .py.")
+    parser.add_argument(
+        "input", help="Path to a model file or checkpoint directory, or a Hub model ID."
+    )
     parser.add_argument("-o", "--output", required=True, help="Output ONNX file.")
     parser.add_argument(
         "--format",
-        choices=["auto", "pickle", "joblib", "torch", "python"],
+        choices=["auto", "pickle", "joblib", "torch", "python", "transformers"],
         default="auto",
-        help="Input serialization format (default: inferred from the file extension).",
+        help=(
+            "Default: %(default)s, which selects the format from the file extension. "
+            "Override it for a differently named file, or use 'transformers' for a checkpoint."
+        ),
     )
     parser.add_argument(
         "--shape",
@@ -77,7 +130,8 @@ def get_parser_export() -> ArgumentParser:
         ],
         help=(
             "Input dtype when --example is absent (default: float32). "
-            "Give one for all inputs or repeat once per input."
+            "Give one for all inputs or repeat once per input. "
+            "For Transformers this is the model, activation, and KV-cache dtype."
         ),
     )
     parser.add_argument(
@@ -108,7 +162,63 @@ def get_parser_export() -> ArgumentParser:
         help=f"ONNX opset version (default: {DEFAULT_TARGET_OPSET}).",
     )
     parser.add_argument("-v", "--verbose", type=int, default=0, help="Verbosity level.")
+    parser.add_argument(
+        "--strategy",
+        metavar="NAME",
+        choices=_TORCH_STRATEGIES,
+        help=(
+            "PyTorch export strategy (default: nostrict; block for --format transformers). "
+            "Choices: " + ", ".join(_TORCH_STRATEGIES) + "."
+        ),
+    )
+    transformers = parser.add_argument_group(
+        "Transformers checkpoint options (uses the block exporter with --format transformers)"
+    )
+    transformers.add_argument("--revision", help="Hub branch, tag, or commit (default: main).")
+    transformers.add_argument(
+        "--block-quantization",
+        choices=["int2", "int4", "int8"],
+        help="Quantizes linear weights while preserving the activation and KV-cache dtype.",
+    )
+    transformers.add_argument(
+        "--block-contrib-ops",
+        action=BooleanOptionalAction,
+        help="Uses com.microsoft.MatMulNBits when quantization is enabled (default: enabled).",
+    )
     return parser
+
+
+def _export_transformers(options: Namespace, parser: ArgumentParser) -> None:
+    if (
+        options.shape
+        or options.example
+        or options.input_name
+        or options.model_name is not None
+        or (options.args_name is not None)
+    ):
+        parser.error("Transformers checkpoint exports derive their inputs from the model")
+    dtypes = options.dtype or ["float32"]
+    if len(dtypes) != 1 or dtypes[0] not in {"float32", "float16", "bfloat16"}:
+        parser.error(
+            "a Transformers checkpoint requires one dtype: float32, float16, or bfloat16"
+        )
+
+    import torch
+
+    from .torch.in_transformers.builders import build_block_checkpoint
+
+    build_block_checkpoint(
+        options.input,
+        options.output,
+        revision=options.revision or "main",
+        dtype=getattr(torch, dtypes[0]),
+        target_opset=options.opset,
+        quantization=options.block_quantization,
+        contrib_ops=options.block_contrib_ops is not False,
+        verbose=options.verbose,
+    )
+    if options.verbose:
+        print(f"Exported {options.input!r} to {options.output!r}")
 
 
 def _cmd_export(argv: List[Any]) -> None:
@@ -125,6 +235,20 @@ def _cmd_export(argv: List[Any]) -> None:
             and os.path.samefile(path, options.output)
         ):
             parser.error("the output must not overwrite a model or example input")
+
+    if options.format == "transformers":
+        if options.strategy not in (None, "block"):
+            parser.error(
+                "--format transformers uses block; use a Python model definition "
+                "to select a different strategy"
+            )
+        _export_transformers(options, parser)
+        return
+    if any(
+        value is not None
+        for value in (options.revision, options.block_quantization, options.block_contrib_ops)
+    ):
+        parser.error("checkpoint options require --format transformers")
 
     file_format = options.format
     if file_format == "auto":
@@ -151,6 +275,12 @@ def _cmd_export(argv: List[Any]) -> None:
 
             if isinstance(export_args["model"], torch.nn.Module):
                 export_args["model"].eval()
+                if options.strategy is not None:
+                    from .torch import ExportOptions
+
+                    export_args["export_options"] = ExportOptions(strategy=options.strategy)
+        if options.strategy is not None and "export_options" not in export_args:
+            parser.error("--strategy requires a PyTorch model")
         artifact = to_onnx(**export_args, target_opset=options.opset, verbose=options.verbose)
         artifact.save(options.output)
         return
@@ -235,9 +365,12 @@ def _cmd_export(argv: List[Any]) -> None:
             f"expected a complete scikit-learn estimator or torch.nn.Module, got "
             f"{type(model).__name__}; a state_dict alone does not include the model architecture"
         )
+    if options.strategy is not None and not is_torch:
+        parser.error("--strategy requires a PyTorch model")
 
     if is_torch:
         import torch
+        from .torch import ExportOptions
 
         model.cpu().eval()
         tensors = []
@@ -273,6 +406,9 @@ def _cmd_export(argv: List[Any]) -> None:
             dynamic_shapes=torch_dynamic_shapes if any(torch_dynamic_shapes) else None,
             target_opset=options.opset,
             verbose=options.verbose,
+            export_options=(
+                ExportOptions(strategy=options.strategy) if options.strategy is not None else None
+            ),
         )
     else:
         sklearn_dynamic_shapes = tuple(

@@ -1,7 +1,9 @@
 """Builds a :class:`transformers.LlamaForCausalLM` (such as ``arnir0/Tiny-LLM``)."""
 
-from typing import Optional, cast
+from typing import Callable, Optional, cast
 
+import torch
+from onnx_light.onnx import TensorProto
 from transformers.models.llama.modeling_llama import LlamaForCausalLM
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
@@ -27,6 +29,8 @@ class LlamaBlockBuilder(BlockBuilder):
         *,
         weight_container: Optional[ExtendedModelContainer] = None,
         external_threshold: int = 1024,
+        weight_loader: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
+        weight_initializer: Optional[Callable[[str, torch.Tensor], TensorProto]] = None,
     ):
         super().__init__(
             builder,
@@ -36,6 +40,8 @@ class LlamaBlockBuilder(BlockBuilder):
             contrib_ops=contrib_ops,
             weight_container=weight_container,
             external_threshold=external_threshold,
+            weight_loader=weight_loader,
+            weight_initializer=weight_initializer,
         )
         if model.config.hidden_act != "silu" or model.model.rotary_emb.rope_type != "default":
             raise NotImplementedError("Llama block export requires SiLU and default RoPE.")

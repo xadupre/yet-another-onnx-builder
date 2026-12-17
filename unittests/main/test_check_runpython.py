@@ -257,42 +257,5 @@ More text.
             run_runpython_blocks([path], verbose=0, raise_on_error=True, timeout=30)
 
 
-class TestCheckRunpythonCLI(ExtTestCase):
-    """Integration tests for the run-doc-examples CLI command."""
-
-    def test_parser_help(self):
-        from contextlib import redirect_stdout
-        from io import StringIO
-        from yobx._command_lines_parser import get_parser_run_doc_examples
-
-        st = StringIO()
-        with redirect_stdout(st):
-            get_parser_run_doc_examples().print_help()
-        text = st.getvalue()
-        self.assertIn("--timeout", text)
-        self.assertIn("--ext", text)
-
-    def test_cmd_passing(self):
-        """End-to-end: _cmd_run_doc_examples must succeed on a passing file."""
-        import tempfile
-        import os
-        from yobx._command_lines_parser import _cmd_run_doc_examples
-
-        content = """\
-.. runpython::
-
-    print("ok")
-"""
-        fd, path = tempfile.mkstemp(suffix=".rst")
-        os.close(fd)
-        try:
-            with open(path, "w") as fh:
-                fh.write(content)
-            # Should not raise SystemExit(1)
-            _cmd_run_doc_examples(["run-doc-examples", path])
-        finally:
-            os.unlink(path)
-
-
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -6,8 +6,7 @@ import textwrap
 from yobx._onnx_shim import onnx
 from typing import Any, Dict, List, Literal, Optional, cast
 from argparse import ArgumentParser, RawTextHelpFormatter, BooleanOptionalAction
-from .convert import DEFAULT_TARGET_OPSET
-from ._command_lines_export import get_parser_export, _cmd_export
+from ._command_lines_export import _cmd_export
 
 
 def process_outputname(output_name: str, input_name: str) -> str:
@@ -40,111 +39,6 @@ class _ParseNamedDict(argparse.Action):
             getattr(namespace, self.dest), dict
         ), f"Unexpected type for namespace.{self.dest}={getattr(namespace, self.dest)}"
         getattr(namespace, self.dest).update({namespace_key: inner_dict})
-
-
-def get_parser_dot() -> ArgumentParser:
-    parser = ArgumentParser(
-        prog="dot",
-        description=textwrap.dedent("""
-            Converts a model into a dot file dot can draw into a graph.
-            """),
-    )
-    parser.add_argument("input", type=str, help="onnx model to lighten")
-    parser.add_argument(
-        "-o",
-        "--output",
-        default="",
-        type=str,
-        required=False,
-        help="dot model to output or empty to print out the result",
-    )
-    parser.add_argument("-v", "--verbose", type=int, default=0, required=False, help="verbosity")
-    parser.add_argument(
-        "-r",
-        "--run",
-        default="",
-        required=False,
-        help="run dot, in that case, format must be given (svg, png)",
-    )
-    return parser
-
-
-def _cmd_dot(argv: List[Any]):
-    import subprocess
-    from .helpers.dot_helper import to_dot
-
-    parser = get_parser_dot()
-    args = parser.parse_args(argv[1:])
-    if args.verbose:
-        print(f"-- loads {args.input!r}")
-    onx = onnx.load(args.input, load_external_data=False)
-    if args.verbose:
-        print("-- converts into dot")
-    dot = to_dot(onx)
-    if args.output:
-        outname = process_outputname(args.output, args.input)
-        if args.verbose:
-            print(f"-- saves into {outname!r}")
-        with open(outname, "w") as f:
-            f.write(dot)
-    else:
-        outname = None
-        print(dot)
-    if args.run:
-        assert outname, f"Cannot run dot without an output file but outname={outname!r}."
-        cmds = ["dot", f"-T{args.run}", outname, "-o", f"{outname}.{args.run}"]
-        if args.verbose:
-            print(f"-- run {' '.join(cmds)}")
-        p = subprocess.Popen(cmds, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        res = p.communicate()
-        out, err = res
-        if out:
-            print("--")
-            print(out)
-        if err:
-            print("--")
-            print(err)
-
-
-def get_parser_mermaid() -> ArgumentParser:
-    parser = ArgumentParser(
-        prog="mermaid",
-        description=textwrap.dedent("""
-            Converts a model into a Mermaid flowchart string.
-            """),
-    )
-    parser.add_argument("input", type=str, help="onnx model to convert")
-    parser.add_argument(
-        "-o",
-        "--output",
-        default="",
-        type=str,
-        required=False,
-        help="file to save the Mermaid output or empty to print out the result",
-    )
-    parser.add_argument("-v", "--verbose", type=int, default=0, required=False, help="verbosity")
-    return parser
-
-
-def _cmd_mermaid(argv: List[Any]):
-    from .helpers.mermaid_helper import to_mermaid
-
-    parser = get_parser_mermaid()
-    args = parser.parse_args(argv[1:])
-    if args.verbose:
-        print(f"-- loads {args.input!r}")
-    onx = onnx.load(args.input, load_external_data=False)
-    if args.verbose:
-        print("-- converts into mermaid")
-    mermaid = to_mermaid(onx)
-    if args.output:
-        outname = process_outputname(args.output, args.input)
-        if args.verbose:
-            print(f"-- saves into {outname!r}")
-        with open(outname, "w") as f:
-            f.write(mermaid)
-    else:
-        print(mermaid)
 
 
 def get_parser_find() -> ArgumentParser:
@@ -196,27 +90,24 @@ def _cmd_find(argv: List[Any]):
         onnx_find(args.input, verbose=args.verbose, watch=watch)
 
 
-def get_parser_agg() -> ArgumentParser:
+def get_parser_bench_report() -> ArgumentParser:
     parser = ArgumentParser(
-        prog="agg",
+        prog="bench-report",
         description=textwrap.dedent("""
-            Aggregates statistics coming from benchmarks.
-            Every run is a row. Every row is indexed by some keys,
-            and produces values. Every row has a date.
-            The data can come any csv files produces by benchmarks,
-            it can concatenates many csv files, or csv files inside zip files.
-            It produces an excel file with many tabs, one per view.
+            Combines benchmark results from CSV files and ZIP archives into an
+            Excel workbook with one sheet per view. Each input row is a dated
+            benchmark result identified by the run's configuration.
             """),
         epilog=textwrap.dedent("""
             examples:
 
-                python -m yobx agg test_agg.xlsx raw/*.zip -v 1
-                python -m yobx agg agg.xlsx raw/*.zip raw/*.csv -v 1 \\
+                python -m yobx bench-report results.xlsx raw/*.zip -v 1
+                python -m yobx bench-report results.xlsx raw/*.zip raw/*.csv -v 1 \\
                     --no-raw  --keep-last-date --filter-out "exporter:test-exporter"
 
             Another to create timeseries:
 
-                python -m yobx agg history.xlsx raw/*.csv -v 1 --no-raw \\
+                python -m yobx bench-report history.xlsx raw/*.csv -v 1 --no-raw \\
                     --no-recent
             """),
         formatter_class=RawTextHelpFormatter,
@@ -328,12 +219,13 @@ def get_parser_agg() -> ArgumentParser:
     return parser
 
 
-def _cmd_agg(argv: List[Any]):
+def _cmd_bench_report(argv: List[Any]):
+    parser = get_parser_bench_report()
+    args = parser.parse_args(argv[1:])
+
     from .helpers._log_helper import open_dataframe, enumerate_csv_files, filter_data
     from .helpers.cube_helper import CubeLogsPerformance
 
-    parser = get_parser_agg()
-    args = parser.parse_args(argv[1:])
     reg = re.compile(args.filter)
 
     csv = list(
@@ -386,96 +278,18 @@ def _cmd_agg(argv: List[Any]):
         print(f"Wrote {args.output!r}")
 
 
-def get_parser_partition() -> ArgumentParser:
-    parser = ArgumentParser(
-        prog="partition",
-        formatter_class=RawTextHelpFormatter,
-        description=textwrap.dedent("""
-            Partitions an onnx model by moving nodes into local functions.
-            Exporters may add metadata to the onnx nodes telling which part
-            of the model it comes from (namespace, source, ...).
-            This nodes are moved into local functions.
-            """),
-        epilog=textwrap.dedent("""
-            The regular may match the following values,
-            'model.layers.0.forward', 'model.layers.1.forward', ...
-            A local function will be created for each distinct layer.
-
-            Example:
-
-                python -m yobx partition \\
-                        model.onnx +.part -v 1 -r "model.layers.0.s.*"
-            """),
-    )
-    parser.add_argument("input", help="input model")
-    parser.add_argument(
-        "output",
-        help=textwrap.dedent("""
-            output model, an expression like '+.part'
-            inserts '.part' just before the extension"
-            """).strip("\n"),
-    )
-    parser.add_argument(
-        "-r",
-        "--regex",
-        default=".*[.]layers[.][0-9]+[.]forward$",
-        help=textwrap.dedent("""
-            merges all nodes sharing the same value in node metadata,
-            these values must match the regular expression specified by
-            this parameter, the default value matches what transformers
-            usually to define a layer
-            """).strip("\n"),
-    )
-    parser.add_argument(
-        "-p",
-        "--meta-prefix",
-        default="namespace,source[",
-        help="allowed prefixes for keys in the metadata",
-    )
-    parser.add_argument("-v", "--verbose", default=0, required=False, type=int, help="verbosity")
-    return parser
-
-
-def _cmd_partition(argv: List[Any]):
-    from .helpers.onnx_helper import make_model_with_local_functions
-
-    parser = get_parser_partition()
-    args = parser.parse_args(argv[1:])
-
-    if args.verbose:
-        print(f"-- load {args.input!r}")
-    onx = onnx.load(args.input, load_external_data=False)
-    if args.verbose:
-        print("-- partition")
-    onx2 = make_model_with_local_functions(
-        onx,
-        regex=args.regex,
-        metadata_key_prefix=tuple(args.meta_prefix.split(",")),
-        verbose=args.verbose,
-    )
-    outname = process_outputname(args.output, args.input)
-    if args.verbose:
-        print(f"-- save into {outname!r}")
-    onnx.save(onx2, outname)
-    if args.verbose:
-        print("-- done")
-
-
 def get_parser_print() -> ArgumentParser:
     parser = ArgumentParser(
         prog="print",
-        description="Prints the model on the standard output.",
-        epilog="To show a model.",
+        description="Displays an ONNX model as text, Graphviz DOT, or a Mermaid flowchart.",
         formatter_class=RawTextHelpFormatter,
     )
     parser.add_argument(
         "fmt",
         choices=["dot", "onnx-compact", "mermaid", "pretty", "printer", "raw", "shape"],
-        default="pretty",
         help=textwrap.dedent("""
-            Prints out a model on the standard output.
-
-            dot          - converts the graph into dot
+            dot          - converts the graph into Graphviz DOT
+            mermaid      - converts the graph into a Mermaid flowchart
             onnx-compact - translates the model into compact Python code
             pretty       - an improved rendering
             printer      - onnx.printer.to_text(...)
@@ -484,27 +298,69 @@ def get_parser_print() -> ArgumentParser:
 
             """.strip("\n")),
     )
-    parser.add_argument("input", type=str, help="onnx model to load")
+    parser.add_argument("input", help="ONNX model to display.")
+    parser.add_argument("-o", "--output", help="Writes to a file instead of standard output.")
+    parser.add_argument("-v", "--verbose", type=int, default=0, help="Verbosity level.")
+    parser.add_argument(
+        "-r",
+        "--run",
+        choices=["svg", "png"],
+        help="Renders the DOT output with Graphviz; requires 'dot' format and --output.",
+    )
     return parser
 
 
 def _cmd_print(argv: List[Any]):
-    from .helpers.onnx_helper import pretty_onnx
+    import subprocess
 
     parser = get_parser_print()
     args = parser.parse_args(argv[1:])
-    onx = onnx.load(args.input)
-    if args.fmt == "onnx-compact":
+    if args.run and (args.fmt != "dot" or not args.output):
+        parser.error("--run requires 'dot' format and --output")
+    outname = process_outputname(args.output, args.input) if args.output else None
+    image = f"{outname}.{args.run}" if args.run else None
+    for path in (outname, image):
+        if path and (
+            os.path.realpath(path) == os.path.realpath(args.input)
+            or (
+                os.path.exists(path)
+                and os.path.exists(args.input)
+                and os.path.samefile(path, args.input)
+            )
+        ):
+            parser.error("the output must not overwrite the input model")
+    if args.verbose:
+        print(f"-- loads {args.input!r} and converts it to {args.fmt}", file=sys.stderr)
+    onx = onnx.load(args.input, load_external_data=args.fmt not in {"dot", "mermaid"})
+    rendered = _format_model(onx, args.fmt)
+    if outname is None:
+        print(rendered)
+        return
+    with open(outname, "w", encoding="utf-8") as stream:
+        stream.write(rendered)
+    if image:
+        try:
+            subprocess.run(["dot", f"-T{args.run}", outname, "-o", image], check=True)
+        except FileNotFoundError:
+            parser.exit(1, "Graphviz executable 'dot' was not found.\n")
+        except subprocess.CalledProcessError as exc:
+            parser.exit(1, f"Graphviz 'dot' exited with status {exc.returncode}.\n")
+
+
+def _format_model(onx: onnx.ModelProto, fmt: str) -> str:
+    from .helpers.onnx_helper import pretty_onnx
+
+    if fmt == "onnx-compact":
         from onnx_light.tools import translate
 
-        print(translate(onx, api="onnx-compact"))
-    elif args.fmt == "raw":
-        print(onx)
-    elif args.fmt == "pretty":
-        print(pretty_onnx(onx))
-    elif args.fmt == "printer":
-        print(onnx.printer.to_text(onx))
-    elif args.fmt == "shape":
+        return translate(onx, api="onnx-compact")
+    if fmt == "raw":
+        return str(onx)
+    if fmt == "pretty":
+        return pretty_onnx(onx)
+    if fmt == "printer":
+        return onnx.printer.to_text(onx)
+    if fmt == "shape":
         from onnx_light.onnx_core.shape_inference import ShapesContext
         from .helpers.onnx_helper import check_model_input_ranks
 
@@ -512,227 +368,21 @@ def _cmd_print(argv: List[Any]):
         context = ShapesContext()
         context.compute_shape_model(onx)
         context.apply_inferred_shapes_to_model(onx)
-        print(pretty_onnx(onx))
-        print("--SHAPE--")
-        print(
-            {
-                name: tuple(None if dim == "" else dim for dim in context.get(name).shape.dims())
-                for name in context.names()
-            }
-        )
-        print("--TYPE--")
-        print({name: context.get(name).dtype for name in context.names()})
-    elif args.fmt == "mermaid":
+        shapes = {
+            name: tuple(None if dim == "" else dim for dim in context.get(name).shape.dims())
+            for name in context.names()
+        }
+        types = {name: context.get(name).dtype for name in context.names()}
+        return f"{pretty_onnx(onx)}\n--SHAPE--\n{shapes}\n--TYPE--\n{types}"
+    if fmt == "mermaid":
         from onnx_light.tools import to_mermaid
 
-        print(to_mermaid(onx))
-    elif args.fmt == "dot":
+        return to_mermaid(onx)
+    if fmt == "dot":
         from .helpers.dot_helper import to_dot
 
-        print(to_dot(onx))
-    else:
-        raise ValueError(f"Unexpected value fmt={args.fmt!r}")
-
-
-def get_parser_run_doc_examples() -> ArgumentParser:
-    parser = ArgumentParser(
-        prog="run-doc-examples",
-        description=textwrap.dedent("""
-            Extracts all ``.. runpython::`` and ``.. gdot::`` code blocks from
-            RST documentation files or Python source files (docstrings) and
-            executes each one in an isolated subprocess. Exits with a non-zero
-            status when at least one block fails.
-            """),
-        epilog=textwrap.dedent("""
-            examples:
-
-                # Check every runpython block in a single RST file
-                python -m yobx run-doc-examples docs/design/misc/helpers.rst
-
-                # Check all RST files in a directory tree
-                python -m yobx run-doc-examples docs/ -v 1
-
-                # Check Python source files (docstring examples)
-                python -m yobx run-doc-examples yobx/helpers/helper.py -v 2
-
-                # Multiple paths at once
-                python -m yobx run-doc-examples \\
-                    docs/design/misc/helpers.rst \\
-                    yobx/helpers/helper.py \\
-                    -v 1
-            """),
-        formatter_class=RawTextHelpFormatter,
-    )
-    parser.add_argument(
-        "inputs",
-        nargs="+",
-        help="RST or Python files (or directories) to scan for runpython:: blocks.",
-    )
-    parser.add_argument(
-        "--ext",
-        default=".rst,.py",
-        help="Comma-separated list of file extensions to include when a directory "
-        "is given (default: '.rst,.py').",
-    )
-    parser.add_argument(
-        "--timeout",
-        default=None,
-        type=int,
-        required=False,
-        help="Per-block execution timeout in seconds (no limit by default).",
-    )
-    parser.add_argument(
-        "-v",
-        "--verbose",
-        type=int,
-        default=0,
-        required=False,
-        help="Verbosity level: 0=failures only, 1=each block status, 2=also show code.",
-    )
-    return parser
-
-
-def _collect_files(inputs: List[str], extensions: List[str]) -> List[str]:
-    """Expand a mixed list of file paths and directories into individual file paths."""
-    collected: List[str] = []
-    for inp in inputs:
-        if os.path.isfile(inp):
-            collected.append(inp)
-        elif os.path.isdir(inp):
-            for dirpath, _dirnames, filenames in os.walk(inp):
-                for fname in sorted(filenames):
-                    if any(fname.endswith(ext) for ext in extensions):
-                        collected.append(os.path.join(dirpath, fname))
-        else:
-            # Try glob expansion so the caller can pass patterns like "docs/**/*.rst"
-            import glob as _glob
-
-            matched = sorted(_glob.glob(inp, recursive=True))
-            if matched:
-                for m in matched:
-                    if os.path.isfile(m):
-                        collected.append(m)
-            else:
-                # Keep it so run_runpython_blocks can emit a warning
-                collected.append(inp)
-    return collected
-
-
-def _cmd_run_doc_examples(argv: List[Any]):
-    from .helpers._check_runpython import run_runpython_blocks
-
-    parser = get_parser_run_doc_examples()
-    args = parser.parse_args(argv[1:])
-
-    extensions = [e.strip() for e in args.ext.split(",") if e.strip()]
-    files = _collect_files(args.inputs, extensions)
-
-    if not files:
-        print("[run-doc-examples] No files found.")
-        sys.exit(0)
-
-    if args.verbose:
-        print(f"[run-doc-examples] scanning {len(files)} file(s) ...")
-
-    _, n_failed = run_runpython_blocks(
-        files, verbose=args.verbose, raise_on_error=False, timeout=args.timeout
-    )
-
-    if n_failed:
-        sys.exit(1)
-
-
-def _gallery_auto_output_path(input_path: str) -> str:
-    """
-    Derive the sphinx-gallery ``auto_`` output RST path from a gallery source file.
-
-    The sphinx-gallery convention maps:
-
-    * ``<base>/examples/<category>/plot_foo.py``  →
-      ``<base>/auto_examples_<category>/plot_foo.rst``
-
-    :param input_path: absolute or relative path to the gallery ``.py`` file
-    :return: absolute path to the corresponding ``.rst`` file in the
-        ``auto_examples_<category>`` directory
-    """
-    abs_path = os.path.normpath(os.path.abspath(input_path))
-    parts = abs_path.split(os.sep)
-    # Walk backwards looking for a directory component named 'examples'
-    # followed immediately by the category name.
-    for i in range(len(parts) - 2, -1, -1):
-        if parts[i] == "examples" and i + 1 < len(parts) - 1:
-            category = parts[i + 1]
-            base_dir = os.sep.join(parts[:i]) or os.sep
-            basename = os.path.splitext(parts[-1])[0] + ".rst"
-            return os.path.join(base_dir, f"auto_examples_{category}", basename)
-    # Fallback: write next to the source file
-    return os.path.splitext(abs_path)[0] + ".rst"
-
-
-def get_parser_render_gallery() -> ArgumentParser:
-    parser = ArgumentParser(
-        prog="render-gallery",
-        description=textwrap.dedent("""
-            Converts a sphinx-gallery Python example file (.py) to RST without
-            executing any code and writes the result to the corresponding
-            auto_examples_<category>/ folder.
-
-            A sphinx-gallery example file consists of:
-              - A module docstring (verbatim RST: title, description, labels, …)
-              - Python code blocks separated by ``# %%`` section markers
-              - Comment lines following ``# %%`` are treated as RST prose
-
-            For an input file at ``docs/examples/<category>/plot_foo.py`` the
-            output is written to ``docs/auto_examples_<category>/plot_foo.rst``.
-            """),
-        epilog=textwrap.dedent("""
-            examples:
-
-                # Convert a single gallery example
-                python -m yobx render-gallery docs/examples/core/plot_dot_graph.py
-
-                # Convert several examples at once
-                python -m yobx render-gallery \\
-                    docs/examples/core/plot_dot_graph.py \\
-                    docs/examples/sklearn/plot_sklearn_pipeline.py
-            """),
-        formatter_class=RawTextHelpFormatter,
-    )
-    parser.add_argument(
-        "inputs", nargs="+", help="sphinx-gallery Python file(s) to convert to RST."
-    )
-    parser.add_argument("-v", "--verbose", type=int, default=0, required=False, help="verbosity")
-    return parser
-
-
-def _cmd_render_gallery(argv: List[Any]):
-    from .helpers._gallery_helper import gallery_to_rst
-
-    parser = get_parser_render_gallery()
-    args = parser.parse_args(argv[1:])
-
-    for filepath in args.inputs:
-        if not os.path.isfile(filepath):
-            print(f"[render-gallery] ERROR: file not found: {filepath!r}", file=sys.stderr)
-            sys.exit(1)
-
-        if args.verbose:
-            print(f"[render-gallery] converting {filepath!r}")
-
-        with open(filepath, "r", encoding="utf-8") as fh:
-            source = fh.read()
-
-        rst = gallery_to_rst(source)
-
-        out_path = _gallery_auto_output_path(filepath)
-        out_dir = os.path.dirname(out_path)
-        if out_dir:
-            os.makedirs(out_dir, exist_ok=True)
-
-        if args.verbose:
-            print(f"[render-gallery] writing {out_path!r}")
-        with open(out_path, "w", encoding="utf-8") as fh:
-            fh.write(rst)
+        return to_dot(onx)
+    raise ValueError(f"Unexpected value fmt={fmt!r}")
 
 
 def get_parser_architecture() -> ArgumentParser:
@@ -916,311 +566,57 @@ def _cmd_architecture(argv: List[Any]):
         _print_architecture_summary(args.output, time.perf_counter() - begin)
 
 
-def get_parser_load_transformers() -> ArgumentParser:
+def get_parser_model_id() -> ArgumentParser:
+    """Creates the parser for saving a local Transformers checkpoint."""
     parser = ArgumentParser(
-        prog="load-transformers",
-        description="Loads a Transformers model or downloads its checkpoint without loading it.",
-    )
-    parser.add_argument("-m", "--model", required=True, help="Hub model ID or local directory.")
-    parser.add_argument("--revision", default="main", help="Hub branch, tag, or commit.")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument(
-        "--random-weights",
-        action="store_true",
-        help="Initializes weights instead of loading them.",
-    )
-    mode.add_argument(
-        "--download-only", metavar="DIR", help="Downloads the original Hub snapshot to DIR."
+        prog="model-id",
+        description=(
+            "Saves a local Transformers checkpoint for use with 'export', "
+            "with pretrained weights or with random weights."
+        ),
     )
     parser.add_argument(
-        "--num-hidden-layers", type=int, help="Overrides the depth when loading the model."
+        "-m", "--model", required=True, help="Hub model ID or local model directory."
+    )
+    parser.add_argument(
+        "-o", "--output", required=True, help="New or empty checkpoint directory."
+    )
+    parser.add_argument("--revision", default="main", help="Hub branch, tag, or commit.")
+    parser.add_argument(
+        "--random-weights",
+        action=BooleanOptionalAction,
+        default=False,
+        help="Initializes weights from the configuration instead of reading pretrained weights.",
+    )
+    parser.add_argument(
+        "--num-hidden-layers",
+        type=int,
+        help="Overrides the number of hidden layers (default: keeps the source model's depth).",
     )
     return parser
 
 
-def _cmd_load_transformers(argv: List[Any]):
-    from .transformers_model import download_transformers_model, load_transformers_model
+def _cmd_model_id(argv: List[Any]) -> None:
+    from pathlib import Path
 
-    parser = get_parser_load_transformers()
+    parser = get_parser_model_id()
     args = parser.parse_args(argv[1:])
-    if args.download_only is not None:
-        if args.num_hidden_layers is not None:
-            parser.error("--num-hidden-layers cannot be used with --download-only")
-        print(download_transformers_model(args.model, args.download_only, revision=args.revision))
-        return
     if args.num_hidden_layers is not None and args.num_hidden_layers < 1:
         parser.error("--num-hidden-layers must be positive")
-    model = load_transformers_model(
-        args.model,
-        random_weights=args.random_weights,
-        num_hidden_layers=args.num_hidden_layers,
-        revision=args.revision,
-    )
-    print(f"Loaded {type(model).__name__} from {args.model!r}")
+    output = Path(args.output)
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        parser.error("--output must be a new or empty directory")
 
-
-def get_parser_export_transformers() -> ArgumentParser:
-    parser = ArgumentParser(
-        prog="export-transformers",
-        description="Exports a supported Transformers decoder using the block strategy.",
-    )
-    parser.add_argument("-m", "--model", required=True, help="Hub model ID or local directory.")
-    parser.add_argument("-o", "--output", required=True, help="Output ONNX file.")
-    parser.add_argument("--revision", default="main", help="Hub branch, tag, or commit.")
-    parser.add_argument(
-        "--dtype",
-        choices=["float32", "float16", "bfloat16"],
-        default="float32",
-        help="Model, activation, and KV-cache dtype (default: float32).",
-    )
-    parser.add_argument(
-        "--block-quantization",
-        choices=["int2", "int4", "int8"],
-        help="Quantizes linear weights while preserving activation and KV-cache dtype.",
-    )
-    parser.add_argument(
-        "--block-contrib-ops",
-        action=BooleanOptionalAction,
-        default=True,
-        help="Uses com.microsoft.MatMulNBits when quantization is enabled (default: enabled).",
-    )
-    parser.add_argument("-v", "--verbose", type=int, default=0, help="Verbosity level.")
-    return parser
-
-
-def _cmd_export_transformers(argv: List[Any]):
-    import torch
-
-    from .torch import ExportOptions, to_onnx
     from .transformers_model import load_transformers_model
 
-    parser = get_parser_export_transformers()
-    args = parser.parse_args(argv[1:])
     model = load_transformers_model(
-        args.model, revision=args.revision, dtype=getattr(torch, args.dtype)
-    )
-    to_onnx(
-        model,
-        export_options=ExportOptions(
-            strategy="block",
-            block_quantization=args.block_quantization,
-            block_contrib_ops=args.block_contrib_ops,
-        ),
-        filename=args.output,
-        verbose=args.verbose,
-    )
-    if args.verbose:
-        print(f"Exported {args.model!r} to {args.output!r}")
-
-
-def get_parser_validate() -> ArgumentParser:
-    _DEFAULT_PROMPT = "Continue: it rains, what should I do?"
-    parser = ArgumentParser(
-        prog="validate",
-        description=textwrap.dedent("""
-            Validates an ONNX export for a HuggingFace model.
-            This command captures real inputs by running the model on a default
-            text prompt with InputObserver, then exports to ONNX and checks
-            discrepancies.
-            """),
-        epilog=textwrap.dedent("""
-            Examples:
-
-                python -m yobx validate -m arnir0/Tiny-LLM -v 1
-                python -m yobx validate -m arnir0/Tiny-LLM -v 1 -o dump_validate
-                python -m yobx validate -m arnir0/Tiny-LLM --no-patch --no-run
-
-            With mode arguments:
-
-                python -m yobx validate -m arnir0/Tiny-LLM \\
-                       -e yobx --opt default --opset 22 --device cuda --dtype float32 \\
-                       --patch -r -o dump_test -v 1
-            """),
-        formatter_class=RawTextHelpFormatter,
-    )
-    parser.add_argument(
-        "-m",
-        "--mid",
-        type=str,
-        required=True,
-        help="Model id, usually <author>/<name> on HuggingFace Hub.",
-    )
-    parser.add_argument(
-        "-p",
-        "--prompt",
-        type=str,
-        default=_DEFAULT_PROMPT,
-        help=f"Text prompt used to drive model.generate() during input capture. "
-        f"Default: {_DEFAULT_PROMPT!r}",
-    )
-    parser.add_argument(
-        "-e", "--export", default="yobx", type=str, help="ONNX exporter to use (default: 'yobx')."
-    )
-    parser.add_argument(
-        "--opt",
-        default="default",
-        type=str,
-        required=False,
-        help="Optimisation level applied after export (default: 'default').",
-    )
-    parser.add_argument(
-        "-r",
-        "--run",
-        default=True,
-        action=BooleanOptionalAction,
-        help="Check discrepancies after export (default: True).",
-    )
-    parser.add_argument(
-        "--patch",
-        default="all",
-        type=str,
-        choices=["none", "yobx", "transformers", "all"],
-        help="Patches to apply during input capture and export: "
-        "'none' disables all patches, 'yobx' applies only yobx's transformers "
-        "patches (rotary embedding, flattening), 'transformers' applies only "
-        "the transformers built-in ONNX-export flag toggles "
-        "(config.onnx_export, prepare_for_onnx_export_()), 'all' applies both "
-        "(default). For backward compatibility, --no-patch is accepted as an "
-        "alias for --patch none.",
-    )
-    parser.add_argument(
-        "--no-patch",
-        dest="patch",
-        action="store_const",
-        const="none",
-        help="Alias for --patch none (kept for backward compatibility).",
-    )
-    parser.add_argument(
-        "-q",
-        "--quiet",
-        default=False,
-        action=BooleanOptionalAction,
-        help="Catch exceptions and report them in the summary instead of re-raising.",
-    )
-    parser.add_argument(
-        "--opset",
-        default=DEFAULT_TARGET_OPSET,
-        type=int,
-        help=f"ONNX opset version to target (default: {DEFAULT_TARGET_OPSET}).",
-    )
-    parser.add_argument(
-        "--dtype",
-        default=None,
-        type=str,
-        help="Cast the model and inputs to this dtype before exporting, e.g. 'float16'.",
-    )
-    parser.add_argument(
-        "--device",
-        default=None,
-        type=str,
-        help="Device to run on, e.g. 'cpu' or 'cuda' (default: 'cpu').",
-    )
-    parser.add_argument(
-        "--max-new-tokens",
-        default=10,
-        type=int,
-        help="Number of tokens generated by model.generate() during input capture "
-        "(default: 10).",
-    )
-    parser.add_argument(
-        "-o",
-        "--dump-folder",
-        default=None,
-        type=str,
-        help="Save ONNX artefacts under this folder.",
-    )
-    parser.add_argument(
-        "-v", "--verbose", default=0, type=int, help="Verbosity level (default: 0)."
-    )
-    parser.add_argument(
-        "--atol",
-        default=None,
-        type=float,
-        help="Absolute tolerance used when checking discrepancies. "
-        "When not set, defaults to 1e-3 for float32 and 1e-4 otherwise.",
-    )
-    parser.add_argument(
-        "--rtol",
-        default=0.1,
-        type=float,
-        help="Relative tolerance used when checking discrepancies (default: 0.1).",
-    )
-    parser.add_argument(
-        "--random-weights",
-        default=False,
-        action="store_true",
-        help="Instantiate the model from config with random weights instead of "
-        "downloading pretrained weights (useful for fast CI tests).",
-    )
-    parser.add_argument(
-        "--config-override",
-        default=None,
-        action="append",
-        metavar="KEY=VALUE",
-        dest="config_override",
-        help="Override a config attribute before creating the model, "
-        "e.g. --config-override num_hidden_layers=2. "
-        "For multimodal configs (Gemma3, ...), plain keys that are not on "
-        "the top-level config are forwarded to text_config / language_config "
-        "only; vision/audio sub-configs are left untouched to avoid breaking "
-        "the corresponding tower. Use a dotted path "
-        "(--config-override vision_config.num_hidden_layers=2) to target a "
-        "specific sub-config. Can be repeated for multiple overrides.",
-    )
-    return parser
-
-
-def _cmd_validate(argv: List[Any]):
-    import ast
-
-    from .torch import TransformersPatchEnum
-    from .torch.validate import validate_model
-
-    parser = get_parser_validate()
-    args = parser.parse_args(argv[1:])
-
-    patch_map = {
-        "none": TransformersPatchEnum.NONE,
-        "yobx": TransformersPatchEnum.YOBX_PATCH,
-        "transformers": TransformersPatchEnum.TRANSFORMERS_PATCH,
-        "all": TransformersPatchEnum.ALL,
-    }
-    patch_flag = patch_map[args.patch]
-
-    config_overrides: Optional[Dict[str, Any]] = None
-    if args.config_override:
-        config_overrides = {}
-        for item in args.config_override:
-            k, _, v = item.partition("=")
-            try:
-                config_overrides[k.strip()] = ast.literal_eval(v.strip())
-            except Exception:
-                config_overrides[k.strip()] = v.strip()
-
-    summary, _data = validate_model(
-        model_id=args.mid,
-        prompt=args.prompt,
-        exporter=args.export,
-        optimization=args.opt,
-        verbose=args.verbose,
-        dump_folder=args.dump_folder,
-        opset=args.opset,
-        dtype=args.dtype,
-        device=args.device,
-        max_new_tokens=args.max_new_tokens,
-        do_run=args.run,
-        patch=patch_flag,
-        quiet=args.quiet,
-        config_overrides=config_overrides,
+        args.model,
+        revision=args.revision,
+        num_hidden_layers=args.num_hidden_layers,
         random_weights=args.random_weights,
-        atol=args.atol,
-        rtol=args.rtol,
     )
-
-    print("")
-    print("-- summary --")
-    for k, v in sorted(summary.items()):
-        print(f":{k},{v};")
+    model.save_pretrained(output)
+    print(f"Saved a Transformers checkpoint to {str(output)!r}")
 
 
 def get_parser_stats() -> ArgumentParser:
@@ -1284,111 +680,41 @@ def _print_model_statistics(stats: Dict[str, Any]) -> None:
         print(f"  {op}: {count}")
 
 
-#############
-# main parser
-#############
+_COMMANDS = {
+    "architecture": (_cmd_architecture, "describes a Transformers architecture in ONNX"),
+    "bench-report": (
+        _cmd_bench_report,
+        "combines benchmark CSV/ZIP results into an Excel workbook",
+    ),
+    "export": (_cmd_export, "exports a model file or Transformers checkpoint to ONNX"),
+    "find": (_cmd_find, "finds nodes by tensor name"),
+    "model-id": (
+        _cmd_model_id,
+        "saves a Transformers checkpoint with pretrained or random weights",
+    ),
+    "print": (_cmd_print, "displays an ONNX model as text, DOT, or Mermaid"),
+    "stats": (_cmd_stats, "computes statistics on an ONNX model"),
+}
 
 
 def get_main_parser() -> ArgumentParser:
-    parser = ArgumentParser(
+    commands = "\n".join(f"  {name:22} {help_text}" for name, (_, help_text) in _COMMANDS.items())
+    return ArgumentParser(
         prog="yobx",
-        description="yobx main command line.\n",
+        description="Exports models to ONNX and inspects ONNX graphs.",
+        usage="yobx <command> [options]",
         formatter_class=RawTextHelpFormatter,
-        epilog=textwrap.dedent("""
-            Type 'python -m yobx <cmd> --help'
-            to get help for a specific command.
-
-            agg               - aggregates statistics from multiple files
-            architecture      - describes a Transformers model's architecture in ONNX
-            dot               - converts an onnx model into dot format
-            export            - exports a model into ONNX
-            export-transformers - exports a Transformers decoder using the block strategy
-            find              - find node consuming or producing a result
-            load-transformers - loads or downloads a Transformers model
-            mermaid           - converts an onnx model into Mermaid flowchart format
-            partition         - partition a model, each partition appears as local function
-            print             - prints the model on standard output
-            render-gallery    - convert a sphinx-gallery .py example to RST (no execution)
-            run-doc-examples  - run all runpython:: and gdot:: examples in RST/Python files
-            stats             - compute statistics on an onnx model
-            validate          - validate a model (knowing its model id on HuggingFace Hub)
-            """),
-    )
-    parser.add_argument(
-        "cmd",
-        choices=[
-            "agg",
-            "architecture",
-            "dot",
-            "export",
-            "export-transformers",
-            "find",
-            "load-transformers",
-            "mermaid",
-            "partition",
-            "print",
-            "render-gallery",
-            "run-doc-examples",
-            "stats",
-            "validate",
-        ],
-        help="Selects a command.",
-    )
-    return parser
-
-
-def main(argv: Optional[List[Any]] = None):
-    fcts = dict(
-        agg=_cmd_agg,
-        architecture=_cmd_architecture,
-        dot=_cmd_dot,
-        export=_cmd_export,
-        **{"export-transformers": _cmd_export_transformers},
-        find=_cmd_find,
-        **{"load-transformers": _cmd_load_transformers},
-        mermaid=_cmd_mermaid,
-        partition=_cmd_partition,
-        print=_cmd_print,
-        **{"render-gallery": _cmd_render_gallery},
-        **{"run-doc-examples": _cmd_run_doc_examples},
-        stats=_cmd_stats,
-        validate=_cmd_validate,
+        epilog=f"Commands:\n{commands}\n\nRun 'python -m yobx <command> --help' for details.",
     )
 
+
+def main(argv: Optional[List[Any]] = None) -> None:
     if argv is None:
         argv = sys.argv[1:]
-    if len(argv) == 0 or (len(argv) <= 1 and argv[0] not in fcts) or argv[-1] in ("--help", "-h"):
-        if len(argv) < 2:
-            parser = get_main_parser()
-            parser.parse_args(argv)
-        else:
-            parsers = dict(
-                agg=get_parser_agg,
-                architecture=get_parser_architecture,
-                dot=get_parser_dot,
-                export=get_parser_export,
-                **{"export-transformers": get_parser_export_transformers},
-                find=get_parser_find,
-                **{"load-transformers": get_parser_load_transformers},
-                mermaid=get_parser_mermaid,
-                partition=get_parser_partition,
-                print=get_parser_print,
-                **{"render-gallery": get_parser_render_gallery},
-                **{"run-doc-examples": get_parser_run_doc_examples},
-                stats=get_parser_stats,
-                validate=get_parser_validate,
-            )
-            cmd = argv[0]
-            if cmd not in parsers:
-                raise ValueError(
-                    f"Unknown command {cmd!r}, it should be in {list(sorted(parsers))}."
-                )
-            parser = parsers[cmd]()  # type: ignore[operator]
-            parser.parse_args(argv[1:])
-        raise RuntimeError("The programme should have exited before.")
-
+    if not argv or argv[0] in ("--help", "-h"):
+        get_main_parser().print_help()
+        return
     cmd = argv[0]
-    if cmd in fcts:
-        fcts[cmd](argv)
-    else:
-        raise ValueError(f"Unknown command {cmd!r}, use --help to get the list of known command.")
+    if cmd not in _COMMANDS:
+        get_main_parser().error(f"unknown command {cmd!r}; use --help to list commands")
+    _COMMANDS[cmd][0](argv)

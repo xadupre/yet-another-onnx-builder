@@ -11,6 +11,7 @@ import torch
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExportArtifact, ExtendedModelContainer
+from ._checkpoint import build_block_checkpoint
 from .base import BlockBuilder
 from .llama import LlamaBlockBuilder
 from .quantization import (
@@ -87,21 +88,34 @@ def build_block_model(
         weight_container=container,
         external_threshold=external_threshold,
     )
+    artifact = _build_block_artifact(
+        block_builder,
+        optimize=optimize,
+        inline=inline,
+        return_optimize_report=return_optimize_report,
+    )
+    if filename is not None:
+        artifact.save(filename)
+    return artifact
+
+
+def _build_block_artifact(
+    block_builder: BlockBuilder, *, optimize: bool, inline: bool, return_optimize_report: bool
+) -> ExportArtifact:
     block_builder.build()
-    artifact = builder.to_onnx(
+    artifact = block_builder.builder.to_onnx(
         optimize=optimize, inline=inline, return_optimize_report=return_optimize_report
     )
     proto = artifact.get_proto(include_weights=False)
+    container = block_builder.weight_container
     if container is not None:
         container.model_proto = proto
-        container.externalize_initializers(external_threshold)
+        container.externalize_initializers(block_builder.external_threshold)
         artifact.container = container
     for input_name, output_name in block_builder.cache_bindings:
         binding = proto.graph.persistent_bindings.add()
         binding.input_name = input_name
         binding.output_name = output_name
-    if filename is not None:
-        artifact.save(filename)
     return artifact
 
 
@@ -109,6 +123,7 @@ __all__ = [
     "BLOCK_BUILDERS",
     "BlockBuilder",
     "LlamaBlockBuilder",
+    "build_block_checkpoint",
     "build_block_model",
     "dequantize_matmul_nbits",
     "get_block_builder_class",

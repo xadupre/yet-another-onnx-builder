@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 import unittest
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
 from io import StringIO
@@ -31,10 +31,11 @@ class TestTransformersModel(ExtTestCase):
 
         model = GPT2LMHeadModel(GPT2Config(n_layer=3, n_head=2, n_embd=8, vocab_size=16))
         with TemporaryDirectory() as folder:
-            model.save_pretrained(folder)
-            reduced = load_transformers_model(
-                Path(folder), num_hidden_layers=2, local_files_only=True
-            )
+            source = Path(folder) / "pretrained"
+            target = Path(folder) / "reduced"
+            model.save_pretrained(source)
+            main(["model-id", "-m", str(source), "-o", str(target), "--num-hidden-layers", "2"])
+            reduced = load_transformers_model(target, local_files_only=True)
         self.assertIsInstance(reduced, GPT2LMHeadModel)
         self.assertFalse(reduced.training)
         self.assertEqual(len(reduced.transformer.h), 2)
@@ -57,23 +58,10 @@ class TestTransformersModel(ExtTestCase):
             model = load_transformers_model(
                 folder, random_weights=True, num_hidden_layers=2, dtype=torch.float16
             )
-            output = StringIO()
-            with redirect_stdout(output):
-                main(
-                    [
-                        "load-transformers",
-                        "-m",
-                        folder,
-                        "--random-weights",
-                        "--num-hidden-layers",
-                        "2",
-                    ]
-                )
         self.assertIsInstance(model, GPT2LMHeadModel)
         self.assertEqual(len(model.transformer.h), 2)
         self.assertEqual(model.dtype, torch.float16)
         self.assertEqual(model.config.dtype, torch.float16)
-        self.assertIn("Loaded GPT2LMHeadModel", output.getvalue())
 
     @requires_torch("2.0")
     @requires_transformers("5.24")
@@ -102,50 +90,50 @@ class TestTransformersModel(ExtTestCase):
         self.assertEqual(expanded.config.layer_types, original_layers[:1] * 3)
         self.assertEqual(len(expanded.model.layers), 3)
 
-    def test_download_rejects_depth_override(self):
-        error = StringIO()
-        with redirect_stderr(error), self.assertRaises(SystemExit) as exc:
-            main(
-                [
-                    "load-transformers",
-                    "-m",
-                    "test/model",
-                    "--download-only",
-                    "out",
-                    "--num-hidden-layers",
-                    "2",
-                ]
-            )
-        self.assertEqual(exc.exception.code, 2)
-        self.assertIn("--num-hidden-layers cannot be used with --download-only", error.getvalue())
-
     @requires_torch("2.0")
     @requires_transformers("5.24")
     @requires_onnx_light("0.2.14")
-    def test_export_transformers_block_quantization(self):
-        from transformers import LlamaConfig, LlamaForCausalLM
+    def test_export_dummy_transformers_checkpoint_with_block_quantization(self):
+        from onnx_light import onnx
+        from transformers import LlamaConfig
 
-        model = LlamaForCausalLM(
-            LlamaConfig(
-                architectures=["LlamaForCausalLM"],
-                hidden_size=8,
-                intermediate_size=16,
-                max_position_embeddings=32,
-                num_attention_heads=2,
-                num_hidden_layers=1,
-                num_key_value_heads=1,
-                vocab_size=16,
-            )
+        config = LlamaConfig(
+            architectures=["LlamaForCausalLM"],
+            hidden_size=8,
+            intermediate_size=16,
+            max_position_embeddings=32,
+            num_attention_heads=2,
+            num_hidden_layers=2,
+            num_key_value_heads=1,
+            vocab_size=16,
         )
         with TemporaryDirectory() as folder:
+            config_only = Path(folder) / "config-only"
             checkpoint = Path(folder) / "checkpoint"
             output = Path(folder) / "decoder.onnx"
-            model.save_pretrained(checkpoint)
+            config.save_pretrained(config_only)
             main(
                 [
-                    "export-transformers",
+                    "model-id",
                     "-m",
+                    str(config_only),
+                    "-o",
                     str(checkpoint),
+                    "--random-weights",
+                    "--num-hidden-layers",
+                    "1",
+                ]
+            )
+            self.assertEqual(LlamaConfig.from_pretrained(checkpoint).num_hidden_layers, 1)
+            self.assertEqual(LlamaConfig.from_pretrained(config_only).num_hidden_layers, 2)
+            main(
+                [
+                    "export",
+                    str(checkpoint),
+                    "--format",
+                    "transformers",
+                    "--strategy",
+                    "block",
                     "-o",
                     str(output),
                     "--block-quantization",
@@ -153,8 +141,21 @@ class TestTransformersModel(ExtTestCase):
                     "--no-block-contrib-ops",
                 ]
             )
-            self.assertTrue(output.is_file())
-            self.assertGreater(output.stat().st_size, 0)
+            exported = onnx.load(str(output))
+            self.assertIn("logits", {out.name for out in exported.graph.output})
+            self.assertNotIn("com.microsoft", {op.domain for op in exported.opset_import})
+            self.assertIn("MatMul4Bits", {function.name for function in exported.functions})
+
+    def test_dummy_checkpoint_rejects_nonempty_destination(self):
+        with TemporaryDirectory() as folder:
+            original = Path(folder) / "config.json"
+            original.write_text("original", encoding="utf-8")
+            error = StringIO()
+            with redirect_stderr(error), self.assertRaises(SystemExit) as caught:
+                main(["model-id", "-m", "unused/model", "-o", folder])
+            self.assertEqual(caught.exception.code, 2)
+            self.assertIn("--output must be a new or empty directory", error.getvalue())
+            self.assertEqual(original.read_text(encoding="utf-8"), "original")
 
     @unittest.skipUnless(find_spec("huggingface_hub"), "Requires huggingface_hub")
     def test_download_snapshot_without_loading_model(self):
@@ -234,15 +235,13 @@ class TestTransformersModel(ExtTestCase):
                         "-c",
                         (
                             "import sys; sys.modules.update(torch=None, transformers=None); "
-                            "from yobx._command_lines_parser import main; main(sys.argv[1:])"
+                            "from yobx.transformers_model import download_transformers_model; "
+                            "print(download_transformers_model("
+                            "sys.argv[1], sys.argv[2], revision=sys.argv[3]))"
                         ),
-                        "load-transformers",
-                        "-m",
                         repo_id,
-                        "--revision",
-                        revision,
-                        "--download-only",
                         str(output),
+                        revision,
                     ],
                     env={
                         **os.environ,
