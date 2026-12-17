@@ -204,6 +204,39 @@ For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
 arguments are ``quantization`` and ``contrib_ops``.
 
+From a shell, export Tiny-LLM in float16 without quantization:
+
+.. code-block:: bash
+
+    python - arnir0/Tiny-LLM <<'PY'
+    import sys
+
+    from transformers import LlamaForCausalLM
+    from yobx.torch import ExportOptions, to_onnx
+
+    model = LlamaForCausalLM.from_pretrained(sys.argv[1], dtype="float16").eval()
+    to_onnx(model, export_options=ExportOptions(strategy="block"), filename="decoder-fp16.onnx")
+    PY
+
+Or quantize the linear weights to int4 with standard ONNX operators and keep
+float32 activations and cache tensors. The model ID in either command can
+also be a local Transformers checkpoint directory:
+
+.. code-block:: bash
+
+    python - arnir0/Tiny-LLM <<'PY'
+    import sys
+
+    from transformers import LlamaForCausalLM
+    from yobx.torch import ExportOptions, to_onnx
+
+    model = LlamaForCausalLM.from_pretrained(sys.argv[1], dtype="float32").eval()
+    options = ExportOptions(
+        strategy="block", block_quantization="int4", block_contrib_ops=False
+    )
+    to_onnx(model, export_options=options, filename="decoder-int4.onnx")
+    PY
+
 ----
 
 How to trigger the official exporter
