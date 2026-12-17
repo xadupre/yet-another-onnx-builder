@@ -959,6 +959,60 @@ def _cmd_load_transformers(argv: List[Any]):
     print(f"Loaded {type(model).__name__} from {args.model!r}")
 
 
+def get_parser_export_transformers() -> ArgumentParser:
+    parser = ArgumentParser(
+        prog="export-transformers",
+        description="Exports a supported Transformers decoder using the block strategy.",
+    )
+    parser.add_argument("-m", "--model", required=True, help="Hub model ID or local directory.")
+    parser.add_argument("-o", "--output", required=True, help="Output ONNX file.")
+    parser.add_argument("--revision", default="main", help="Hub branch, tag, or commit.")
+    parser.add_argument(
+        "--dtype",
+        choices=["float32", "float16", "bfloat16"],
+        default="float32",
+        help="Model, activation, and KV-cache dtype (default: float32).",
+    )
+    parser.add_argument(
+        "--block-quantization",
+        choices=["int2", "int4", "int8"],
+        help="Quantizes linear weights while preserving activation and KV-cache dtype.",
+    )
+    parser.add_argument(
+        "--block-contrib-ops",
+        action=BooleanOptionalAction,
+        default=True,
+        help="Uses com.microsoft.MatMulNBits when quantization is enabled (default: enabled).",
+    )
+    parser.add_argument("-v", "--verbose", type=int, default=0, help="Verbosity level.")
+    return parser
+
+
+def _cmd_export_transformers(argv: List[Any]):
+    import torch
+
+    from .torch import ExportOptions, to_onnx
+    from .transformers_model import load_transformers_model
+
+    parser = get_parser_export_transformers()
+    args = parser.parse_args(argv[1:])
+    model = load_transformers_model(
+        args.model, revision=args.revision, dtype=getattr(torch, args.dtype)
+    )
+    to_onnx(
+        model,
+        export_options=ExportOptions(
+            strategy="block",
+            block_quantization=args.block_quantization,
+            block_contrib_ops=args.block_contrib_ops,
+        ),
+        filename=args.output,
+        verbose=args.verbose,
+    )
+    if args.verbose:
+        print(f"Exported {args.model!r} to {args.output!r}")
+
+
 def get_parser_validate() -> ArgumentParser:
     _DEFAULT_PROMPT = "Continue: it rains, what should I do?"
     parser = ArgumentParser(
@@ -1248,6 +1302,7 @@ def get_main_parser() -> ArgumentParser:
             architecture      - describes a Transformers model's architecture in ONNX
             dot               - converts an onnx model into dot format
             export            - exports a model into ONNX
+            export-transformers - exports a Transformers decoder using the block strategy
             find              - find node consuming or producing a result
             load-transformers - loads or downloads a Transformers model
             mermaid           - converts an onnx model into Mermaid flowchart format
@@ -1266,6 +1321,7 @@ def get_main_parser() -> ArgumentParser:
             "architecture",
             "dot",
             "export",
+            "export-transformers",
             "find",
             "load-transformers",
             "mermaid",
@@ -1287,6 +1343,7 @@ def main(argv: Optional[List[Any]] = None):
         architecture=_cmd_architecture,
         dot=_cmd_dot,
         export=_cmd_export,
+        **{"export-transformers": _cmd_export_transformers},
         find=_cmd_find,
         **{"load-transformers": _cmd_load_transformers},
         mermaid=_cmd_mermaid,
@@ -1310,6 +1367,7 @@ def main(argv: Optional[List[Any]] = None):
                 architecture=get_parser_architecture,
                 dot=get_parser_dot,
                 export=get_parser_export,
+                **{"export-transformers": get_parser_export_transformers},
                 find=get_parser_find,
                 **{"load-transformers": get_parser_load_transformers},
                 mermaid=get_parser_mermaid,

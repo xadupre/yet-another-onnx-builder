@@ -310,6 +310,12 @@ class TestExportOptions(ExtTestCase):
         with self.assertRaises(AssertionError):
             ExportOptions(strategy="not-a-valid-strategy")
 
+    def test_block_quantization_requires_block_strategy(self):
+        with self.assertRaisesRegex(ValueError, "requires? strategy='block'"):
+            ExportOptions(block_quantization="int4")
+        with self.assertRaisesRegex(ValueError, "requires? strategy='block'"):
+            ExportOptions(strategy="strict", block_contrib_ops=False)
+
     def test_dynamo_jit_exclusive(self):
         with self.assertRaises(AssertionError):
             ExportOptions(dynamo=True, jit=True)

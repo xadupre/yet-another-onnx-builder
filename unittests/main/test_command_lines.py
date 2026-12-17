@@ -11,6 +11,7 @@ from yobx._command_lines_parser import (
     get_main_parser,
     get_parser_agg,
     get_parser_dot,
+    get_parser_export_transformers,
     get_parser_find,
     get_parser_partition,
     get_parser_print,
@@ -68,6 +69,26 @@ class TestCommandLines(ExtTestCase):
             get_parser_dot().print_help()
         text = st.getvalue()
         self.assertIn("--run", text)
+
+    def test_parser_export_transformers(self):
+        args = get_parser_export_transformers().parse_args(
+            [
+                "-m",
+                "arnir0/Tiny-LLM",
+                "-o",
+                "decoder.onnx",
+                "--dtype",
+                "float16",
+                "--block-quantization",
+                "int4",
+                "--no-block-contrib-ops",
+            ]
+        )
+        self.assertEqual(args.model, "arnir0/Tiny-LLM")
+        self.assertEqual(args.output, "decoder.onnx")
+        self.assertEqual(args.dtype, "float16")
+        self.assertEqual(args.block_quantization, "int4")
+        self.assertFalse(args.block_contrib_ops)
 
     def test_parser_partition(self):
         st = StringIO()

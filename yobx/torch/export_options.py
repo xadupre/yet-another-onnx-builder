@@ -105,6 +105,10 @@ class ExportOptions:
         or ``'onnxscript'``; ``ConvertingLibrary.DEFAULT`` (the default) uses
         yobx's own pipeline while ``ConvertingLibrary.ONNXSCRIPT`` delegates to
         :func:`torch.onnx.export` with ``dynamo=True``
+    :param block_quantization: with ``strategy='block'``, quantizes linear weights
+        to ``'int2'``, ``'int4'`` or ``'int8'``; None keeps the original weights
+    :param block_contrib_ops: uses ``com.microsoft.MatMulNBits`` for quantized block
+        export; False uses a local function made of standard ONNX operators
     """
 
     _allowed = {
@@ -152,7 +156,11 @@ class ExportOptions:
             Dict[type, Callable[["torch.nn.Module", str], bool]]  # noqa: F821
         ] = None,
         converting_library: Union[str, "ConvertingLibrary"] = ConvertingLibrary.DEFAULT,
+        block_quantization: Optional[str] = None,
+        block_contrib_ops: bool = True,
     ):
+        if strategy != "block" and (block_quantization is not None or not block_contrib_ops):
+            raise ValueError("Block quantization options require strategy='block'.")
         self.strict = strict
         self.tracing = tracing
         self.tracing_module_leaves = tracing_module_leaves
@@ -173,6 +181,8 @@ class ExportOptions:
         )
         self.fake = fake
         self.converting_library = converting_library
+        self.block_quantization = block_quantization
+        self.block_contrib_ops = block_contrib_ops
         if aten_as_function is None:
             from .interpreter.onnx_export import get_default_aten_as_function
 

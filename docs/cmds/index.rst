@@ -19,6 +19,7 @@ The library implements a couple of command lines.
     agg
     dot
     export
+    export_transformers
     find
     load_transformers
     mermaid
