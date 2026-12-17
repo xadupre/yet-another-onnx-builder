@@ -183,19 +183,26 @@ Every architecture has its own builder in
 :mod:`yobx.torch.in_transformers.builders`, derived from
 :class:`~yobx.torch.in_transformers.builders.base.BlockBuilder`, which appends
 the model to an existing :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
-:func:`~yobx.torch.in_transformers.builders.build_block_model` also quantizes
-the linear layers to ``com.microsoft.MatMulNBits`` (symmetric, block size 32);
-the token embedding stays in float:
+To quantize the linear weights to int2, int4 or int8 (symmetric, block size 32),
+set ``block_quantization`` in the export options. The token embedding,
+activations and key/value cache keep the model's floating-point dtype:
 
 .. code-block:: python
 
-    from yobx.torch.in_transformers.builders import build_block_model
+    artifact = to_onnx(
+        model.eval(),
+        export_options=ExportOptions(
+            strategy="block", block_quantization="int4", block_contrib_ops=False
+        ),
+    )
 
-    artifact = build_block_model(model.eval(), quantization="int4")  # or int2, int8
-
-``contrib_ops=False`` replaces ``MatMulNBits`` with an equivalent local function
-made of standard operators (``yobx.contrib.MatMul4Bits`` for int4), for runtimes
-without the contrib kernel such as onnx-light without onnx-light-cpu.
+By default quantized exports use ``com.microsoft.MatMulNBits`` and require a
+runtime kernel for the chosen activation dtype and bit width.
+``block_contrib_ops=False`` emits a local function made of standard operators
+and keeps dequantization scales in float32 to preserve small weights.
+For direct calls to
+:func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
+arguments are ``quantization`` and ``contrib_ops``.
 
 ----
 

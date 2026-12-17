@@ -1019,6 +1019,7 @@ def _to_onnx_via_transformers(
 def _to_onnx_via_blocks(
     mod: Any,
     builder: OnnxLightGraphBuilder,
+    export_options: ExportOptions,
     *,
     optimize: bool,
     inline: bool,
@@ -1032,6 +1033,8 @@ def _to_onnx_via_blocks(
     return build_block_model(
         mod,
         builder,
+        quantization=export_options.block_quantization,
+        contrib_ops=export_options.block_contrib_ops,
         optimize=optimize,
         inline=inline,
         large_model=large_model,
@@ -1209,6 +1212,7 @@ def to_onnx(
         artifact = _to_onnx_via_blocks(
             mod,
             OnnxLightGraphBuilder(target_opset, optimization_options=options, verbose=verbose),
+            export_options,
             optimize=optimize,
             inline=inline,
             large_model=large_model,

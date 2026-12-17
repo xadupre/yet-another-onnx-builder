@@ -88,15 +88,16 @@ class TestBlockTinyLLM(ExtTestCase):
     def export(self, model, precision, provider, filename=None, contrib_ops=False):
         """Exports *model* with the block strategy for *precision*."""
         from yobx.torch import ExportOptions, to_onnx
-        from yobx.torch.in_transformers.builders import build_block_model
 
         exported = copy.deepcopy(model).to(_export_dtype(precision, provider))
-        if precision.startswith("int"):
-            return build_block_model(
-                exported, quantization=precision, filename=filename, contrib_ops=contrib_ops
-            )
         return to_onnx(
-            exported, export_options=ExportOptions(strategy="block"), filename=filename
+            exported,
+            export_options=ExportOptions(
+                strategy="block",
+                block_quantization=precision if precision.startswith("int") else None,
+                block_contrib_ops=contrib_ops,
+            ),
+            filename=filename,
         )
 
     def empty_cache(self, config, batch, dtype):
@@ -335,6 +336,34 @@ class TestBlockTinyLLM(ExtTestCase):
                     },
                 )[0]
                 np.testing.assert_allclose(expected, got, atol=1e-4, rtol=1e-3)
+
+    def test_quantized_half_linear_preserves_small_weights(self):
+        """Checks that packed weights are dequantized before rounding to half precision."""
+        import torch
+        from yobx.builder.onnxlight import OnnxLightGraphBuilder
+        from yobx.torch.in_transformers.builders import BlockBuilder
+        from yobx.torch.torch_helper import to_numpy, torch_dtype_to_onnx_dtype
+
+        for dtype in (torch.float16, torch.bfloat16):
+            for quantization in ("int2", "int4", "int8"):
+                with self.subTest(dtype=dtype, quantization=quantization):
+                    layer = torch.nn.Linear(17, 2, bias=False, dtype=dtype).eval()
+                    with torch.no_grad():
+                        layer.weight.fill_(2.0**-20)
+                        layer.weight[1].neg_()
+                    x = torch.ones((1, 17), dtype=dtype)
+                    g = OnnxLightGraphBuilder(18)
+                    block = BlockBuilder(g, layer, quantization=quantization, contrib_ops=False)
+                    onnx_dtype = torch_dtype_to_onnx_dtype(dtype)
+                    g.make_tensor_input("x", onnx_dtype, ("batch", 17))
+                    y = block.linear("x", layer, "linear")
+                    g.make_tensor_output(y, onnx_dtype, ("batch", 2))
+                    (got,) = self.make_session(g.to_onnx().get_proto()).run(
+                        None, {"x": to_numpy(x)}
+                    )
+                    expected = to_numpy(layer(x))
+                    self.assertEqual(expected.dtype, got.dtype)
+                    np.testing.assert_array_equal(expected, got)
 
     def test_quantized_tied_lm_head(self):
         """A tied lm_head is quantized like the other linear layers."""

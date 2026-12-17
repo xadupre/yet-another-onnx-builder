@@ -41,9 +41,9 @@ class BlockBuilder:
     :param builder: builder receiving the nodes, its main opset must be >= 18
     :param model: model in evaluation mode, its dtype gives the activation type
         (float32, float16 or bfloat16)
-    :param quantization: None (no quantization), ``"int2"``, ``"int4"`` or ``"int8"``,
-        linear layers then use ``com.microsoft.MatMulNBits`` with weights
-        quantized symmetrically by blocks along the input dimension
+    :param quantization: None (no quantization), ``"int2"``, ``"int4"`` or ``"int8"``.
+        Linear weights are quantized symmetrically by blocks along the input
+        dimension; activations and the cache keep the model dtype.
     :param block_size: quantization block size
     :param contrib_ops: quantized layers call ``com.microsoft.MatMulNBits``
         (implemented by onnx-light-cpu and onnxruntime) if True, otherwise the
@@ -112,6 +112,8 @@ class BlockBuilder:
             packed, scales = quantize_matmul_nbits(
                 to_numpy(layer.weight.float()), bits, self.block_size
             )
+            if self.contrib_ops:
+                scales = to_numpy(torch.from_numpy(scales).to(self.torch_dtype))
             shape = (*g.get_shape(x)[:-1], n)
             op_type, domain = (
                 ("MatMulNBits", "com.microsoft")
@@ -125,10 +127,7 @@ class BlockBuilder:
                     [
                         x,
                         g.make_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
-                        g.make_initializer(
-                            f"{name}.weight_scale",
-                            to_numpy(torch.from_numpy(scales).to(self.torch_dtype)),
-                        ),
+                        g.make_initializer(f"{name}.weight_scale", scales),
                     ],
                     domain=domain,
                     K=k,

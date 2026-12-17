@@ -30,8 +30,9 @@ def make_matmul_nbits_function(bits: int, opset: int = 18) -> FunctionProto:
     attributes ``K``, ``N``, ``bits`` and ``block_size`` like the contrib operator.
     These are informative only: ``K`` is the last dimension of ``A``,
     ``N`` and the block size are given by the shape of ``B``. The weight is
-    dequantized in the scale type then multiplied with ``A``, so any runtime
-    implementing the standard operators can run it.
+    dequantized in the scale type and cast to the type of ``A`` before the
+    multiplication. This lets the caller keep scales in float32 even when
+    ``A`` is float16 or bfloat16.
 
     :param bits: 2, 4 or 8, the number of bits is constant inside the
         function because onnx-light optimizations do not preserve
@@ -75,7 +76,8 @@ def make_matmul_nbits_function(bits: int, opset: int = 18) -> FunctionProto:
         helper.make_node("Shape", ["A"], ["k"], start=-1),
         helper.make_node("Slice", ["padded_weight", "axis_zero", "k", "axis_one"], ["weight"]),
         helper.make_node("Transpose", ["weight"], ["weight_t"], perm=[1, 0]),
-        helper.make_node("MatMul", ["A", "weight_t"], ["Y"]),
+        helper.make_node("CastLike", ["weight_t", "A"], ["weight_t_cast"]),
+        helper.make_node("MatMul", ["A", "weight_t_cast"], ["Y"]),
     ]
     return helper.make_function(
         MATMUL_NBITS_LOCAL_DOMAIN,
