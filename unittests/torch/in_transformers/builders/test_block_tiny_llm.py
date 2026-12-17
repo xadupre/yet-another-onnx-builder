@@ -13,6 +13,7 @@ import copy
 import os
 import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
 
@@ -149,7 +150,7 @@ class TestBlockTinyLLM(ExtTestCase):
                     if name.endswith(".safetensors")
                 }
                 build_block_checkpoint(
-                    checkpoint,
+                    Path(checkpoint),
                     path,
                     quantization=quantization,
                     contrib_ops=False,
@@ -229,6 +230,22 @@ class TestBlockTinyLLM(ExtTestCase):
             with self.assertRaisesRegex(ValueError, "checkpoint directory or a common parent"):
                 build_block_checkpoint(checkpoint, os.path.join(output, "decoder.onnx"))
             self.assertEqual(os.listdir(output), [])
+
+    def test_block_checkpoint_rejects_empty_safetensors_index(self):
+        from transformers import LlamaConfig
+        from transformers.utils import SAFE_WEIGHTS_INDEX_NAME
+        from yobx.torch.in_transformers.builders import build_block_checkpoint
+
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory)
+            LlamaConfig().save_pretrained(checkpoint)
+            (checkpoint / SAFE_WEIGHTS_INDEX_NAME).write_text(
+                '{"metadata": {}, "weight_map": {}}', encoding="utf-8"
+            )
+            path = checkpoint / "decoder.onnx"
+            with self.assertRaisesRegex(FileNotFoundError, "No Safetensors shards found"):
+                build_block_checkpoint(checkpoint, path)
+            self.assertFalse(path.exists())
 
     def test_invalid_checkpoint_keeps_previous_export(self):
         import torch

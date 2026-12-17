@@ -43,6 +43,8 @@ def _find_safetensors(source: str, revision: str) -> Optional[Dict[str, str]]:
     if index is None:
         return None
     filenames, metadata = get_checkpoint_shard_files(source, index, revision=revision)
+    if not filenames:
+        raise FileNotFoundError(f"No Safetensors shards found for checkpoint index {index!r}.")
     weight_map = metadata["weight_map"]
     shards = dict(zip(sorted(set(weight_map.values())), filenames, strict=True))
     return {name: shards[shard] for name, shard in weight_map.items()}
@@ -117,8 +119,8 @@ class _CheckpointWeights:
 
 
 def build_block_checkpoint(
-    source: Union[str, os.PathLike],
-    filename: Union[str, os.PathLike],
+    source: Union[str, os.PathLike[str]],
+    filename: Union[str, os.PathLike[str]],
     *,
     revision: str = "main",
     dtype: torch.dtype = torch.float32,
