@@ -73,7 +73,8 @@ class ExportOptions:
         ``'transformers'`` routes the export through
         :class:`~yobx.torch.in_transformers.YobxOnnxExporter` (requires
         ``transformers`` to be installed and *mod* to be a
-        :class:`~transformers.PreTrainedModel`)
+        :class:`~transformers.PreTrainedModel`); ``'block'`` builds a supported
+        Transformers architecture directly without capturing a Torch graph
     :param remove_inplace: remove inplace nodes
     :param aten_as_function: keeps aten function as local function to keep a faithful
         translation of the fx graph, it can also be a set of function name the export
@@ -126,6 +127,7 @@ class ExportOptions:
         "fake": {"fake": True},
         "onnxscript": {"tracing": TracingMode.ONNXSCRIPT},
         "transformers": {},
+        "block": {},
     }
 
     def __init__(
@@ -402,6 +404,8 @@ class ExportOptions:
 
         if self.tracing == TracingMode.COMPILE:
             raise ValueError("Use to_onnx for the compile export strategy.")
+        if self.strategy == "block":
+            raise ValueError("Use to_onnx for the block export strategy.")
 
         print_exported_program = os.environ.get("PRINT_EXPORTED_PROGRAM", "0") in (1, "1")
         begin = time.perf_counter()  # to avoid many warnings from pyrefly

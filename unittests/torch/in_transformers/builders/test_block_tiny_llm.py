@@ -1,0 +1,422 @@
+"""
+Mirrors ``mbext/tests/fast/test_random_tiny_llm.py`` for the ``block`` strategy.
+
+The ONNX model is always evaluated with onnx-light (discrepancies and
+``generate``), never with onnxruntime. ``provider`` is the device holding the
+PyTorch model, its weights and the reference outputs; onnx-light-cuda does not
+implement the kernels the graph needs yet, so onnx-light runs it on CPU.
+``onnx_light_cpu`` is never used: quantized models call the local function
+replacing ``com.microsoft.MatMulNBits`` and run with onnx-light's own kernels.
+"""
+
+import copy
+import os
+import tempfile
+import unittest
+
+import numpy as np
+
+from yobx.ext_test_case import (
+    ExtTestCase,
+    requires_cuda,
+    requires_onnx_light,
+    requires_transformers,
+)
+
+MODEL_NAME = "arnir0/Tiny-LLM"
+
+# Same tolerances as mbext; the reference is always the float32 PyTorch model.
+ATOL = {"fp16": 3e-2, "bf16": 2e-2, "int8": 0.1, "int4": 0.35, "int2": 100.0}
+RTOL = {"fp16": 10, "bf16": 10, "fp32": 1e-4, "int8": 10000, "int4": 10000, "int2": 10000}
+
+
+def _init_llm_like_weights(model, seed=42):
+    """Draws 2D weights from a truncated normal law, closer to a trained LLM."""
+    import torch
+
+    generator = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        for param in model.parameters():
+            if param.ndim >= 2:
+                torch.nn.init.trunc_normal_(
+                    param, mean=0.0, std=0.02, a=-0.04, b=0.04, generator=generator
+                )
+
+
+def _make_config(num_hidden_layers=1):
+    """Returns a configuration matching arnir0/Tiny-LLM (LlamaForCausalLM), offline."""
+    from transformers import LlamaConfig
+
+    return LlamaConfig(
+        architectures=["LlamaForCausalLM"],
+        bos_token_id=1,
+        eos_token_id=2,
+        hidden_act="silu",
+        hidden_size=512,
+        intermediate_size=1376,
+        max_position_embeddings=2048,
+        model_type="llama",
+        num_attention_heads=8,
+        num_hidden_layers=num_hidden_layers,
+        num_key_value_heads=4,
+        rms_norm_eps=1e-05,
+        rope_theta=10000.0,
+        vocab_size=32000,
+    )
+
+
+def _export_dtype(precision, provider):
+    """Returns the activation dtype used by the exported model, as mbext does."""
+    import torch
+
+    if precision in ("fp16", "bf16"):
+        return getattr(torch, {"fp16": "float16", "bf16": "bfloat16"}[precision])
+    if precision.startswith("int") and provider == "cuda":
+        return torch.float16
+    return torch.float32
+
+
+@requires_transformers("5.24")
+@requires_onnx_light("0.2.14")
+class TestBlockTinyLLM(ExtTestCase):
+    def make_session(self, proto):
+        """Returns an onnx-light evaluator."""
+        from onnx_light.onnx.reference import ReferenceEvaluator
+
+        return ReferenceEvaluator(proto)
+
+    def export(self, model, precision, provider, filename=None, contrib_ops=False):
+        """Exports *model* with the block strategy for *precision*."""
+        from yobx.torch import ExportOptions, to_onnx
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        exported = copy.deepcopy(model).to(_export_dtype(precision, provider))
+        if precision.startswith("int"):
+            return build_block_model(
+                exported, quantization=precision, filename=filename, contrib_ops=contrib_ops
+            )
+        return to_onnx(
+            exported, export_options=ExportOptions(strategy="block"), filename=filename
+        )
+
+    def empty_cache(self, config, batch, dtype):
+        from yobx.torch.torch_helper import torch_dtype_to_onnx_dtype
+        from yobx.helpers.onnx_helper import tensor_dtype_to_np_dtype
+
+        np_dtype = tensor_dtype_to_np_dtype(torch_dtype_to_onnx_dtype(dtype))
+        shape = (batch, config.num_key_value_heads, 0, config.head_dim)
+        return {
+            f"past_key_values.{i}.{kind}": np.zeros(shape, dtype=np_dtype)
+            for i in range(config.num_hidden_layers)
+            for kind in ("key", "value")
+        }
+
+    def common_fast_tiny_llm_random_weights(self, precision, provider):
+        import torch
+
+        config = _make_config()
+        from transformers import AutoModelForCausalLM
+
+        model = AutoModelForCausalLM.from_config(config)
+        torch.manual_seed(42)
+        _init_llm_like_weights(model)
+        model.eval().to(provider)
+        atol = dict(ATOL, fp32=2e-3 if provider == "cuda" else 2e-4)[precision]
+        rtol = RTOL[precision]
+
+        artifact = self.export(model, precision, provider)
+        sess = self.make_session(artifact.get_proto())
+        seq_len = 5
+        torch.manual_seed(0)
+        input_ids = torch.randint(0, config.vocab_size, (1, seq_len)).to(provider)
+        with self.subTest(step="prefill"):
+            feed = {
+                "input_ids": input_ids.cpu().numpy(),
+                "attention_mask": np.ones((1, seq_len), dtype=np.int64),
+                "position_ids": np.arange(seq_len, dtype=np.int64)[None],
+                **self.empty_cache(config, 1, _export_dtype(precision, provider)),
+            }
+            results = dict(zip(sess.output_names, sess.run(None, feed)))
+            with torch.no_grad():
+                pt_prefill = model(input_ids)
+            expected = pt_prefill.logits.detach().cpu().numpy()
+            np.testing.assert_allclose(
+                expected, results["logits"].astype(np.float32), atol=atol, rtol=1e-3
+            )
+        with self.subTest(step="decode"):
+            next_token = int(np.argmax(results["logits"][0, -1, :]))
+            feed = {
+                "input_ids": np.array([[next_token]], dtype=np.int64),
+                "attention_mask": np.ones((1, seq_len + 1), dtype=np.int64),
+                "position_ids": np.array([[seq_len]], dtype=np.int64),
+            }
+            for i in range(config.num_hidden_layers):
+                for kind in ("key", "value"):
+                    feed[f"past_key_values.{i}.{kind}"] = results[f"present.{i}.{kind}"]
+            logits = sess.run(["logits"], feed)[0]
+            with torch.no_grad():
+                pt_decode = model(
+                    torch.tensor([[next_token]], device=provider),
+                    cache=pt_prefill.past_key_values,
+                )
+            np.testing.assert_allclose(
+                pt_decode.logits.detach().cpu().numpy(),
+                logits.astype(np.float32),
+                atol=atol,
+                rtol=rtol,
+            )
+
+    def test_fast_discrepancy_tiny_llm_fp32_cpu(self):
+        self.common_fast_tiny_llm_random_weights("fp32", "cpu")
+
+    def test_fast_discrepancy_tiny_llm_fp16_cpu(self):
+        self.common_fast_tiny_llm_random_weights("fp16", "cpu")
+
+    def test_fast_discrepancy_tiny_llm_bf16_cpu(self):
+        self.common_fast_tiny_llm_random_weights("bf16", "cpu")
+
+    def test_fast_discrepancy_tiny_llm_int4_cpu(self):
+        self.common_fast_tiny_llm_random_weights("int4", "cpu")
+
+    def test_fast_discrepancy_tiny_llm_int8_cpu(self):
+        self.common_fast_tiny_llm_random_weights("int8", "cpu")
+
+    def test_fast_discrepancy_tiny_llm_int2_cpu(self):
+        self.common_fast_tiny_llm_random_weights("int2", "cpu")
+
+    @requires_cuda()
+    def test_fast_discrepancy_tiny_llm_fp32_cuda(self):
+        self.common_fast_tiny_llm_random_weights("fp32", "cuda")
+
+    @requires_cuda()
+    def test_fast_discrepancy_tiny_llm_fp16_cuda(self):
+        self.common_fast_tiny_llm_random_weights("fp16", "cuda")
+
+    @requires_cuda()
+    def test_fast_discrepancy_tiny_llm_bf16_cuda(self):
+        self.common_fast_tiny_llm_random_weights("bf16", "cuda")
+
+    @requires_cuda()
+    def test_fast_discrepancy_tiny_llm_int4_cuda(self):
+        self.common_fast_tiny_llm_random_weights("int4", "cuda")
+
+    @requires_cuda()
+    def test_fast_discrepancy_tiny_llm_int8_cuda(self):
+        self.common_fast_tiny_llm_random_weights("int8", "cuda")
+
+    @requires_cuda()
+    def test_fast_discrepancy_tiny_llm_int2_cuda(self):
+        self.common_fast_tiny_llm_random_weights("int2", "cuda")
+
+    def common_tiny_llm_greedy_generation(self, precision, provider):
+        import torch
+        from transformers import AutoModelForCausalLM
+
+        config = _make_config()
+        torch.manual_seed(42)
+        model = AutoModelForCausalLM.from_config(config)
+        model.eval().to(provider)
+        max_new_tokens, prompt_len = 10, 5
+        torch.manual_seed(0)
+        prompt_ids = torch.randint(3, config.vocab_size, (1, prompt_len)).to(provider)
+        # The reference runs in the exported dtype with eager attention, the graph
+        # follows the same computation order and must produce the same tokens.
+        reference = copy.deepcopy(model).to(_export_dtype(precision, provider))
+        reference.config._attn_implementation = "eager"
+        with torch.no_grad():
+            pt_tokens = reference.generate(
+                prompt_ids,
+                max_new_tokens=max_new_tokens,
+                do_sample=False,
+                pad_token_id=config.eos_token_id,
+            )[0].tolist()
+        artifact = self.export(model, precision, provider)
+        tokens = (
+            self.make_session(artifact.get_proto())
+            .generate(
+                {
+                    "input_ids": prompt_ids.cpu().numpy(),
+                    **self.empty_cache(config, 1, _export_dtype(precision, provider)),
+                },
+                max_new_tokens=max_new_tokens,
+                eos_token_ids=[config.eos_token_id],
+            )[0]
+            .tolist()
+        )
+        self.assertEqual(pt_tokens, tokens)
+
+    def test_tiny_llm_fp32_cpu_greedy_generation(self):
+        self.common_tiny_llm_greedy_generation("fp32", "cpu")
+
+    def test_tiny_llm_fp16_cpu_greedy_generation(self):
+        self.common_tiny_llm_greedy_generation("fp16", "cpu")
+
+    @requires_cuda()
+    def test_tiny_llm_fp32_cuda_greedy_generation(self):
+        self.common_tiny_llm_greedy_generation("fp32", "cuda")
+
+    @requires_cuda()
+    def test_tiny_llm_fp16_cuda_greedy_generation(self):
+        self.common_tiny_llm_greedy_generation("fp16", "cuda")
+
+    @requires_cuda()
+    def test_tiny_llm_bf16_cuda_greedy_generation(self):
+        self.common_tiny_llm_greedy_generation("bf16", "cuda")
+
+    def test_tiny_llm_fp32_cpu_onnx_light_generate(self):
+        """Saves the model with external weights, reloads it and generates with a padded batch."""
+        import torch
+        from onnx_light import onnx
+        from transformers import AutoModelForCausalLM
+
+        config = _make_config(num_hidden_layers=2)
+        torch.manual_seed(42)
+        model = AutoModelForCausalLM.from_config(config).eval()
+        prompt = torch.tensor([[5, 4, 5, 6], [0, 0, 7, 8]])
+        mask = prompt.ne(0).to(torch.int64)
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.onnx")
+            self.export(model, "fp32", "cpu", filename=path)
+            proto = onnx.load(path, load_external_data=True)
+        onnx.checker.check_model(proto)
+        self.assertEqual(len(proto.graph.persistent_bindings), 2 * config.num_hidden_layers)
+        tokens = self.make_session(proto).generate(
+            {
+                "input_ids": prompt.numpy(),
+                "attention_mask": mask.numpy(),
+                **self.empty_cache(config, 2, torch.float32),
+            },
+            max_new_tokens=5,
+        )
+        expected = model.generate(
+            prompt, attention_mask=mask, do_sample=False, max_new_tokens=5, pad_token_id=0
+        )
+        np.testing.assert_array_equal(expected.numpy(), tokens)
+
+    def test_quantized_linear_matches_dequantized_weights(self):
+        """Checks MatMulNBits packing against a model using the dequantized weights."""
+        import torch
+        from transformers import AutoModelForCausalLM
+        from yobx.torch.in_transformers.builders import (
+            dequantize_matmul_nbits,
+            quantize_matmul_nbits,
+        )
+
+        config = _make_config()
+        config.vocab_size = 256
+        torch.manual_seed(42)
+        model = AutoModelForCausalLM.from_config(config).eval()
+        _init_llm_like_weights(model)
+        ids = torch.tensor([[1, 3, 5, 7]])
+        for precision, bits in (("int2", 2), ("int4", 4), ("int8", 8)):
+            with self.subTest(precision=precision):
+                proto = self.export(model, precision, "cpu").get_proto()
+                self.assertNotIn("com.microsoft", {node.domain for node in proto.graph.node})
+                sess = self.make_session(proto)
+                reference = copy.deepcopy(model)
+                with torch.no_grad():
+                    for module in reference.modules():
+                        if isinstance(module, torch.nn.Linear):
+                            weight = module.weight.numpy()
+                            packed, scales = quantize_matmul_nbits(weight, bits)
+                            module.weight.copy_(
+                                torch.from_numpy(
+                                    dequantize_matmul_nbits(packed, scales, bits, weight.shape[1])
+                                )
+                            )
+                    expected = reference(ids).logits.numpy()
+                got = sess.run(
+                    ["logits"],
+                    {
+                        "input_ids": ids.numpy(),
+                        "attention_mask": np.ones((1, 4), dtype=np.int64),
+                        "position_ids": np.arange(4, dtype=np.int64)[None],
+                        **self.empty_cache(config, 1, torch.float32),
+                    },
+                )[0]
+                np.testing.assert_allclose(expected, got, atol=1e-4, rtol=1e-3)
+
+    def test_quantized_tied_lm_head(self):
+        """A tied lm_head is quantized like the other linear layers."""
+        import torch
+        from transformers import AutoModelForCausalLM
+
+        config = _make_config()
+        config.vocab_size = 256
+        config.tie_word_embeddings = True
+        torch.manual_seed(42)
+        model = AutoModelForCausalLM.from_config(config).eval()
+        self.assertIs(model.lm_head.weight, model.model.embed_tokens.weight)
+        for contrib_ops, domain, op_type in (
+            (False, "yobx.contrib", "MatMul4Bits"),
+            (True, "com.microsoft", "MatMulNBits"),
+        ):
+            with self.subTest(contrib_ops=contrib_ops):
+                proto = self.export(model, "int4", "cpu", contrib_ops=contrib_ops).get_proto()
+                self.assertEqual(8, sum(node.op_type == op_type for node in proto.graph.node))
+                producers = {output: node for node in proto.graph.node for output in node.output}
+                node = producers["logits"]
+                while node.op_type == "Identity":
+                    node = producers[node.input[0]]
+                self.assertEqual((domain, op_type), (node.domain, node.op_type))
+
+    def test_quantized_build_without_cpu_kernels(self):
+        """Builds a quantized model in a process where onnx_light_cpu is never imported."""
+        import subprocess
+        import sys
+
+        script = (
+            "import sys, torch\n"
+            "from transformers import LlamaConfig, LlamaForCausalLM\n"
+            "from yobx.torch.in_transformers.builders import build_block_model\n"
+            "config = LlamaConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=1,"
+            " num_attention_heads=4, num_key_value_heads=2, vocab_size=64)\n"
+            "model = LlamaForCausalLM(config).eval()\n"
+            "for contrib_ops in (True, False):\n"
+            "    proto = build_block_model(model, quantization='int4', contrib_ops=contrib_ops)"
+            ".get_proto()\n"
+            "    print(sum(n.op_type == 'MatMulNBits' for n in proto.graph.node),"
+            " sum(n.op_type == 'MatMul4Bits' for n in proto.graph.node))\n"
+            "assert 'onnx_light_cpu' not in sys.modules\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True, check=False
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(result.stdout.split(), ["8", "0", "0", "8"])
+
+    def test_quantize_matmul_nbits_rejects_invalid_arguments(self):
+        from yobx.torch.in_transformers.builders import quantize_matmul_nbits
+
+        weight = np.ones((2, 32), dtype=np.float32)
+        with self.assertRaisesRegex(ValueError, "2, 4 or 8 bits"):
+            quantize_matmul_nbits(weight, 3)
+        with self.assertRaisesRegex(ValueError, "power of two"):
+            quantize_matmul_nbits(weight, 4, block_size=24)
+
+    def test_make_matmul_nbits_function_rejects_invalid_arguments(self):
+        from yobx.torch.in_transformers.builders import make_matmul_nbits_function
+
+        with self.assertRaisesRegex(ValueError, "2, 4 or 8 bits"):
+            make_matmul_nbits_function(3)
+        with self.assertRaisesRegex(ValueError, "opset >= 18"):
+            make_matmul_nbits_function(4, opset=17)
+
+    def test_block_export_rejects_unsupported_model(self):
+        import torch
+        from yobx.torch import ExportOptions, to_onnx
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        with self.assertRaisesRegex(NotImplementedError, "does not support Linear"):
+            to_onnx(torch.nn.Linear(2, 2), export_options=ExportOptions(strategy="block"))
+        from transformers import AutoModelForCausalLM
+
+        config = _make_config()
+        config.vocab_size = 64
+        model = AutoModelForCausalLM.from_config(config).eval()
+        with self.assertRaisesRegex(ValueError, "Unexpected quantization"):
+            build_block_model(model, quantization="int3")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

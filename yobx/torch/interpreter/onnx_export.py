@@ -11,6 +11,7 @@ from ...container import ExportArtifact, ExportReport
 from ...helpers import string_type
 from ...builder.onnxlight import (
     OnnxLightOptimizationOptions as OptimizationOptions,
+    OnnxLightGraphBuilder,
     FunctionOptions,
 )
 from ..compile import CompiledOnnxModule, compile_for_onnx
@@ -1015,13 +1016,37 @@ def _to_onnx_via_transformers(
     return exporter.export(mod, sample_inputs, config=config_dict)
 
 
+def _to_onnx_via_blocks(
+    mod: Any,
+    builder: OnnxLightGraphBuilder,
+    *,
+    optimize: bool,
+    inline: bool,
+    large_model: bool,
+    external_threshold: int,
+    return_optimize_report: bool,
+) -> ExportArtifact:
+    """Builds and exports a supported Transformer decoder without tracing."""
+    from ..in_transformers.builders import build_block_model
+
+    return build_block_model(
+        mod,
+        builder,
+        optimize=optimize,
+        inline=inline,
+        large_model=large_model,
+        external_threshold=external_threshold,
+        return_optimize_report=return_optimize_report,
+    )
+
+
 def _check_compile_export_options(export_options: ExportOptions) -> None:
     """Reports which export options are incompatible with compile capture."""
     validate_ep = export_options.validate_ep
     incompatible = {
         "tracing": export_options.tracing not in (TracingMode.DEFAULT, TracingMode.COMPILE),
         "converting_library": export_options.converting_library != ConvertingLibrary.DEFAULT,
-        "strategy": export_options.strategy == "transformers",
+        "strategy": export_options.strategy in {"transformers", "block"},
         "strict": export_options.strict,
         "dynamo": export_options.dynamo,
         "jit": export_options.jit,
@@ -1100,7 +1125,8 @@ def to_onnx(
     :param inline: inline the model before converting to onnx, this is done before
             any optimization takes place
     :param export_options: options for producing the exported program; the ``"compile"``
-        strategy runs one sample with ``torch.compile`` and requires static shapes
+        strategy runs one sample with ``torch.compile`` and requires static shapes;
+        ``"block"`` constructs a Llama decoder with dynamic cache inputs without any sample
     :param export_modules_as_functions: currently unsupported; module-boundary
         preservation raises explicitly
     :param function_options: standalone function name, domain and whether to
@@ -1149,6 +1175,51 @@ def to_onnx(
             else OptimizationOptions()
         )
     begin = time.perf_counter()
+
+    if export_options is not None and export_options.strategy == "block":
+        unsupported = {
+            "args": bool(args),
+            "kwargs": bool(kwargs),
+            "input_names": input_names is not None,
+            "output_names": output_names is not None,
+            "dynamic_shapes": dynamic_shapes is not None,
+            "output_dynamic_shapes": output_dynamic_shapes is not None,
+            "as_function": as_function,
+            "function_options": function_options is not None,
+            "export_modules_as_functions": bool(export_modules_as_functions),
+            "dispatcher": dispatcher is not None,
+            "raise_list": raise_list is not None,
+            "validate_onnx": validate_onnx is not False,
+            "return_ep": return_ep,
+            "graph capture options": (
+                export_options.strict
+                or export_options.tracing != TracingMode.DEFAULT
+                or export_options.converting_library != ConvertingLibrary.DEFAULT
+                or export_options.dynamo
+                or export_options.jit
+                or export_options.fake
+                or bool(export_options.decomposition_table)
+                or bool(export_options.save_ep)
+                or export_options.validate_ep is not False
+            ),
+        }
+        active = [name for name, enabled in unsupported.items() if enabled]
+        if active:
+            raise NotImplementedError(f"Block export does not support: {', '.join(active)}.")
+        artifact = _to_onnx_via_blocks(
+            mod,
+            OnnxLightGraphBuilder(target_opset, optimization_options=options, verbose=verbose),
+            optimize=optimize,
+            inline=inline,
+            large_model=large_model,
+            external_threshold=external_threshold,
+            return_optimize_report=return_optimize_report,
+        )
+        if not return_builder:
+            artifact.builder = None
+        if filename is not None:
+            artifact.save(filename)
+        return artifact
 
     if isinstance(mod, CompiledOnnxModule) or (
         export_options is not None and export_options.tracing == TracingMode.COMPILE

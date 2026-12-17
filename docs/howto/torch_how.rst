@@ -113,6 +113,11 @@ decomposition is handled and when each option is usually the most practical.
         inference, cache pytree registration, model patches)
       - use for :class:`~transformers.PreTrainedModel` instances when you want the
         full transformers exporter preprocessing with yobx as the ONNX backend
+    * - ``strategy="block"``
+      - none: builds the model from its layers and weights
+      - native onnx-light builder
+      - none
+      - use for a supported Llama causal model such as ``arnir0/Tiny-LLM``
 
 ----
 
@@ -152,6 +157,45 @@ You can also use :class:`~yobx.torch.in_transformers.YobxOnnxExporter` directly:
     exporter = YobxOnnxExporter(target_opset=18)
     artifact = exporter.export(model, dict(inputs), config=OnnxConfig(dynamic=True))
     artifact.save("model.onnx")
+
+How to build an ONNX decoder without tracing
+--------------------------------------------
+
+``strategy="block"`` accepts an evaluation-mode ``LlamaForCausalLM`` with
+default RoPE and SiLU, such as ``arnir0/Tiny-LLM``. It reads the loaded weights
+and constructs the decoder block by block. It takes no example inputs or
+``dynamic_shapes``.
+
+.. code-block:: python
+
+    artifact = to_onnx(model.eval(), export_options=ExportOptions(strategy="block"))
+    artifact.save("decoder.onnx")
+
+The decoder takes INT64 ``input_ids``, ``attention_mask`` and ``position_ids``
+plus ``past_key_values.<layer>.key`` and ``past_key_values.<layer>.value``.
+Use zero-length past tensors for prefill. The graph returns ``logits`` and
+``present.<layer>.key`` / ``present.<layer>.value``; onnx-light's native
+``ReferenceEvaluator.generate`` uses the saved persistent bindings to feed
+each present tensor back in on the next step.
+
+The model dtype (float32, float16 or bfloat16) gives the activation type.
+Every architecture has its own builder in
+:mod:`yobx.torch.in_transformers.builders`, derived from
+:class:`~yobx.torch.in_transformers.builders.base.BlockBuilder`, which appends
+the model to an existing :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
+:func:`~yobx.torch.in_transformers.builders.build_block_model` also quantizes
+the linear layers to ``com.microsoft.MatMulNBits`` (symmetric, block size 32);
+the token embedding stays in float:
+
+.. code-block:: python
+
+    from yobx.torch.in_transformers.builders import build_block_model
+
+    artifact = build_block_model(model.eval(), quantization="int4")  # or int2, int8
+
+``contrib_ops=False`` replaces ``MatMulNBits`` with an equivalent local function
+made of standard operators (``yobx.contrib.MatMul4Bits`` for int4), for runtimes
+without the contrib kernel such as onnx-light without onnx-light-cpu.
 
 ----
 

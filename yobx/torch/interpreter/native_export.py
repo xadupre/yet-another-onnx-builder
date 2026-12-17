@@ -686,7 +686,7 @@ def to_onnx(
         or export_options.dynamo
         or export_options.fake
         or export_options.converting_library != ConvertingLibrary.DEFAULT
-        or export_options.strategy == "transformers"
+        or export_options.strategy in {"transformers", "block"}
     ):
         raise NotImplementedError("Native Torch export currently uses torch.export.export only.")
     if export_options.save_ep or export_options.validate_ep:
