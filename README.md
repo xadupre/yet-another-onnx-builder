@@ -111,6 +111,7 @@ python -m yobx export model.pkl -o model.onnx --shape batch,4 --opset 18
 python -m yobx export model.pt -o model.onnx --shape batch,4 --opset 18
 ```
 
+By default, `--format auto` selects the format from the model file's extension.
 Adjust the shape and dtype to the model's inputs. Run `python -m yobx export
 --help` for example-input files and other options. Loading pickle and PyTorch
 files can execute arbitrary code; only use trusted files.

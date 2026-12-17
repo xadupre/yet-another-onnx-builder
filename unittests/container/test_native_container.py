@@ -80,6 +80,82 @@ class TestNativeContainer(unittest.TestCase):
                         ExportArtifact.load(reserialized).get_proto(), onnx.ModelProto
                     )
 
+    def test_file_initializers_roundtrip_without_embedding(self):
+        weights = {
+            "first": numpy.arange(600_000, dtype=numpy.float32).reshape(300, 2000).T,
+            "second": numpy.array([9, 8, 7], dtype=">i4"),
+        }
+        container = ExtendedModelContainer()
+        initializers = [
+            container.add_file_initializer(name, value) for name, value in weights.items()
+        ]
+        outputs = [
+            helper.make_tensor_value_info(tensor.name, tensor.data_type, list(tensor.dims))
+            for tensor in initializers
+        ]
+        container.model_proto = helper.make_model(
+            helper.make_graph([], "external", [], outputs, initializers)
+        )
+        self.assertTrue(
+            all(not tensor.raw_data for tensor in container.model_proto.graph.initializer)
+        )
+        for together in (True, False):
+            with self.subTest(together=together), tempfile.TemporaryDirectory() as directory:
+                path = os.path.join(directory, "model.onnx")
+                container.save(path, all_tensors_to_one_file=together)
+                model = onnx.load(path, load_external_data=True)
+                for tensor in model.graph.initializer:
+                    numpy.testing.assert_array_equal(
+                        numpy_helper.to_array(tensor), weights[tensor.name]
+                    )
+
+    def test_save_streamed_preserves_weight_offsets(self):
+        first = numpy.array([1, 2], dtype=numpy.float32)
+        second = numpy.array([3, 4], dtype=numpy.float32)
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "streamed.onnx")
+            with open(path + ".data", "w+b") as stream:
+                container = ExtendedModelContainer(weight_file=stream)
+                unused = numpy.array([99], dtype=numpy.float32)
+                container.add_file_initializer("unused", unused)
+                a = container.add_file_initializer("a", first)
+                b = container.add_file_initializer("b", second)
+                extra = numpy_helper.from_array(first + second, name="extra")
+                container.model_proto = helper.make_model(
+                    helper.make_graph([], "streamed", [], [], [b, a, extra])
+                )
+                container.externalize_initializers(threshold=1)
+                saved = container.save_streamed(path)
+                offsets = [
+                    int(
+                        next(
+                            entry.value for entry in tensor.external_data if entry.key == "offset"
+                        )
+                    )
+                    for tensor in saved.graph.initializer
+                ]
+                self.assertEqual(
+                    offsets,
+                    [
+                        unused.nbytes + first.nbytes,
+                        unused.nbytes,
+                        unused.nbytes + first.nbytes + second.nbytes,
+                    ],
+                )
+                stream.seek(0)
+                self.assertEqual(
+                    stream.read(),
+                    unused.tobytes()
+                    + first.tobytes()
+                    + second.tobytes()
+                    + (first + second).tobytes(),
+                )
+            loaded = onnx.load(path, load_external_data=True)
+            for tensor, expected in zip(
+                loaded.graph.initializer, [second, first, first + second]
+            ):
+                numpy.testing.assert_array_equal(numpy_helper.to_array(tensor), expected)
+
     def test_nested_attribute_external_data(self):
         def branch(name):
             return helper.make_graph(

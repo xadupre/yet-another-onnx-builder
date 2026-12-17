@@ -2,7 +2,7 @@ yobx.torch.in_transformers.builders
 ===================================
 
 .. automodule:: yobx.torch.in_transformers.builders
-    :members: build_block_model, get_block_builder_class
+    :members: build_block_checkpoint, build_block_model, get_block_builder_class
 
 .. toctree::
     :maxdepth: 1

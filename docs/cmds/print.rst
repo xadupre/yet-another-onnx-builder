@@ -1,8 +1,8 @@
--m yobx print ... print an onnx model on standard output
-=========================================================
+-m yobx print ... display an ONNX model
+======================================
 
-The command loads an onnx model and prints it on standard output in
-one of several formats.
+The command displays an ONNX model as text, Graphviz DOT, or Mermaid.
+It writes to standard output unless ``-o`` names an output file.
 
 Description
 +++++++++++
@@ -19,7 +19,7 @@ See :func:`yobx.helpers.onnx_helper.pretty_onnx` and
 Examples
 ++++++++
 
-Print a model in the default *pretty* format:
+Print a model in the *pretty* format:
 
 .. code-block:: bash
 
@@ -43,11 +43,17 @@ Print the onnx-native text representation:
 
     python -m yobx print printer model.onnx
 
-Dump the dot graph source:
+Write Mermaid flowchart source to a file:
 
 .. code-block:: bash
 
-    python -m yobx print dot model.onnx
+    python -m yobx print mermaid model.onnx -o model.mmd
+
+Write DOT source and render it to ``model.dot.svg`` with Graphviz:
+
+.. code-block:: bash
+
+    python -m yobx print dot model.onnx -o model.dot --run svg
 
 Output on a Dummy Model
 +++++++++++++++++++++++
@@ -80,12 +86,12 @@ the command to show what the output actually looks like.
         opset_imports=[oh.make_opsetid("", 18)],
         ir_version=10,
     )
-    fd, tmp = tempfile.mkstemp(suffix=".onnx")
-    os.close(fd)
-    onnx.save(model, tmp)
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "model.onnx")
+        onnx.save(model, path)
 
-    print("--- pretty ---")
-    _cmd_print(["print", "pretty", tmp])
-    print()
-    print("--- printer ---")
-    _cmd_print(["print", "printer", tmp])
+        print("--- pretty ---")
+        _cmd_print(["print", "pretty", path])
+        print()
+        print("--- printer ---")
+        _cmd_print(["print", "printer", path])

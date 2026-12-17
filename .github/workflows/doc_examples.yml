@@ -52,4 +52,13 @@ jobs:
 
       - name: Run documentation examples (runpython and gdot blocks)
         run: |
-          python -m yobx run-doc-examples docs/ -v 1
+          python - <<'PY'
+          from pathlib import Path
+          from yobx.helpers._check_runpython import run_runpython_blocks
+
+          files = sorted(
+              str(path) for path in Path("docs").rglob("*")
+              if path.suffix in {".rst", ".py"} and path.is_file()
+          )
+          run_runpython_blocks(files, verbose=1, raise_on_error=True)
+          PY

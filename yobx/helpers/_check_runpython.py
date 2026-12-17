@@ -220,7 +220,7 @@ def run_runpython_blocks(
     if raise_on_error and n_failed:
         raise AssertionError(
             f"{n_failed} runpython/gdot block(s) failed. "
-            "Re-run with -v 2 to see the code of each block."
+            "Re-run with verbose=2 to see the code of each block."
         )
 
     return n_passed, n_failed

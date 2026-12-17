@@ -16,16 +16,11 @@ The library implements a couple of command lines.
 .. toctree::
     :maxdepth: 1
 
-    agg
-    dot
+    bench_report
     export
-    export_transformers
     find
-    load_transformers
-    mermaid
-    partition
+    model_id
     print
-    render_gallery
-    run_doc_examples
     stats
-    validate
+
+The ``architecture`` command is documented in :doc:`../api/torch/architecture`.
