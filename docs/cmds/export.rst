@@ -256,6 +256,13 @@ into the output tree first:
     hf download arnir0/Tiny-LLM --local-dir ./checkpoint
     python -m yobx export ./checkpoint --format transformers --strategy block --dtype float16 -o decoder-fp16.onnx
 
+If you already have a complete Llama module saved with ``torch.save(model, "decoder.pt")``,
+``block`` derives the input names and shapes from that module. Omit sample-input options:
+
+.. code-block:: bash
+
+    python -m yobx export decoder.pt --strategy block -o decoder.onnx
+
 To export a small model with random weights, first create a two-layer
 checkpoint with :doc:`model_id`. This does not download the original weights:
 

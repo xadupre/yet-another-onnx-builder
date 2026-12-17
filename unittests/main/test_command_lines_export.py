@@ -13,7 +13,14 @@ import numpy
 from onnx_light import onnx
 
 from yobx._command_lines_parser import get_main_parser, main
-from yobx.ext_test_case import ExtTestCase, requires_onnxruntime, requires_sklearn, requires_torch
+from yobx.ext_test_case import (
+    ExtTestCase,
+    requires_onnx_light,
+    requires_onnxruntime,
+    requires_sklearn,
+    requires_torch,
+    requires_transformers,
+)
 
 
 class TestCommandLineExport(ExtTestCase):
@@ -180,6 +187,39 @@ class TestCommandLineExport(ExtTestCase):
                         expected = model.eval()(X[:batch]).detach().numpy()
                         numpy.testing.assert_allclose(actual, expected, rtol=1e-5, atol=1e-5)
                     model.train()
+
+    @requires_torch()
+    @requires_transformers("5.24")
+    @requires_onnx_light("0.2.14")
+    def test_pytorch_block_strategy_without_examples(self):
+        import torch
+        from onnx_light.onnx import checker
+        from transformers import LlamaConfig, LlamaForCausalLM
+
+        model = LlamaForCausalLM(
+            LlamaConfig(
+                vocab_size=16,
+                hidden_size=32,
+                intermediate_size=64,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                num_key_value_heads=1,
+            )
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "decoder.pt"
+            output = Path(folder) / "decoder.onnx"
+            torch.save(model, path)
+            args = [str(path), "-o", str(output), "--strategy", "block", "--opset", "18"]
+            self.check_cli_error(
+                [*args, "--shape", "1,4"], "--strategy block derives its inputs from the model"
+            )
+            self.assertFalse(output.exists())
+            main(["export", *args])
+            checker.check_model(str(output))
+            proto = onnx.load(str(output))
+            self.assertIn("past_key_values.0.key", {value.name for value in proto.graph.input})
+            self.assertIn("logits", {value.name for value in proto.graph.output})
 
     @requires_torch()
     @requires_onnxruntime()

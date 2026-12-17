@@ -10,6 +10,7 @@ replacing ``com.microsoft.MatMulNBits`` and run with onnx-light's own kernels.
 """
 
 import copy
+import json
 import os
 import tempfile
 import unittest
@@ -243,9 +244,64 @@ class TestBlockTinyLLM(ExtTestCase):
                 '{"metadata": {}, "weight_map": {}}', encoding="utf-8"
             )
             path = checkpoint / "decoder.onnx"
-            with self.assertRaisesRegex(FileNotFoundError, "No Safetensors shards found"):
+            with self.assertRaisesRegex(
+                FileNotFoundError, "No shards found for checkpoint index"
+            ):
                 build_block_checkpoint(checkpoint, path)
             self.assertFalse(path.exists())
+
+    def test_block_checkpoint_rejects_outputs_overwriting_source_files(self):
+        import torch
+        from transformers import LlamaConfig, LlamaForCausalLM
+        from transformers.utils import SAFE_WEIGHTS_INDEX_NAME, WEIGHTS_INDEX_NAME, WEIGHTS_NAME
+        from yobx.torch.in_transformers.builders import build_block_checkpoint
+
+        model = LlamaForCausalLM(
+            LlamaConfig(
+                vocab_size=16,
+                hidden_size=32,
+                intermediate_size=64,
+                num_hidden_layers=1,
+                num_attention_heads=2,
+                num_key_value_heads=1,
+            )
+        )
+        for layout in ("safetensors", "pytorch", "sharded-pytorch"):
+            with self.subTest(layout=layout), tempfile.TemporaryDirectory() as directory:
+                checkpoint = Path(directory)
+                quantization = None if layout == "safetensors" else "int4"
+                if layout == "safetensors":
+                    model.save_pretrained(checkpoint, max_shard_size="1KB")
+                    outputs = (checkpoint / SAFE_WEIGHTS_INDEX_NAME,)
+                else:
+                    model.config.save_pretrained(checkpoint)
+                    weights = model.state_dict()
+                    if layout == "pytorch":
+                        output = checkpoint / WEIGHTS_NAME
+                        torch.save(weights, output)
+                        outputs = (output,)
+                    else:
+                        output = checkpoint / "decoder.onnx"
+                        shard = output.with_name(output.name + ".data")
+                        index = checkpoint / WEIGHTS_INDEX_NAME
+                        torch.save(weights, shard)
+                        index.write_text(
+                            json.dumps(
+                                {"metadata": {}, "weight_map": dict.fromkeys(weights, shard.name)}
+                            ),
+                            encoding="utf-8",
+                        )
+                        outputs = (index, shard, output)
+
+                original = {path.name: path.read_bytes() for path in checkpoint.iterdir()}
+                for output in outputs:
+                    with self.subTest(output=output.name):
+                        with self.assertRaisesRegex(ValueError, "must not overwrite checkpoint"):
+                            build_block_checkpoint(checkpoint, output, quantization=quantization)
+                        self.assertEqual(
+                            {path.name: path.read_bytes() for path in checkpoint.iterdir()},
+                            original,
+                        )
 
     def test_invalid_checkpoint_keeps_previous_export(self):
         import torch

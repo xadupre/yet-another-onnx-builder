@@ -71,6 +71,7 @@ def get_parser_export() -> ArgumentParser:
             "--input-name features --dtype float64\n"
             "  python -m yobx export model.pt -o model.onnx --shape batch,4 --shape batch,8 "
             "--input-name features --input-name context  # two inputs of different widths\n"
+            "  python -m yobx export decoder.pt -o decoder.onnx --strategy block\n"
             "  python -m yobx export ./checkpoint -o decoder.onnx --format transformers\n"
             "  python -m yobx export no_cache.py -o decoder.onnx --strategy transformers\n\n"
             "Create a random-weight LLM, then export it:\n"
@@ -221,6 +222,20 @@ def _export_transformers(options: Namespace, parser: ArgumentParser) -> None:
         print(f"Exported {options.input!r} to {options.output!r}")
 
 
+def _load_serialized_model(filename: str, file_format: str) -> Any:
+    if file_format == "pickle":
+        with open(filename, "rb") as stream:
+            return pickle.load(stream)
+    if file_format == "joblib":
+        import joblib
+
+        return joblib.load(filename)
+
+    import torch
+
+    return torch.load(filename, map_location="cpu", weights_only=False)
+
+
 def _cmd_export(argv: List[Any]) -> None:
     from .ext_test_case import has_sklearn, has_torch
 
@@ -287,6 +302,30 @@ def _cmd_export(argv: List[Any]) -> None:
 
     if options.model_name is not None or options.args_name is not None:
         parser.error("--model-name and --args-name are only supported for Python files")
+    if options.strategy == "block":
+        if options.shape or options.example or options.dtype or options.input_name:
+            parser.error(
+                "--strategy block derives its inputs from the model; "
+                "omit --shape, --example, --dtype, and --input-name"
+            )
+        if not has_torch():
+            parser.error("--strategy requires a PyTorch model")
+
+        import torch
+
+        from .torch import ExportOptions
+
+        model = _load_serialized_model(options.input, file_format)
+        if not isinstance(model, torch.nn.Module):
+            parser.error("--strategy requires a PyTorch model")
+        artifact = to_onnx(
+            model.cpu().eval(),
+            target_opset=options.opset,
+            verbose=options.verbose,
+            export_options=ExportOptions(strategy="block"),
+        )
+        artifact.save(options.output)
+        return
     if not options.shape and not options.example:
         parser.error("provide at least one --shape or --example")
     if options.example and options.dtype:
@@ -338,18 +377,7 @@ def _cmd_export(argv: List[Any]) -> None:
                         parser.error(f"symbolic dimension {dim!r} has inconsistent example sizes")
                     symbol_sizes[dim] = size
 
-    if file_format == "pickle":
-        with open(options.input, "rb") as stream:
-            model = pickle.load(stream)
-    elif file_format == "joblib":
-        import joblib
-
-        model = joblib.load(options.input)
-    else:
-        import torch
-
-        model = torch.load(options.input, map_location="cpu", weights_only=False)
-
+    model = _load_serialized_model(options.input, file_format)
     is_torch = False
     if has_torch():
         import torch

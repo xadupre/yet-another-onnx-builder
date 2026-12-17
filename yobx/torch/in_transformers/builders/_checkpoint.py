@@ -11,7 +11,13 @@ from onnx_light import onnx
 from safetensors import safe_open
 from transformers import AutoConfig, LlamaConfig, LlamaForCausalLM
 from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
-from transformers.utils import CONFIG_NAME, SAFE_WEIGHTS_INDEX_NAME, SAFE_WEIGHTS_NAME
+from transformers.utils import (
+    CONFIG_NAME,
+    SAFE_WEIGHTS_INDEX_NAME,
+    SAFE_WEIGHTS_NAME,
+    WEIGHTS_INDEX_NAME,
+    WEIGHTS_NAME,
+)
 from transformers.utils.hub import cached_file, extract_commit_hash, get_checkpoint_shard_files
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
@@ -27,27 +33,29 @@ _ONNX_WEIGHT_TYPES = {
 }
 
 
-def _find_safetensors(source: str, revision: str) -> Optional[Dict[str, str]]:
-    filename = cached_file(
-        source, SAFE_WEIGHTS_NAME, revision=revision, _raise_exceptions_for_missing_entries=False
-    )
-    if filename is not None:
-        with safe_open(filename, framework="pt", device="cpu") as weights:
-            return dict.fromkeys(weights.keys(), filename)
-    index = cached_file(
-        source,
-        SAFE_WEIGHTS_INDEX_NAME,
-        revision=revision,
-        _raise_exceptions_for_missing_entries=False,
-    )
-    if index is None:
-        return None
-    filenames, metadata = get_checkpoint_shard_files(source, index, revision=revision)
-    if not filenames:
-        raise FileNotFoundError(f"No Safetensors shards found for checkpoint index {index!r}.")
-    weight_map = metadata["weight_map"]
-    shards = dict(zip(sorted(set(weight_map.values())), filenames, strict=True))
-    return {name: shards[shard] for name, shard in weight_map.items()}
+def _find_checkpoint_weights(
+    source: str, revision: str, *filenames: str
+) -> Optional[Tuple[str, Optional[Dict[str, str]]]]:
+    """Finds the weight file or the index with its resolved tensor-to-shard mapping."""
+    root = Path(os.path.abspath(source))
+    is_local = root.is_dir()
+    for filename in filenames:
+        if is_local and not Path(os.path.abspath(root / filename)).is_relative_to(root):
+            raise ValueError(f"Checkpoint file {filename!r} must be inside {str(root)!r}.")
+        path = cached_file(
+            source, filename, revision=revision, _raise_exceptions_for_missing_entries=False
+        )
+        if path is None:
+            continue
+        if not filename.endswith(".index.json"):
+            return path, None
+        shard_files, metadata = get_checkpoint_shard_files(source, path, revision=revision)
+        if not shard_files:
+            raise FileNotFoundError(f"No shards found for checkpoint index {path!r}.")
+        weight_map = metadata["weight_map"]
+        shards = dict(zip(sorted(set(weight_map.values())), shard_files, strict=True))
+        return path, {name: shards[shard] for name, shard in weight_map.items()}
+    return None
 
 
 class _CheckpointWeights:
@@ -192,26 +200,47 @@ def build_block_checkpoint(
         outputs.add(data_destination.resolve())
     if config_path is not None and Path(config_path).resolve() in outputs:
         raise ValueError("The output must not overwrite the checkpoint configuration.")
-    files = _find_safetensors(source, revision)
-    loader = None
-    if files is None:
+    weights = _find_checkpoint_weights(
+        source, revision, SAFE_WEIGHTS_NAME, SAFE_WEIGHTS_INDEX_NAME
+    )
+    from_safetensors = weights is not None
+    if weights is None:
         if quantization is None:
             raise ValueError(
                 "Block export without quantization requires a Safetensors checkpoint."
             )
-        if verbose:
-            print("No Safetensors checkpoint found; loading weights through Transformers.")
-        model = load_transformers_model(
-            source, config=config, revision=revision, dtype=dtype, task="causal-lm"
+        configured_name = getattr(config, "transformers_weights", None)
+        weight_names = (
+            (configured_name,) if configured_name else (WEIGHTS_NAME, WEIGHTS_INDEX_NAME)
         )
-    else:
-        if outputs & {Path(path).resolve() for path in set(files.values())}:
-            raise ValueError("The output must not overwrite a checkpoint shard.")
+        weights = _find_checkpoint_weights(source, revision, *weight_names)
+        if weights is None:
+            raise FileNotFoundError(f"No checkpoint weights found for {source!r}.")
+
+    weights_path, files = weights
+    source_files = {Path(weights_path).resolve()}
+    if files is not None:
+        source_files.update(Path(path).resolve() for path in set(files.values()))
+    if collisions := outputs & source_files:
+        paths = ", ".join(str(path) for path in sorted(collisions))
+        raise ValueError(f"The output must not overwrite checkpoint weights or indexes: {paths}.")
+
+    loader = None
+    if from_safetensors:
+        if files is None:
+            with safe_open(weights_path, framework="pt", device="cpu") as safetensors:
+                files = dict.fromkeys(safetensors.keys(), weights_path)
         with torch.device("meta"):
             model = LlamaForCausalLM._from_config(config, dtype=dtype).eval()
         with torch.device("cpu"):
             model.model.rotary_emb = LlamaRotaryEmbedding(config)
         loader = _CheckpointWeights(model, files)
+    else:
+        if verbose:
+            print("No Safetensors checkpoint found; loading weights through Transformers.")
+        model = load_transformers_model(
+            source, config=config, revision=revision, dtype=dtype, task="causal-lm"
+        )
 
     builder_class = get_block_builder_class(model)
     builder = OnnxLightGraphBuilder(target_opset, verbose=verbose)
