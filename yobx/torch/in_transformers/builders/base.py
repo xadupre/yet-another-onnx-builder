@@ -17,7 +17,13 @@ from onnx_light.onnx import TensorProto
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ...torch_helper import to_numpy, torch_dtype_to_onnx_dtype
 from ..classes.llama_attention import _apply_rope, _repeat_kv, _standard_attention
-from .quantization import QUANTIZATION_BITS, quantize_matmul_nbits
+from .quantization import (
+    MATMUL_NBITS_LOCAL_DOMAIN,
+    QUANTIZATION_BITS,
+    make_matmul_nbits_function,
+    matmul_nbits_function_name,
+    quantize_matmul_nbits,
+)
 
 
 class BlockBuilder:
@@ -39,6 +45,11 @@ class BlockBuilder:
         linear layers then use ``com.microsoft.MatMulNBits`` with weights
         quantized symmetrically by blocks along the input dimension
     :param block_size: quantization block size
+    :param contrib_ops: quantized layers call ``com.microsoft.MatMulNBits``
+        (implemented by onnx-light-cpu and onnxruntime) if True, otherwise the
+        equivalent local function built by
+        :func:`~yobx.torch.in_transformers.builders.quantization.make_matmul_nbits_function`
+        using only standard operators
     """
 
     def __init__(
@@ -47,6 +58,7 @@ class BlockBuilder:
         model: torch.nn.Module,
         quantization: Optional[str] = None,
         block_size: int = 32,
+        contrib_ops: bool = True,
     ):
         if builder.main_opset < 18:
             raise ValueError("Block export requires ONNX opset 18 or newer.")
@@ -61,15 +73,25 @@ class BlockBuilder:
                 f"expected None or one of {sorted(QUANTIZATION_BITS)}."
             )
         if quantization is not None:
-            if builder.opsets.get("com.microsoft", 1) != 1:
-                raise ValueError("MatMulNBits requires opset 1 of domain 'com.microsoft'.")
-            builder.set_opset("com.microsoft", 1)
+            if contrib_ops:
+                if builder.opsets.get("com.microsoft", 1) != 1:
+                    raise ValueError("MatMulNBits requires opset 1 of domain 'com.microsoft'.")
+                builder.set_opset("com.microsoft", 1)
+            else:
+                bits = QUANTIZATION_BITS[quantization]
+                key = (MATMUL_NBITS_LOCAL_DOMAIN, matmul_nbits_function_name(bits))
+                if key not in builder.functions:
+                    # Retained: the local function stays a function after inlining.
+                    builder._import_local_function(
+                        make_matmul_nbits_function(bits, builder.main_opset), retain=True
+                    )
         self.builder = builder
         self.model = model
         self.torch_dtype = dtype
         self.dtype = torch_dtype_to_onnx_dtype(dtype)
         self.quantization = quantization
         self.block_size = block_size
+        self.contrib_ops = contrib_ops
         self.cache_bindings: List[Tuple[str, str]] = []
 
     def initializer(self, name: str, value: torch.Tensor) -> str:
@@ -88,20 +110,28 @@ class BlockBuilder:
                 to_numpy(layer.weight.float()), bits, self.block_size
             )
             shape = (*g.get_shape(x)[:-1], n)
-            x = g.op.MatMulNBits(
-                x,
-                g.make_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
-                g.make_initializer(
-                    f"{name}.weight_scale",
-                    to_numpy(torch.from_numpy(scales).to(self.torch_dtype)),
-                ),
-                domain="com.microsoft",
+            op_type, domain = (
+                ("MatMulNBits", "com.microsoft")
+                if self.contrib_ops
+                else (matmul_nbits_function_name(bits), MATMUL_NBITS_LOCAL_DOMAIN)
+            )
+            x = g.make_node(
+                op_type,
+                [
+                    x,
+                    g.make_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
+                    g.make_initializer(
+                        f"{name}.weight_scale",
+                        to_numpy(torch.from_numpy(scales).to(self.torch_dtype)),
+                    ),
+                ],
+                domain=domain,
                 K=k,
                 N=n,
                 bits=bits,
                 block_size=self.block_size,
             )
-            # The contrib operator has no native shape inference.
+            # Neither the contrib operator nor the local function has native shape inference.
             g.set_type(x, self.dtype)
             g.set_shape(x, shape)
         if layer.bias is not None:

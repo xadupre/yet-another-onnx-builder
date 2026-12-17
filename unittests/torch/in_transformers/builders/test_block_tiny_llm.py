@@ -4,7 +4,9 @@ Mirrors ``mbext/tests/fast/test_random_tiny_llm.py`` for the ``block`` strategy.
 The ONNX model is always evaluated with onnx-light (discrepancies and
 ``generate``), never with onnxruntime. ``provider`` is the device holding the
 PyTorch model, its weights and the reference outputs; onnx-light-cuda does not
-implement the kernels the graph needs yet, so onnx-light CPU kernels run it.
+implement the kernels the graph needs yet, so onnx-light runs it on CPU.
+``onnx_light_cpu`` is never used: quantized models call the local function
+replacing ``com.microsoft.MatMulNBits`` and run with onnx-light's own kernels.
 """
 
 import copy
@@ -78,21 +80,21 @@ def _export_dtype(precision, provider):
 @requires_onnx_light("0.2.14")
 class TestBlockTinyLLM(ExtTestCase):
     def make_session(self, proto):
-        """Returns an onnx-light evaluator using the onnx-light-cpu kernels."""
-        import onnx_light_cpu
+        """Returns an onnx-light evaluator."""
         from onnx_light.onnx.reference import ReferenceEvaluator
 
-        onnx_light_cpu.register_kernels_global()
         return ReferenceEvaluator(proto)
 
-    def export(self, model, precision, provider, filename=None):
+    def export(self, model, precision, provider, filename=None, contrib_ops=False):
         """Exports *model* with the block strategy for *precision*."""
         from yobx.torch import ExportOptions, to_onnx
         from yobx.torch.in_transformers.builders import build_block_model
 
         exported = copy.deepcopy(model).to(_export_dtype(precision, provider))
         if precision.startswith("int"):
-            return build_block_model(exported, quantization=precision, filename=filename)
+            return build_block_model(
+                exported, quantization=precision, filename=filename, contrib_ops=contrib_ops
+            )
         return to_onnx(
             exported, export_options=ExportOptions(strategy="block"), filename=filename
         )
@@ -308,7 +310,9 @@ class TestBlockTinyLLM(ExtTestCase):
         ids = torch.tensor([[1, 3, 5, 7]])
         for precision, bits in (("int2", 2), ("int4", 4), ("int8", 8)):
             with self.subTest(precision=precision):
-                sess = self.make_session(self.export(model, precision, "cpu").get_proto())
+                proto = self.export(model, precision, "cpu").get_proto()
+                self.assertNotIn("com.microsoft", {node.domain for node in proto.graph.node})
+                sess = self.make_session(proto)
                 reference = copy.deepcopy(model)
                 with torch.no_grad():
                     for module in reference.modules():
@@ -332,6 +336,23 @@ class TestBlockTinyLLM(ExtTestCase):
                 )[0]
                 np.testing.assert_allclose(expected, got, atol=1e-4, rtol=1e-3)
 
+    def test_quantized_tied_lm_head(self):
+        """A tied lm_head is quantized like the other linear layers."""
+        import torch
+        from transformers import AutoModelForCausalLM
+
+        config = _make_config()
+        config.vocab_size = 256
+        config.tie_word_embeddings = True
+        torch.manual_seed(42)
+        model = AutoModelForCausalLM.from_config(config).eval()
+        self.assertIs(model.lm_head.weight, model.model.embed_tokens.weight)
+        proto = self.export(model, "int4", "cpu", contrib_ops=False).get_proto()
+        self.assertEqual(8, sum(node.op_type == "MatMul4Bits" for node in proto.graph.node))
+        self.assertNotIn("MatMul", {node.op_type for node in proto.graph.node})
+        proto = self.export(model, "int4", "cpu", contrib_ops=True).get_proto()
+        self.assertEqual(8, sum(node.op_type == "MatMulNBits" for node in proto.graph.node))
+
     def test_quantized_build_without_cpu_kernels(self):
         """Builds a quantized model in a process where onnx_light_cpu is never imported."""
         import subprocess
@@ -343,16 +364,19 @@ class TestBlockTinyLLM(ExtTestCase):
             "from yobx.torch.in_transformers.builders import build_block_model\n"
             "config = LlamaConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=1,"
             " num_attention_heads=4, num_key_value_heads=2, vocab_size=64)\n"
-            "proto = build_block_model(LlamaForCausalLM(config).eval(), quantization='int4')"
+            "model = LlamaForCausalLM(config).eval()\n"
+            "for contrib_ops in (True, False):\n"
+            "    proto = build_block_model(model, quantization='int4', contrib_ops=contrib_ops)"
             ".get_proto()\n"
+            "    print(sum(n.op_type == 'MatMulNBits' for n in proto.graph.node),"
+            " sum(n.op_type == 'MatMul4Bits' for n in proto.graph.node))\n"
             "assert 'onnx_light_cpu' not in sys.modules\n"
-            "print(sum(n.op_type == 'MatMulNBits' for n in proto.graph.node))\n"
         )
         result = subprocess.run(
             [sys.executable, "-c", script], capture_output=True, text=True, check=False
         )
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertEqual(result.stdout.strip(), "8")
+        self.assertEqual(result.stdout.split(), ["8", "0", "0", "8"])
 
     def test_quantize_matmul_nbits_rejects_invalid_arguments(self):
         from yobx.torch.in_transformers.builders import quantize_matmul_nbits
@@ -362,6 +386,14 @@ class TestBlockTinyLLM(ExtTestCase):
             quantize_matmul_nbits(weight, 3)
         with self.assertRaisesRegex(ValueError, "power of two"):
             quantize_matmul_nbits(weight, 4, block_size=24)
+
+    def test_make_matmul_nbits_function_rejects_invalid_arguments(self):
+        from yobx.torch.in_transformers.builders import make_matmul_nbits_function
+
+        with self.assertRaisesRegex(ValueError, "2, 4 or 8 bits"):
+            make_matmul_nbits_function(3)
+        with self.assertRaisesRegex(ValueError, "opset >= 18"):
+            make_matmul_nbits_function(4, opset=17)
 
     def test_block_export_rejects_unsupported_model(self):
         import torch

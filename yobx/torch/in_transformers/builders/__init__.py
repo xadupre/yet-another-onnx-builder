@@ -13,7 +13,11 @@ from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExportArtifact
 from .base import BlockBuilder
 from .llama import LlamaBlockBuilder
-from .quantization import dequantize_matmul_nbits, quantize_matmul_nbits
+from .quantization import (
+    dequantize_matmul_nbits,
+    make_matmul_nbits_function,
+    quantize_matmul_nbits,
+)
 
 BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {"LlamaForCausalLM": LlamaBlockBuilder}
 
@@ -36,6 +40,7 @@ def build_block_model(
     target_opset: Union[int, Dict[str, int]] = 18,
     quantization: Optional[str] = None,
     block_size: int = 32,
+    contrib_ops: bool = True,
     optimize: bool = True,
     inline: bool = True,
     large_model: bool = False,
@@ -54,6 +59,9 @@ def build_block_model(
     :param target_opset: opset used when *builder* is None
     :param quantization: None, ``"int2"``, ``"int4"`` or ``"int8"``, see :class:`BlockBuilder`
     :param block_size: quantization block size
+    :param contrib_ops: uses ``com.microsoft.MatMulNBits`` (onnx-light-cpu,
+        onnxruntime) for quantized layers if True, an equivalent local function
+        made of standard operators otherwise
     :param optimize: optimizes the graph
     :param inline: inlines local functions
     :param large_model: stores weights in a container
@@ -67,7 +75,9 @@ def build_block_model(
     cls = get_block_builder_class(model)
     if builder is None:
         builder = OnnxLightGraphBuilder(target_opset)
-    block_builder = cls(builder, model, quantization=quantization, block_size=block_size)
+    block_builder = cls(
+        builder, model, quantization=quantization, block_size=block_size, contrib_ops=contrib_ops
+    )
     block_builder.build()
     artifact = builder.to_onnx(
         optimize=optimize,
@@ -93,5 +103,6 @@ __all__ = [
     "build_block_model",
     "dequantize_matmul_nbits",
     "get_block_builder_class",
+    "make_matmul_nbits_function",
     "quantize_matmul_nbits",
 ]

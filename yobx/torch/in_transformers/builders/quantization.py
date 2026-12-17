@@ -1,10 +1,91 @@
-"""Quantizes linear weights into ``com.microsoft.MatMulNBits`` inputs."""
+"""
+Quantizes linear weights into ``com.microsoft.MatMulNBits`` inputs and provides
+a local function computing the same operator with standard ONNX operators.
+"""
 
 from typing import Tuple
 
 import numpy as np
+from onnx_light.onnx import FunctionProto, helper
+from onnx_light.onnx.numpy_helper import from_array
 
 QUANTIZATION_BITS = {"int2": 2, "int4": 4, "int8": 8}
+
+MATMUL_NBITS_LOCAL_DOMAIN = "yobx.contrib"
+
+
+def matmul_nbits_function_name(bits: int) -> str:
+    """Returns the name of the local function :func:`make_matmul_nbits_function` builds."""
+    return f"MatMul{bits}Bits"
+
+
+def make_matmul_nbits_function(bits: int, opset: int = 18) -> FunctionProto:
+    """
+    Returns a local function equivalent to ``com.microsoft.MatMulNBits`` for the
+    inputs produced by :func:`quantize_matmul_nbits` with *bits* bits
+    (no zero point, no bias), named after :func:`matmul_nbits_function_name`
+    in domain ``yobx.contrib``.
+
+    It takes ``A``, the packed codes ``B`` and the ``scales`` and accepts the
+    attributes ``K``, ``N``, ``bits`` and ``block_size`` like the contrib operator.
+    These are informative only: ``K`` is the last dimension of ``A``,
+    ``N`` and the block size are given by the shape of ``B``. The weight is
+    dequantized in the scale type then multiplied with ``A``, so any runtime
+    implementing the standard operators can run it.
+
+    :param bits: 2, 4 or 8, the number of bits is constant inside the
+        function because onnx-light optimizations do not preserve
+        ``Constant`` nodes referencing a function attribute
+    :param opset: version of the main ONNX domain, at least 18
+    :return: the function
+    """
+    if bits not in (2, 4, 8):
+        raise ValueError(f"MatMulNBits quantization supports 2, 4 or 8 bits, not {bits}.")
+    if opset < 18:
+        raise ValueError(f"The local MatMulNBits function requires opset >= 18, not {opset}.")
+
+    def const(name, value):
+        return helper.make_node("Constant", [], [name], value=from_array(value, name))
+
+    nodes = [
+        # Every byte holds 8 / bits codes, the first one in the lowest bits.
+        const("shifts", np.arange(0, 8, bits, dtype=np.uint8)),
+        const("mask", np.array((1 << bits) - 1, dtype=np.uint8)),
+        const("zero_point_u8", np.array(1 << (bits - 1), dtype=np.uint8)),
+        const("axis_last", np.array([-1], dtype=np.int64)),
+        const("axis_one", np.array([1], dtype=np.int64)),
+        const("axis_zero", np.array([0], dtype=np.int64)),
+        helper.make_node("Unsqueeze", ["B", "axis_last"], ["B_expanded"]),
+        helper.make_node("BitShift", ["B_expanded", "shifts"], ["shifted"], direction="RIGHT"),
+        helper.make_node("BitwiseAnd", ["shifted", "mask"], ["codes_u8"]),
+        # (N, blocks, blob_size, 8 / bits) -> (N, blocks, block_size)
+        helper.make_node("Shape", ["B"], ["n_blocks"], end=2),
+        helper.make_node("Concat", ["n_blocks", "axis_last"], ["codes_shape"], axis=0),
+        helper.make_node("Reshape", ["codes_u8", "codes_shape"], ["codes_3d"]),
+        helper.make_node("CastLike", ["codes_3d", "scales"], ["codes"]),
+        helper.make_node("CastLike", ["zero_point_u8", "scales"], ["zero_point"]),
+        helper.make_node("Sub", ["codes", "zero_point"], ["centered"]),
+        helper.make_node("Concat", ["n_blocks", "axis_one"], ["scales_shape"], axis=0),
+        helper.make_node("Reshape", ["scales", "scales_shape"], ["scales_3d"]),
+        helper.make_node("Mul", ["centered", "scales_3d"], ["values"]),
+        # (N, blocks * block_size) -> (N, K) without the padding, then Y = A @ W^T
+        helper.make_node("Shape", ["B"], ["n"], end=1),
+        helper.make_node("Concat", ["n", "axis_last"], ["weight_shape"], axis=0),
+        helper.make_node("Reshape", ["values", "weight_shape"], ["padded_weight"]),
+        helper.make_node("Shape", ["A"], ["k"], start=-1),
+        helper.make_node("Slice", ["padded_weight", "axis_zero", "k", "axis_one"], ["weight"]),
+        helper.make_node("Transpose", ["weight"], ["weight_t"], perm=[1, 0]),
+        helper.make_node("MatMul", ["A", "weight_t"], ["Y"]),
+    ]
+    return helper.make_function(
+        MATMUL_NBITS_LOCAL_DOMAIN,
+        matmul_nbits_function_name(bits),
+        ["A", "B", "scales"],
+        ["Y"],
+        nodes,
+        [helper.make_opsetid("", opset)],
+        attributes=["K", "N", "bits", "block_size"],
+    )
 
 
 def quantize_matmul_nbits(

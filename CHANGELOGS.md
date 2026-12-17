@@ -13,7 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   (such as `arnir0/Tiny-LLM`) layer by layer with the onnx-light builder,
   without tracing, with a key/value cache bound for native generation;
   `yobx.torch.in_transformers.builders.build_block_model` adds int2/int4/int8
-  `MatMulNBits` quantization.
+  `MatMulNBits` quantization, or an equivalent local function made of
+  standard operators with `contrib_ops=False`.
 - `python -m yobx export` converts trusted serialized scikit-learn estimators
   and PyTorch modules, or models defined in Python files, to ONNX.
   `python -m yobx architecture` produces descriptive, non-executable ONNX graphs

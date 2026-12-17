@@ -193,6 +193,10 @@ the token embedding stays in float:
 
     artifact = build_block_model(model.eval(), quantization="int4")  # or int2, int8
 
+``contrib_ops=False`` replaces ``MatMulNBits`` with an equivalent local function
+made of standard operators (``yobx.contrib.MatMul4Bits`` for int4), for runtimes
+without the contrib kernel such as onnx-light without onnx-light-cpu.
+
 ----
 
 How to trigger the official exporter

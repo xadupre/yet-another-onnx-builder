@@ -12,7 +12,8 @@ class LlamaBlockBuilder(BlockBuilder):
     """
     Appends a :class:`transformers.LlamaForCausalLM` with SiLU activations and
     default RoPE to an existing builder, see :class:`BlockBuilder`.
-    The token embedding remains in float even when the model is quantized.
+    The token embedding remains in float even when the model is quantized,
+    a tied ``lm_head`` reuses it only without quantization.
     """
 
     model: LlamaForCausalLM
@@ -23,8 +24,15 @@ class LlamaBlockBuilder(BlockBuilder):
         model: LlamaForCausalLM,
         quantization: Optional[str] = None,
         block_size: int = 32,
+        contrib_ops: bool = True,
     ):
-        super().__init__(builder, model, quantization=quantization, block_size=block_size)
+        super().__init__(
+            builder,
+            model,
+            quantization=quantization,
+            block_size=block_size,
+            contrib_ops=contrib_ops,
+        )
         if model.config.hidden_act != "silu" or model.model.rotary_emb.rope_type != "default":
             raise NotImplementedError("Llama block export requires SiLU and default RoPE.")
         if not len(model.model.layers):
@@ -79,7 +87,7 @@ class LlamaBlockBuilder(BlockBuilder):
             present.append(layer_present)
         norm = model.model.norm
         x = self.rms_norm(x, norm.weight, norm.variance_epsilon, "norm")
-        if model.lm_head.weight is model.model.embed_tokens.weight:
+        if self.quantization is None and model.lm_head.weight is model.model.embed_tokens.weight:
             logits = g.op.MatMul(x, g.op.Transpose(embedding, perm=[1, 0]))
         else:
             logits = self.linear(x, model.lm_head, "lm_head")
