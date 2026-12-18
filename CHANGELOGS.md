@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   selected with `block_component`; the encoder accepts audio shorter than
   30 seconds and also returns the cross-attention keys and values consumed by
   the decoder.
+- `ExportOptions(strategy="block")` and `export --format transformers` build
+  Transformers `Qwen2ForCausalLM` checkpoints with full attention.
 
 ## [0.2.15] - 2026-12-18
 

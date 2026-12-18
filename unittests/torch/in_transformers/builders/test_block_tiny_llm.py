@@ -261,6 +261,80 @@ class TestBlockTinyLLM(ExtTestCase):
                 np.testing.assert_allclose(key, layer.keys.numpy(), atol=1e-5, rtol=1e-4)
                 np.testing.assert_allclose(value, layer.values.numpy(), atol=1e-5, rtol=1e-4)
 
+    def test_qwen2_block_matches_pytorch(self):
+        import torch
+        from onnx_light import onnx
+        from transformers import Qwen2Config, Qwen2ForCausalLM
+        from yobx.torch.in_transformers.builders import build_block_checkpoint, build_block_model
+
+        config = Qwen2Config(
+            vocab_size=32,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            tie_word_embeddings=True,
+        )
+        model = Qwen2ForCausalLM(config).eval()
+        with torch.no_grad():
+            for layer in model.model.layers:
+                for proj in (layer.self_attn.q_proj, layer.self_attn.k_proj):
+                    proj.bias.copy_(torch.linspace(-0.5, 0.5, proj.bias.numel()))
+                layer.self_attn.v_proj.bias.copy_(
+                    torch.linspace(0.5, -0.5, layer.self_attn.v_proj.bias.numel())
+                )
+        input_ids = torch.tensor([[1, 2, 3]])
+        position_ids = torch.arange(3).unsqueeze(0)
+        mask = torch.ones_like(input_ids)
+        with torch.no_grad():
+            expected = model(
+                input_ids, attention_mask=mask, position_ids=position_ids, use_cache=True
+            )
+        config.head_dim = config.hidden_size // config.num_attention_heads
+        feed = {
+            "input_ids": input_ids.numpy(),
+            "position_ids": position_ids.numpy(),
+            "attention_mask": mask.numpy(),
+            **self.empty_cache(config, 1, torch.float32),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "checkpoint"
+            model.save_pretrained(checkpoint)
+            path = Path(directory) / "decoder.onnx"
+            build_block_checkpoint(checkpoint, path)
+            for proto in (
+                build_block_model(model).get_proto(),
+                onnx.load(path, load_external_data=True),
+            ):
+                logits, *present = self.make_session(proto).run(None, feed)
+                np.testing.assert_allclose(logits, expected.logits.numpy(), atol=1e-5, rtol=1e-4)
+                for i, layer in enumerate(expected.cache.layers):
+                    np.testing.assert_allclose(
+                        present[2 * i], layer.keys.numpy(), atol=1e-5, rtol=1e-4
+                    )
+                    np.testing.assert_allclose(
+                        present[2 * i + 1], layer.values.numpy(), atol=1e-5, rtol=1e-4
+                    )
+
+    def test_qwen2_block_rejects_sliding_window(self):
+        from transformers import Qwen2Config, Qwen2ForCausalLM
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        config = Qwen2Config(
+            vocab_size=32,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            use_sliding_window=True,
+            sliding_window=4,
+            max_window_layers=1,
+        )
+        with self.assertRaisesRegex(NotImplementedError, "full attention"):
+            build_block_model(Qwen2ForCausalLM(config).eval())
+
     def test_qwen3_06b_block_checkpoint_from_hub_cache(self):
         import subprocess
         import sys

@@ -25,6 +25,7 @@ from .quantization import (
 
 BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {
     "LlamaForCausalLM": LlamaBlockBuilder,
+    "Qwen2ForCausalLM": LlamaBlockBuilder,
     "Qwen3ForCausalLM": LlamaBlockBuilder,
 }
 

@@ -1,10 +1,11 @@
-"""Builds dense Llama and Qwen3 causal language models."""
+"""Builds dense Llama, Qwen2 and Qwen3 causal language models."""
 
 from typing import Callable, Optional, Union, cast
 
 import torch
 from onnx_light.onnx import TensorProto
 from transformers.models.llama.modeling_llama import LlamaForCausalLM
+from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3ForCausalLM
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
@@ -14,7 +15,8 @@ from .base import BlockBuilder
 
 class LlamaBlockBuilder(BlockBuilder):
     """
-    Appends a :class:`transformers.LlamaForCausalLM` or
+    Appends a :class:`transformers.LlamaForCausalLM`,
+    :class:`transformers.Qwen2ForCausalLM` or
     :class:`transformers.Qwen3ForCausalLM` with SiLU activations, default RoPE
     and full attention to an existing builder, see :class:`BlockBuilder`.
     The token embedding remains in float even when the model is quantized,
@@ -24,7 +26,7 @@ class LlamaBlockBuilder(BlockBuilder):
     def __init__(
         self,
         builder: OnnxLightGraphBuilder,
-        model: Union[LlamaForCausalLM, Qwen3ForCausalLM],
+        model: Union[LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
         quantization: Optional[str] = None,
         block_size: int = 32,
         contrib_ops: bool = True,
@@ -47,11 +49,11 @@ class LlamaBlockBuilder(BlockBuilder):
         )
         if model.config.hidden_act != "silu" or model.model.rotary_emb.rope_type != "default":
             raise NotImplementedError("Block export requires SiLU and default RoPE.")
-        if isinstance(model, Qwen3ForCausalLM) and any(
+        if isinstance(model, (Qwen2ForCausalLM, Qwen3ForCausalLM)) and any(
             kind != "full_attention" for kind in (model.config.layer_types or ())
         ):
             raise NotImplementedError(
-                "Qwen3 block export requires full attention in every layer."
+                f"{type(model).__name__} block export requires full attention in every layer."
             )
         if not len(model.model.layers):
             raise ValueError("Block export requires at least one decoder layer.")
@@ -59,7 +61,7 @@ class LlamaBlockBuilder(BlockBuilder):
     def build(self) -> None:
         """Appends the embedding, every decoder layer, the final norm and the head."""
         g = self.builder
-        model = cast(Union[LlamaForCausalLM, Qwen3ForCausalLM], self.model)
+        model = cast(Union[LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM], self.model)
         config = model.config
         kv_heads = int(config.num_key_value_heads or config.num_attention_heads)
         head_dim = int(config.head_dim or config.hidden_size // config.num_attention_heads)
