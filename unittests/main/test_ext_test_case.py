@@ -1,3 +1,4 @@
+import csv
 import os
 import math
 import sys
@@ -7,6 +8,7 @@ import warnings
 import numpy as np
 from yobx.ext_test_case import (
     ExtTestCase,
+    append_precision_report,
     ignore_errors,
     ignore_warnings,
     hide_stdout,
@@ -27,6 +29,25 @@ from yobx.ext_test_case import (
     statistics_on_folder,
     unit_test_going,
 )
+
+
+class TestPrecisionReport(ExtTestCase):
+    def test_csv_includes_full_test_name(self):
+        class ExportCase(ExtTestCase):
+            def test_export_int4_cuda(self):
+                pass
+
+        test = ExportCase("test_export_int4_cuda")
+        test.add_report_info(scenario="custom")
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "report.csv")
+            append_precision_report(path, test._make_report_rows("skipped"))
+            with open(path, encoding="utf-8", newline="") as stream:
+                row = next(csv.DictReader(stream))
+        self.assertEqual(
+            f"{__name__}.{ExportCase.__qualname__}.test_export_int4_cuda", row["test-name"]
+        )
+        self.assertEqual("custom", row["scenario"])
 
 
 class TestDecoratorFunctions(ExtTestCase):

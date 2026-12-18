@@ -23,6 +23,8 @@ The report has the following columns:
 * ``provider``: ``cpu``, ``cuda``, ...
 * ``options``: options given to the conversion function
 * ``status``: ``passed``, ``failed`` or ``skipped``
+* ``test-name``: full test identifier (module, class and method), including
+  the ``test_`` prefix when present
 
 ----
 
@@ -30,8 +32,9 @@ How to produce the report with pytest
 -------------------------------------
 
 The report is enabled by default and written in ``precision_report.csv``
-at the root of the repository. Rows are appended, the file must be removed
-to start a new report.
+at the root of the repository. Rows are appended. Remove the file or choose
+a new path to start a new report, including when switching from an older
+report without the ``test-name`` column.
 
 .. code-block:: bash
 
