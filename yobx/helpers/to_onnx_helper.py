@@ -1,10 +1,12 @@
 import functools
 import inspect
+import os
+from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar, Union, cast
 import numpy as np
 from onnx_light.onnx import ValueInfoProto
 from ..typing import GraphBuilderExtendedProtocol
-from .onnx_helper import np_dtype_to_tensor_dtype
+from .onnx_helper import np_dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
 
 
 def extract_value_info_proto(vip: ValueInfoProto) -> Tuple[str, int, Optional[Tuple]]:
@@ -197,17 +199,81 @@ _SHORT_DTYPES = {
 
 
 def _short_option(value: Any) -> str:
+    if isinstance(value, Enum):
+        return str(value.value)
     if value is None or isinstance(value, (bool, int, float, str)):
         return str(value)
-    if isinstance(value, dict) and all(
-        isinstance(v, (bool, int, float, str)) for v in value.values()
-    ):
-        return "{" + ",".join(f"{k}:{v}" for k, v in value.items()) + "}"
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                f"{key}={_short_option(item)}"
+                for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+            )
+            + "}"
+        )
+    if hasattr(value, "__dict__"):
+        simple = {
+            key: item
+            for key, item in vars(value).items()
+            if isinstance(item, (bool, int, float, str, Enum))
+        }
+        if simple:
+            return f"{type(value).__name__}{_short_option(simple)}"
     return type(value).__name__
 
 
+def _input_dtype(value: Any) -> Optional[str]:
+    """Returns the dtype name for one supported input descriptor."""
+    if isinstance(value, ValueInfoProto):
+        return tensor_dtype_to_np_dtype(value.type.tensor_type.elem_type).name
+    if is_arg_tuple_spec(value):
+        return np.dtype(value[1]).name
+    if isinstance(value, np.dtype):
+        return value.name
+    if isinstance(value, type) and issubclass(value, np.generic):
+        return np.dtype(value).name
+    if isinstance(value, str) and value in {
+        *_SHORT_DTYPES,
+        "bool",
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "uint8",
+        "uint16",
+        "uint32",
+        "uint64",
+    }:
+        return value
+    if hasattr(value, "dtype"):
+        return str(value.dtype).removeprefix("torch.").removeprefix("tf.")
+    return None
+
+
+def _input_values(value: Any):
+    """Yields dtypes and tensors nested in supported conversion input descriptors."""
+    if isinstance(value, ValueInfoProto) or is_arg_tuple_spec(value):
+        yield value
+    elif _is_dataframe(value):
+        for dtype in value.dtypes:
+            yield from _input_values(dtype)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _input_values(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _input_values(item)
+    else:
+        yield value
+
+
 def describe_conversion(
-    library: str, model: Any, args: Any, kwargs: Dict[str, Any]
+    library: str,
+    model: Any,
+    args: Any,
+    kwargs: Dict[str, Any],
+    input_kwargs: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, str]:
     """
     Describes a conversion with short strings.
@@ -222,14 +288,10 @@ def describe_conversion(
         ``options``.
     """
     dtype, provider = "", ""
-    flat = list(args.values()) if isinstance(args, dict) else args
-    flat = flat if isinstance(flat, (list, tuple)) else [flat]
-    for arg in flat:
-        if isinstance(arg, np.dtype) or (isinstance(arg, type) and issubclass(arg, np.generic)):
-            name = np.dtype(arg).name
-        elif hasattr(arg, "dtype"):
-            name = str(arg.dtype).removeprefix("torch.").removeprefix("tf.")
-        else:
+    inputs = [*_input_values(args), *_input_values(input_kwargs or {})]
+    for arg in inputs:
+        name = _input_dtype(arg)
+        if name is None:
             continue
         if not dtype or name in _SHORT_DTYPES:
             dtype = _SHORT_DTYPES.get(name, name)
@@ -238,8 +300,12 @@ def describe_conversion(
             provider = device_type
         if name in _SHORT_DTYPES:
             break
-    if isinstance(model, str):
+    if library == "sql" and isinstance(model, str):
         model_id = "query"
+    elif isinstance(model, str):
+        model_id = model
+    elif isinstance(model, os.PathLike):
+        model_id = os.fspath(model)
     elif inspect.isfunction(model):
         model_id = model.__name__
     else:
@@ -279,11 +345,24 @@ def record_conversion(library: str) -> Callable[[_F], _F]:
         @functools.wraps(fct)
         def wrapper(*args, **kwargs):
             if CONVERSION_LISTENERS and _CONVERSION_DEPTH[0] == 0:
+                bound = inspect.signature(fct).bind_partial(*args, **kwargs)
+                parameters = inspect.signature(fct).parameters
+                bound_arguments = bound.arguments
+                input_kwargs = bound_arguments.get("kwargs")
+                options = {
+                    key: value
+                    for key, value in bound_arguments.items()
+                    if key not in {model_name, args_name, "kwargs"}
+                }
+                for parameter in parameters.values():
+                    if parameter.kind == inspect.Parameter.VAR_KEYWORD:
+                        options.update(bound_arguments.get(parameter.name, {}))
                 description = describe_conversion(
                     library,
-                    args[0] if args else kwargs.get(model_name),
-                    args[1] if len(args) > 1 else kwargs.get(args_name, ()),
-                    {k: v for k, v in kwargs.items() if k not in {model_name, args_name}},
+                    bound_arguments.get(model_name),
+                    bound_arguments.get(args_name, ()),
+                    options,
+                    input_kwargs if isinstance(input_kwargs, dict) else None,
                 )
                 for listener in CONVERSION_LISTENERS:
                     listener(description)

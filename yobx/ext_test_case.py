@@ -1504,13 +1504,14 @@ class ExtTestCase(unittest.TestCase):
         )
 
     def _make_report_rows(self, status: str) -> List[Dict[str, str]]:
-        info = {**type(self).report_info, **self.__dict__.get("_report_info", {})}
+        default_info = dict(type(self).report_info)
+        current_info = self.__dict__.get("_report_info", {})
         match = _PRECISION_REPORT_PATTERN.search(self._testMethodName)
         conversions = []
         for conversion in self.__dict__.get("_report_conversions", []):
             if conversion not in conversions:
                 conversions.append(conversion)
-        if not info and match is None and not conversions:
+        if not default_info and not current_info and match is None and not conversions:
             return []
         module_name = type(self).__module__
         module = sys.modules.get(module_name)
@@ -1521,15 +1522,19 @@ class ExtTestCase(unittest.TestCase):
         common = {
             "date": precision_report_date(),
             "commit": get_git_commit(os.path.dirname(os.path.abspath(module_file or "."))),
-            "scenario": info.get("scenario", name.removeprefix("test_")),
             "status": status,
         }
         rows = []
         for conversion in conversions or [{}]:
+            info = {
+                **default_info,
+                **conversion.get("_report_info", current_info if not conversions else {}),
+            }
             model_id = getattr(module, "MODEL_NAME", None) or conversion.get("model_id", "")
             rows.append(
                 {
                     **common,
+                    "scenario": info.get("scenario", name.removeprefix("test_")),
                     "library": info.get(
                         "library",
                         conversion.get("library")
@@ -1548,9 +1553,13 @@ class ExtTestCase(unittest.TestCase):
             )
         return rows
 
+    def _record_report_conversion(self, conversion: Dict[str, str]) -> None:
+        """Records the conversion together with the annotations active at that point."""
+        self._report_conversions.append({**conversion, "_report_info": dict(self._report_info)})
+
     def run(self, result=None):
         self._report_info: Dict[str, str] = {}
-        self._report_conversions: List[Dict[str, str]] = []
+        self._report_conversions: List[Dict[str, Any]] = []
         filename = os.environ.get(PRECISION_REPORT_ENV)
         if not filename:
             return super().run(result)
@@ -1567,12 +1576,11 @@ class ExtTestCase(unittest.TestCase):
         from .helpers.to_onnx_helper import CONVERSION_LISTENERS
 
         recorder = PrecisionReportResult(result)
-        listener = self._report_conversions.append
-        CONVERSION_LISTENERS.append(listener)
+        CONVERSION_LISTENERS.append(self._record_report_conversion)
         try:
             super().run(recorder)
         finally:
-            CONVERSION_LISTENERS.remove(listener)
+            CONVERSION_LISTENERS.remove(self._record_report_conversion)
         if recorder.status is not None:
             rows = self._make_report_rows(recorder.status)
             if rows:
