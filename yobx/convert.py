@@ -12,6 +12,8 @@ from typing import Any, Dict, Optional, Sequence, Union
 #: Default ONNX opset version targeted by all converters, supported by ONNX Runtime 1.32.
 DEFAULT_TARGET_OPSET = 28
 
+_SKTIME_MLP_REGRESSOR = ("sktime.regression.deep_learning.mlp", "MLPRegressor")
+
 
 def guess_export(
     filename: Union[str, os.PathLike],
@@ -70,6 +72,7 @@ def guess_export(
             ("sklearn.base", "BaseEstimator"),
             ("tensorflow", "Module"),
             ("polars", "LazyFrame"),
+            _SKTIME_MLP_REGRESSOR,
         ):
             module = sys.modules.get(module_name)
             if module is not None and isinstance(value, getattr(module, class_name, ())):
@@ -122,7 +125,7 @@ def guess_export(
 
     # Early validation: mapping-style args are only supported for the SQL/DataFrame-style
     # backends (SQL string, polars LazyFrame, or a tracing callable). For framework
-    # instances (torch/sklearn/tensorflow) or LiteRT/TFLite models, require tuple/list.
+    # instances or LiteRT/TFLite models, require tuple/list.
     if isinstance(args, dict):
         allow_mapping_args = False
 
@@ -145,6 +148,7 @@ def guess_export(
             ("torch.nn", "Module"),
             ("sklearn.base", "BaseEstimator"),
             ("tensorflow", "Module"),
+            _SKTIME_MLP_REGRESSOR,
         ):
             module = sys.modules.get(module_name)
             if module is not None and isinstance(model, getattr(module, class_name, ())):
@@ -205,6 +209,11 @@ def to_onnx(
       :class:`tensorflow.Module` (including Keras models and layers).
       Delegates to :func:`yobx.tensorflow.to_onnx`.  Extra *kwargs* include
       ``builder_cls``, ``extra_converters``, …
+    * **sktime** — when *model* is a fitted
+      ``sktime.regression.deep_learning.mlp.MLPRegressor``. Uses the TensorFlow
+      converter with the same options. Pass one example array in *args* with
+      shape ``(n_instances, n_channels, series_length)``; the graph returns a
+      one-dimensional array of predictions, like ``model.predict``.
     * **LiteRT / TFLite** — when *model* is :class:`bytes` (raw flatbuffer)
       or a :class:`str` / :class:`os.PathLike` whose path ends with
       ``".tflite"``.  Delegates to :func:`yobx.litert.to_onnx`.  Extra
@@ -227,7 +236,7 @@ def to_onnx(
         ``.pickle`` path is loaded as a Python pickle before dispatch.
     :param args: input arguments passed to the selected converter.
         For torch this is a sequence of :class:`torch.Tensor` objects.
-        For sklearn / tensorflow / litert this is a tuple of
+        For sklearn / tensorflow / sktime / litert this is a tuple of
         :class:`numpy.ndarray` objects.
         For SQL / DataFrame this is a ``{column: dtype}`` mapping or a
         :class:`numpy.ndarray` (numpy-function tracing).
@@ -241,7 +250,7 @@ def to_onnx(
           dict mapping input names to per-axis ``torch.export.Dim``
           objects, or a tuple with one entry per input.  ``None`` means
           *no* dynamic dimensions (all shapes are fixed).
-        * **sklearn / tensorflow / litert** — a tuple of
+        * **sklearn / tensorflow / sktime / litert** — a tuple of
           ``{axis: dim_name}`` dicts, one per input.  ``None`` means axis
           **0 is treated as dynamic** (batch dimension) for every input,
           while all other axes remain static.
@@ -387,6 +396,25 @@ def to_onnx(
 
         kwargs["builder_cls"] = OnnxLightGraphBuilder
 
+    module_name, class_name = _SKTIME_MLP_REGRESSOR
+    sktime_mlp = sys.modules.get(module_name)
+    if sktime_mlp is not None and isinstance(model, getattr(sktime_mlp, class_name, ())):
+        model.check_is_fitted()
+        if not isinstance(args, (tuple, list)) or len(args) != 1:
+            raise ValueError("sktime MLPRegressor export expects one input in args, e.g. (X,).")
+
+        import tensorflow as tf
+
+        from .tensorflow import to_onnx as tf_to_onnx
+
+        fitted_model = model.model_
+
+        def predict(x):
+            """Matches sktime's channel-first input and one-dimensional output."""
+            return tf.squeeze(fitted_model(tf.transpose(x, (0, 2, 1)), training=False), axis=-1)
+
+        return tf_to_onnx(predict, args, **common, **kwargs)
+
     # ------------------------------------------------------------------ #
     # 2. scikit-learn BaseEstimator                                       #
     # ------------------------------------------------------------------ #
@@ -446,7 +474,7 @@ def to_onnx(
     raise TypeError(
         f"to_onnx: unsupported model type {type(model)!r}. "
         "Supported types: torch.nn.Module, sklearn.base.BaseEstimator, "
-        "tensorflow.Module, bytes (TFLite flatbuffer), "
+        "tensorflow.Module, sktime MLPRegressor, bytes (TFLite flatbuffer), "
         "str / os.PathLike (SQL query or .tflite path), "
         "callable (DataFrame-tracing function or numpy function), "
         "polars.LazyFrame."
