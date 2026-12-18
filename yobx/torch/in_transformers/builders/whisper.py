@@ -108,6 +108,10 @@ class WhisperEncoderBlockBuilder(_WhisperBlockBuilder):
     def build(self) -> None:
         """Appends the convolutions, every encoder layer and the cross-attention projections."""
         g = self.builder
+        if self.torch_dtype == torch.bfloat16 and g.main_opset < 22:
+            raise NotImplementedError(
+                "Whisper bfloat16 encoder block export requires ONNX opset 22 or newer."
+            )
         model = cast(WhisperForConditionalGeneration, self.model)
         config = model.config
         encoder = model.model.encoder
