@@ -3,6 +3,9 @@ The module contains the main class ``ExtTestCase`` which adds
 specific functionalities to this project.
 """
 
+import csv
+import datetime
+import functools
 import glob
 import importlib.metadata
 import itertools
@@ -10,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import subprocess
 import sys
 import unittest
 import warnings
@@ -1324,6 +1328,130 @@ def statistics_on_file(filename: str) -> Dict[str, Union[int, float, str]]:
     return stat
 
 
+PRECISION_REPORT_ENV = "YOBX_PRECISION_REPORT"
+"""
+Environment variable defining the CSV file :class:`ExtTestCase` appends
+a row to for every test calling :meth:`ExtTestCase.add_report_info`
+or whose name contains ``<dtype>_<provider>``.
+"""
+PRECISION_REPORT_DTYPES = ["fp32", "fp16", "bf16", "int8", "int4", "int2"]
+PRECISION_REPORT_PROVIDERS = ["cpu", "cuda"]
+PRECISION_REPORT_COLUMNS = [
+    "date",
+    "commit",
+    "library",
+    "model-id",
+    "scenario",
+    "dtype",
+    "provider",
+    "options",
+    "status",
+]
+_PRECISION_REPORT_PATTERN = re.compile(
+    rf"_({'|'.join(PRECISION_REPORT_DTYPES)})_({'|'.join(PRECISION_REPORT_PROVIDERS)})(?=_|$)"
+)
+_PRECISION_REPORT_PRIORITY = {"skipped": 0, "passed": 1, "failed": 2}
+
+
+@functools.cache
+def get_git_commit(path: str) -> str:
+    """
+    Returns the commit hash of the git repository containing *path*.
+
+    Returns:
+        The commit hash or an empty string if it cannot be determined.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=path, capture_output=True, text=True, check=True
+        )
+    except (FileNotFoundError, NotADirectoryError, subprocess.CalledProcessError):
+        return ""
+    return result.stdout.strip()
+
+
+@functools.cache
+def precision_report_date() -> str:
+    """
+    Returns the date of the current process, shared by all rows it writes.
+
+    Returns:
+        The date in ISO format.
+    """
+    return datetime.datetime.now().isoformat(timespec="seconds")
+
+
+def append_precision_report(filename: str, rows: List[Dict[str, str]]):
+    """
+    Appends rows to the CSV precision report, writes the header if the file is empty.
+
+    :param filename: CSV file
+    :param rows: rows, every row is a dictionary indexed by ``PRECISION_REPORT_COLUMNS``
+    """
+    write_header = not os.path.exists(filename) or os.path.getsize(filename) == 0
+    with open(filename, "a", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=PRECISION_REPORT_COLUMNS, restval="")
+        if write_header:
+            writer.writeheader()
+        writer.writerows(rows)
+
+
+class PrecisionReportResult:
+    """
+    Wraps a :class:`unittest.TestResult` and records the status of one test.
+
+    :param result: wrapped result
+    """
+
+    def __init__(self, result: Any):
+        self.result = result
+        self.status: Optional[str] = None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.result, name)
+
+    def _set_status(self, status: str):
+        if (
+            self.status is None
+            or _PRECISION_REPORT_PRIORITY[status] > _PRECISION_REPORT_PRIORITY[self.status]
+        ):
+            self.status = status
+
+    def _forward(self, name: str, *args):
+        method = getattr(self.result, name, None)
+        if method is not None:
+            method(*args)
+
+    def addSuccess(self, test):
+        self._set_status("passed")
+        self._forward("addSuccess", test)
+
+    def addFailure(self, test, err):
+        self._set_status("failed")
+        self._forward("addFailure", test, err)
+
+    def addError(self, test, err):
+        self._set_status("failed")
+        self._forward("addError", test, err)
+
+    def addSkip(self, test, reason):
+        self._set_status("skipped")
+        self._forward("addSkip", test, reason)
+
+    def addExpectedFailure(self, test, err):
+        self._set_status("passed")
+        self._forward("addExpectedFailure", test, err)
+
+    def addUnexpectedSuccess(self, test):
+        self._set_status("failed")
+        self._forward("addUnexpectedSuccess", test)
+
+    def addSubTest(self, test, subtest, err):
+        if err is not None:
+            self._set_status("failed")
+        self._forward("addSubTest", test, subtest, err)
+
+
 class ExtTestCase(unittest.TestCase):
     """
     Inherits from :class:`unittest.TestCase` and adds specific comprison
@@ -1331,6 +1459,93 @@ class ExtTestCase(unittest.TestCase):
     """
 
     _warns: List[Tuple[str, int, Warning]] = []
+    report_info: Dict[str, str] = {}
+    """
+    Default values for :meth:`add_report_info`, a subclass can override them,
+    they are also used when a test is skipped before it calls the method.
+    """
+
+    def add_report_info(
+        self,
+        library: Optional[str] = None,
+        model_id: Optional[str] = None,
+        scenario: Optional[str] = None,
+        dtype: Optional[str] = None,
+        provider: Optional[str] = None,
+        options: Optional[Union[str, Dict[str, Any]]] = None,
+    ):
+        """
+        Adds information to the row the test appends to the CSV file defined by
+        the environment variable :data:`PRECISION_REPORT_ENV`.
+        The status of the test completes the row.
+        Unspecified values are inferred from the test name and module.
+
+        :param library: converted library or export method (``"torch-block"``, ``"sklearn"``)
+        :param model_id: model id, defaults to the module attribute ``MODEL_NAME``
+        :param scenario: scenario, defaults to the test name
+        :param dtype: precision (``"fp32"``, ``"int4"``)
+        :param provider: provider (``"cpu"``, ``"cuda"``)
+        :param options: options, a dictionary is stored as ``key=value;key=value``
+        """
+        if isinstance(options, dict):
+            options = ";".join(f"{k}={v}" for k, v in sorted(options.items()))
+        values = dict(
+            library=library,
+            model_id=model_id,
+            scenario=scenario,
+            dtype=dtype,
+            provider=provider,
+            options=options,
+        )
+        self.__dict__.setdefault("_report_info", {}).update(
+            {k: v for k, v in values.items() if v is not None}
+        )
+
+    def _make_report_row(self, status: str) -> Optional[Dict[str, str]]:
+        info = {**type(self).report_info, **self.__dict__.get("_report_info", {})}
+        match = _PRECISION_REPORT_PATTERN.search(self._testMethodName)
+        if not info and match is None:
+            return None
+        module_name = type(self).__module__
+        module = sys.modules.get(module_name)
+        module_file = getattr(module, "__file__", None)
+        name = self._testMethodName
+        if match is not None:
+            name = _PRECISION_REPORT_PATTERN.sub("", name, count=1)
+        return {
+            "date": precision_report_date(),
+            "commit": get_git_commit(os.path.dirname(os.path.abspath(module_file or "."))),
+            "library": info.get("library", ".".join(module_name.split(".")[1:-1]) or module_name),
+            "model-id": info.get("model_id", getattr(module, "MODEL_NAME", "")),
+            "scenario": info.get("scenario", name.removeprefix("test_")),
+            "dtype": info.get("dtype", match.group(1) if match else ""),
+            "provider": info.get("provider", match.group(2) if match else ""),
+            "options": info.get("options", ""),
+            "status": status,
+        }
+
+    def run(self, result=None):
+        self._report_info: Dict[str, str] = {}
+        filename = os.environ.get(PRECISION_REPORT_ENV)
+        if not filename:
+            return super().run(result)
+        if result is None:
+            result = self.defaultTestResult()
+            start_test_run = getattr(result, "startTestRun", None)
+            if start_test_run is not None:
+                start_test_run()
+            self.run(result)
+            stop_test_run = getattr(result, "stopTestRun", None)
+            if stop_test_run is not None:
+                stop_test_run()
+            return result
+        recorder = PrecisionReportResult(result)
+        super().run(recorder)
+        if recorder.status is not None:
+            row = self._make_report_row(recorder.status)
+            if row is not None:
+                append_precision_report(filename, [row])
+        return result
 
     def shortDescription(self):
         # To remove annoying display on the screen every time verbosity is enabled.

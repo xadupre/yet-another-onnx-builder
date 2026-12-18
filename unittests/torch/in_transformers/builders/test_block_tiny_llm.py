@@ -81,6 +81,8 @@ def _export_dtype(precision, provider):
 @requires_transformers("5.24")
 @requires_onnx_light("0.2.14")
 class TestBlockTinyLLM(ExtTestCase):
+    report_info = dict(library="torch-block", options="contrib_ops=False")
+
     def make_session(self, proto):
         """Returns an onnx-light evaluator."""
         from onnx_light.onnx.reference import ReferenceEvaluator
@@ -91,6 +93,9 @@ class TestBlockTinyLLM(ExtTestCase):
         """Exports *model* with the block strategy for *precision*."""
         from yobx.torch import ExportOptions, to_onnx
 
+        self.add_report_info(
+            dtype=precision, provider=provider, options=dict(contrib_ops=contrib_ops)
+        )
         exported = copy.deepcopy(model).to(_export_dtype(precision, provider))
         return to_onnx(
             exported,
