@@ -176,7 +176,12 @@ class Gemma3VisionBlockBuilder(_Gemma3BlockBuilder):
         x = g.op.Reshape(
             g.op.Transpose(x, perm=[0, 2, 1]), np.array([0, hidden, side, side], dtype=np.int64)
         )
+        # Torch accumulates half-precision pooling in float32 and rounds once.
+        if self.dtype != TensorProto.FLOAT:
+            x = g.op.Cast(x, to=TensorProto.FLOAT)
         x = g.op.AveragePool(x, kernel_shape=[kernel, kernel], strides=[kernel, kernel])
+        if self.dtype != TensorProto.FLOAT:
+            x = g.op.Cast(x, to=self.dtype)
         x = cast(
             str,
             g.op.Transpose(

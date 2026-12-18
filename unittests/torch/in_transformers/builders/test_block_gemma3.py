@@ -97,9 +97,14 @@ class TestBlockGemma3(ExtTestCase):
         }
 
     def common_forward(self, model, quantization, atol, rtol, target_opset=None):
+        import ml_dtypes
         import torch
 
-        np_dtype = {torch.float32: np.float32, torch.float16: np.float16}[model.dtype]
+        np_dtype = {
+            torch.float32: np.float32,
+            torch.float16: np.float16,
+            torch.bfloat16: ml_dtypes.bfloat16,
+        }[model.dtype]
         config = model.config
         size = config.vision_config.image_size
         pixels = np.random.default_rng(0).standard_normal((2, 3, size, size)).astype(np_dtype)
@@ -108,7 +113,9 @@ class TestBlockGemma3(ExtTestCase):
         self.assertEqual(features.shape, (2, config.mm_tokens_per_image, 32))
         reference = copy.deepcopy(model).float()
         with torch.no_grad():
-            expected = reference.model.get_image_features(torch.from_numpy(pixels).float())
+            expected = reference.model.get_image_features(
+                torch.from_numpy(pixels.astype(np.float32))
+            )
         np.testing.assert_allclose(
             expected.pooler_output.numpy(), features.astype(np.float32), atol=atol, rtol=rtol
         )
@@ -127,7 +134,7 @@ class TestBlockGemma3(ExtTestCase):
         with torch.no_grad():
             prefill = reference(
                 input_ids=torch.from_numpy(input_ids),
-                pixel_values=torch.from_numpy(pixels).float(),
+                pixel_values=torch.from_numpy(pixels.astype(np.float32)),
                 token_type_ids=torch.from_numpy((input_ids == IMAGE_TOKEN).astype(np.int64)),
                 use_cache=True,
             )
@@ -185,6 +192,19 @@ class TestBlockGemma3(ExtTestCase):
         import torch
 
         self.common_forward(_make_model(torch.float16), None, atol=2e-2, rtol=1e-1)
+
+    def test_gemma3_bf16_opset22(self):
+        import torch
+
+        self.common_forward(
+            _make_model(torch.bfloat16), None, atol=5e-2, rtol=1e-1, target_opset=22
+        )
+
+    def test_gemma3_bf16_vision_requires_opset22(self):
+        import torch
+
+        with self.assertRaisesRegex(NotImplementedError, "opset 22"):
+            self.export(_make_model(torch.bfloat16), "vision", target_opset=18)
 
     def test_gemma3_int8(self):
         import torch
