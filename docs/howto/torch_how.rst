@@ -161,8 +161,9 @@ You can also use :class:`~yobx.torch.in_transformers.YobxOnnxExporter` directly:
 How to build an ONNX decoder without tracing
 --------------------------------------------
 
-``strategy="block"`` accepts an evaluation-mode ``LlamaForCausalLM`` with
-default RoPE and SiLU, such as ``arnir0/Tiny-LLM``. It reads the loaded weights
+``strategy="block"`` accepts an evaluation-mode ``LlamaForCausalLM`` or
+``Qwen3ForCausalLM`` with full attention, default RoPE and SiLU, such as
+``arnir0/Tiny-LLM`` or ``Qwen/Qwen3-0.6B``. It reads the loaded weights
 and constructs the decoder block by block. It takes no example inputs or
 ``dynamic_shapes``.
 
@@ -179,9 +180,12 @@ minimum number of elements in an external tensor (default: 1024).
 
 If you are starting from a checkpoint rather than a loaded PyTorch model, use
 :func:`~yobx.torch.in_transformers.builders.build_block_checkpoint` directly.
-Without quantization, it references weights in the original Safetensors
-files and emits no companion data file. The shards must be in the directory
-containing the ONNX file or in a subdirectory. This is also the path used by
+Without quantization, it builds the graph from model and Safetensors metadata
+without loading the weight tensors into memory. The graph references the
+original shards rather than writing a companion data file. Local shards must
+be in the directory containing the ONNX file or in a subdirectory. For a Hub
+model ID, shards are downloaded into ``.yobx-checkpoints`` beneath the output
+directory if the usual Hub cache is outside it. This is also the path used by
 ``yobx export --format transformers``.
 
 The decoder takes INT64 ``input_ids``, ``attention_mask`` and ``position_ids``
@@ -192,9 +196,9 @@ Use zero-length past tensors for prefill. The graph returns ``logits`` and
 each present tensor back in on the next step.
 
 The model dtype (float32, float16 or bfloat16) gives the activation type.
-Every architecture has its own builder in
+The architecture-specific builders in
 :mod:`yobx.torch.in_transformers.builders`, derived from
-:class:`~yobx.torch.in_transformers.builders.base.BlockBuilder`, which appends
+:class:`~yobx.torch.in_transformers.builders.base.BlockBuilder`, append
 the model to an existing :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 To quantize the linear weights to int2, int4 or int8 (symmetric, block size 32),
 set ``block_quantization`` in the export options. The token embedding,

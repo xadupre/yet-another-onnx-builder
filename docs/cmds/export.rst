@@ -238,23 +238,23 @@ Transformers checkpoints
 ++++++++++++++++++++++++
 
 **With a KV cache**: pass ``--format transformers`` with a Hugging Face model
-ID or a local checkpoint directory. This selects ``--strategy block`` by
-default. It builds the decoder directly and adds past keys and values as
-inputs and present keys and values as outputs. For the first pass, feed
+ID or a local checkpoint directory for Llama or Qwen3. This selects
+``--strategy block`` by default. It builds the decoder directly and adds past
+keys and values as inputs and present keys and values as outputs. For the first pass, feed
 zero-length past tensors; on subsequent passes, feed back the present tensors.
 
 Without quantization, the ONNX initializers reference byte ranges in the
-original Safetensors files. No weight file is copied or generated. The graph
-applies transposes and any ``--dtype`` conversion at runtime. Put the ONNX
-file in the checkpoint directory or a parent directory: ONNX external data
-must use relative paths within that directory. Keep the original shards at
-those paths. If the Hugging Face cache is elsewhere, download the checkpoint
-into the output tree first:
+original Safetensors files without loading the weight tensors into memory.
+The graph applies transposes and any ``--dtype`` conversion at runtime. For a
+local checkpoint, put the ONNX file in the checkpoint directory or a parent
+directory: ONNX external data must use relative paths within that directory.
+For a Hub model ID, the export downloads weights into ``.yobx-checkpoints``
+under the ONNX output directory if the usual Hub cache is outside it. Keep the
+referenced files with the ONNX model:
 
 .. code-block:: bash
 
-    hf download arnir0/Tiny-LLM --local-dir ./checkpoint
-    python -m yobx export ./checkpoint --format transformers --strategy block --dtype float16 -o decoder-fp16.onnx
+    python -m yobx export Qwen/Qwen3-0.6B --format transformers --dtype bfloat16 -o decoder.onnx
 
 If you already have a complete Llama module saved with ``torch.save(model, "decoder.pt")``,
 ``block`` derives the input names and shapes from that module. Omit sample-input options:

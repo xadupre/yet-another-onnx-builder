@@ -1,7 +1,7 @@
 """
 Builds causal language models block by block, without tracing, like
-mbext (``modelbuilder``) does. Every architecture has its own builder
-deriving from :class:`BlockBuilder`; it appends the model to an existing
+mbext (``modelbuilder``) does. Each supported architecture is registered with a
+builder deriving from :class:`BlockBuilder`; it appends the model to an existing
 :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 """
 
@@ -20,7 +20,10 @@ from .quantization import (
     quantize_matmul_nbits,
 )
 
-BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {"LlamaForCausalLM": LlamaBlockBuilder}
+BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {
+    "LlamaForCausalLM": LlamaBlockBuilder,
+    "Qwen3ForCausalLM": LlamaBlockBuilder,
+}
 
 
 def get_block_builder_class(model: torch.nn.Module) -> Type[BlockBuilder]:
