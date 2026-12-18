@@ -217,6 +217,24 @@ For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
 arguments are ``quantization`` and ``contrib_ops``.
 
+Whisper (:class:`transformers.WhisperForConditionalGeneration`) is exported as
+two graphs selected with ``block_component``. The encoder takes
+``input_features`` and returns ``encoder_hidden_states`` and the
+cross-attention keys and values ``cross_key_values.<layer>.key`` /
+``cross_key_values.<layer>.value``. The decoder takes the same inputs as the
+Llama decoder plus these cross-attention tensors, which stay unchanged during
+generation:
+
+.. code-block:: python
+
+    encoder, decoder = (
+        to_onnx(
+            model.eval(),
+            export_options=ExportOptions(strategy="block", block_component=component),
+        )
+        for component in ("encoder", "decoder")
+    )
+
 From a shell, export Tiny-LLM in float16 without quantization:
 
 .. code-block:: bash

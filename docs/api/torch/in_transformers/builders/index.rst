@@ -11,3 +11,4 @@ yobx.torch.in_transformers.builders
     base
     llama
     quantization
+    whisper

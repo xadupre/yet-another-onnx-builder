@@ -1027,7 +1027,7 @@ def _to_onnx_via_blocks(
     external_threshold: int,
     return_optimize_report: bool,
 ) -> ExportArtifact:
-    """Builds and exports a supported Transformer decoder without tracing."""
+    """Builds and exports a supported Transformer model without tracing."""
     from ..in_transformers.builders import build_block_model
 
     return build_block_model(
@@ -1035,6 +1035,7 @@ def _to_onnx_via_blocks(
         builder,
         quantization=export_options.block_quantization,
         contrib_ops=export_options.block_contrib_ops,
+        component=export_options.block_component,
         optimize=optimize,
         inline=inline,
         large_model=large_model,
