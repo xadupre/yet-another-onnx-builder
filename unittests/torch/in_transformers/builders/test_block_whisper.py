@@ -49,11 +49,12 @@ class TestBlockWhisper(ExtTestCase):
 
         return ReferenceEvaluator(proto)
 
-    def export(self, model, component, quantization=None):
+    def export(self, model, component, quantization=None, target_opset=None):
         from yobx.torch import ExportOptions, to_onnx
 
         return to_onnx(
             model,
+            target_opset=target_opset,
             export_options=ExportOptions(
                 strategy="block",
                 block_component=component,
@@ -62,8 +63,8 @@ class TestBlockWhisper(ExtTestCase):
             ),
         ).get_proto()
 
-    def run_encoder(self, model, features, quantization=None):
-        sess = self.make_session(self.export(model, "encoder", quantization))
+    def run_encoder(self, model, features, quantization=None, target_opset=None):
+        sess = self.make_session(self.export(model, "encoder", quantization, target_opset))
         return dict(zip(sess.output_names, sess.run(None, {"input_features": features})))
 
     def empty_cache(self, model, batch, np_dtype):
@@ -76,7 +77,7 @@ class TestBlockWhisper(ExtTestCase):
             for kind in ("key", "value")
         }
 
-    def common_forward(self, model, quantization, atol, rtol):
+    def common_forward(self, model, quantization, atol, rtol, target_opset=None):
         import torch
 
         np_dtype = {torch.float32: np.float32, torch.float16: np.float16}[model.dtype]
@@ -86,7 +87,7 @@ class TestBlockWhisper(ExtTestCase):
             .standard_normal((2, config.num_mel_bins, 2 * config.max_source_positions))
             .astype(np_dtype)
         )
-        encoded = self.run_encoder(model, features, quantization)
+        encoded = self.run_encoder(model, features, quantization, target_opset)
         reference = copy.deepcopy(model).float()
         with torch.no_grad():
             expected = reference.model.encoder(torch.from_numpy(features).float())
@@ -107,7 +108,7 @@ class TestBlockWhisper(ExtTestCase):
                 rtol=rtol,
             )
 
-        sess = self.make_session(self.export(model, "decoder", quantization))
+        sess = self.make_session(self.export(model, "decoder", quantization, target_opset))
         cross = {k: v for k, v in encoded.items() if k.startswith("cross_key_values")}
         input_ids = np.array([[1, 5, 7], [1, 9, 11]], dtype=np.int64)
         feed = {
@@ -158,6 +159,30 @@ class TestBlockWhisper(ExtTestCase):
         import torch
 
         self.common_forward(_make_model(torch.float16), None, atol=2e-2, rtol=1e-1)
+
+    def test_whisper_gelu_erf_opset18(self):
+        import torch
+
+        for component in ("encoder", "decoder"):
+            with self.subTest(component=component):
+                proto = self.export(_make_model(torch.float32), component, target_opset=18)
+                op_types = {node.op_type for node in proto.graph.node}
+                self.assertIn("Erf", op_types)
+                self.assertNotIn("Gelu", op_types)
+
+    def test_whisper_fp32_opset18(self):
+        import torch
+
+        self.common_forward(
+            _make_model(torch.float32), None, atol=1e-4, rtol=1e-3, target_opset=18
+        )
+
+    def test_whisper_fp16_opset18(self):
+        import torch
+
+        self.common_forward(
+            _make_model(torch.float16), None, atol=2e-2, rtol=1e-1, target_opset=18
+        )
 
     def test_whisper_int8(self):
         import torch
