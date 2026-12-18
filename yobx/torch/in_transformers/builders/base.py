@@ -213,26 +213,45 @@ class BlockBuilder:
             str, g.op.Cast(norm, to=self.dtype) if self.dtype != TensorProto.FLOAT else norm
         )
 
-    def gelu(self, x: str) -> str:
+    def gelu(self, x: str, approximate: str = "none") -> str:
         """
-        Appends the exact GELU computed in float32, the ``Gelu`` operator if the
+        Appends the GELU computed in float32, the ``Gelu`` operator if the
         opset is >= 20, ``0.5 * x * (1 + erf(x / sqrt(2)))`` otherwise.
+
+        :param approximate: ``"none"`` for the exact GELU, ``"tanh"`` for
+            ``0.5 * x * (1 + tanh(sqrt(2 / pi) * (x + 0.044715 * x ** 3)))``
         """
+        if approximate not in ("none", "tanh"):
+            raise ValueError(f"Unexpected approximate={approximate!r}.")
         g = self.builder
         x32 = g.op.Cast(x, to=TensorProto.FLOAT) if self.dtype != TensorProto.FLOAT else x
         if g.main_opset >= 20:
-            y = g.op.Gelu(x32)
+            y = g.op.Gelu(x32, approximate=approximate)
         else:
-            erf = g.op.Erf(g.op.Mul(x32, np.array(2**-0.5, dtype=np.float32)))
+            if approximate == "tanh":
+                cube = g.op.Mul(g.op.Mul(x32, x32), x32)
+                inner = g.op.Add(x32, g.op.Mul(cube, np.array(0.044715, dtype=np.float32)))
+                inner = g.op.Mul(inner, np.array((2 / np.pi) ** 0.5, dtype=np.float32))
+                activation = g.op.Tanh(inner)
+            else:
+                activation = g.op.Erf(g.op.Mul(x32, np.array(2**-0.5, dtype=np.float32)))
             y = g.op.Mul(
                 g.op.Mul(x32, np.array(0.5, dtype=np.float32)),
-                g.op.Add(erf, np.array(1, dtype=np.float32)),
+                g.op.Add(activation, np.array(1, dtype=np.float32)),
             )
         return cast(str, g.op.Cast(y, to=self.dtype) if self.dtype != TensorProto.FLOAT else y)
 
-    def gelu_mlp(self, x: str, fc1: torch.nn.Linear, fc2: torch.nn.Linear, name: str) -> str:
-        """Appends ``fc2(gelu(fc1(x)))``."""
-        return self.linear(self.gelu(self.linear(x, fc1, f"{name}.fc1")), fc2, f"{name}.fc2")
+    def gelu_mlp(
+        self,
+        x: str,
+        fc1: torch.nn.Linear,
+        fc2: torch.nn.Linear,
+        name: str,
+        approximate: str = "none",
+    ) -> str:
+        """Appends ``fc2(gelu(fc1(x)))``, see :meth:`gelu` for *approximate*."""
+        h = self.gelu(self.linear(x, fc1, f"{name}.fc1"), approximate)
+        return self.linear(h, fc2, f"{name}.fc2")
 
     def rotary_embeddings(
         self, position_ids: str, inv_freq: torch.Tensor, scaling: float = 1.0
