@@ -407,9 +407,14 @@ class TorchOnnxLightGraphBuilder(OnnxLightGraphBuilder):
         raise TypeError(f"Unable to convert device {device!r} into an index.")
 
     def set_device(self, name, device, exc=True, keep_this_device=False):
-        """Records a Torch device with optional consistency validation."""
+        """Records a Torch device with optional consistency validation, or clears it with -2."""
         device = self._device_index(device)
-        if self.has_device(name) and self.get_device(name) != device and not keep_this_device:
+        if (
+            device != -2
+            and self.has_device(name)
+            and self.get_device(name) != device
+            and not keep_this_device
+        ):
             if exc:
                 raise ValueError(
                     f"Conflicting devices for {name!r}: {self.get_device(name)} and {device}."

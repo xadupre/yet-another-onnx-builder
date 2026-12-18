@@ -346,7 +346,6 @@ class OnnxLightGraphBuilder:
         self.optimization_options = optimization_options or OnnxLightOptimizationOptions()
         self.convert_options = convert_options or DefaultConvertOptions()
         self.verbose = verbose
-        self._devices = {}
         self._function_descriptors = {}
         self._retained_function_keys: set[_FunctionKey] = set()
         self.op = OnnxLightGraphBuilderOpset(self)
@@ -1389,17 +1388,20 @@ class OnnxLightGraphBuilder:
 
     def has_device(self, name):
         """Returns whether explicit converter device metadata is available."""
-        return name in self._devices
+        return self._inner.has_device_annotation(name)
 
     def get_device(self, name):
         """Returns explicit converter device metadata."""
-        return self._devices[name]
+        return self._inner.get_device_annotation(name)
 
     def set_device(self, name, device):
-        """Records device metadata without changing native inference or execution."""
+        """Records CPU (-1) or GPU (nonnegative) metadata, or clears it with -2.
+
+        Converter annotations do not affect native placement or rewrites.
+        """
         if not isinstance(device, int):
             raise TypeError(f"Expected an integer device index, not {type(device)!r}.")
-        self._devices[name] = device
+        self._inner.set_device_annotation(name, device)
 
     def onnx_dtype_to_np_dtype(self, itype):
         """Returns the NumPy dtype through the native ONNX helper."""
