@@ -8,8 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Bumped the release version to `0.2.16`.
 - `ExportOptions(strategy="block")` builds Transformers
   `WhisperForConditionalGeneration` as an encoder graph and a decoder graph
-  selected with `block_component`; the encoder also returns the
-  cross-attention keys and values consumed by the decoder.
+  selected with `block_component`; the encoder accepts audio shorter than
+  30 seconds and also returns the cross-attention keys and values consumed by
+  the decoder.
 
 ## [0.2.15] - 2026-12-18
 

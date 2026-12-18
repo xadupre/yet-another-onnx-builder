@@ -2,8 +2,10 @@
 Builds a :class:`transformers.WhisperForConditionalGeneration` (such as
 ``openai/whisper-tiny``) as two graphs: the audio encoder and the text decoder.
 
-The encoder takes ``input_features`` and returns ``encoder_hidden_states`` and
-the cross-attention keys and values ``cross_key_values.<i>.key`` /
+The encoder takes ``input_features`` with any number of frames up to the
+30 seconds Whisper was trained on (``2 * max_source_positions`` frames), which
+reduces the latency of streaming transcription. It returns
+``encoder_hidden_states`` and the cross-attention keys and values ``cross_key_values.<i>.key`` /
 ``cross_key_values.<i>.value`` of every decoder layer. The decoder takes INT64
 ``input_ids``, ``attention_mask`` and ``position_ids``, the self-attention
 cache ``past_key_values.<i>.key`` / ``past_key_values.<i>.value`` and the
@@ -109,8 +111,9 @@ class WhisperEncoderBlockBuilder(_WhisperBlockBuilder):
         model = cast(WhisperForConditionalGeneration, self.model)
         config = model.config
         encoder = model.model.encoder
-        frames = config.max_source_positions * encoder.conv1.stride[0] * encoder.conv2.stride[0]
-        g.make_tensor_input("input_features", self.dtype, ("batch", config.num_mel_bins, frames))
+        g.make_tensor_input(
+            "input_features", self.dtype, ("batch", config.num_mel_bins, "frames")
+        )
         x = "input_features"
         for conv_name in ("conv1", "conv2"):
             conv = getattr(encoder, conv_name)
@@ -127,15 +130,17 @@ class WhisperEncoderBlockBuilder(_WhisperBlockBuilder):
                     ),
                 )
             )
-        x = cast(
-            str,
-            g.op.Add(
-                g.op.Transpose(x, perm=[0, 2, 1]),
-                self.initializer(
-                    "encoder.embed_positions.weight", encoder.embed_positions.weight
-                ),
+        x = cast(str, g.op.Transpose(x, perm=[0, 2, 1]))
+        # Transformers requires 30 seconds, the positions are truncated to support shorter audio.
+        positions = g.op.Slice(
+            self.initializer("encoder.embed_positions.weight", encoder.embed_positions.weight),
+            np.array([0], dtype=np.int64),
+            g.op.Slice(
+                g.op.Shape(x), np.array([1], dtype=np.int64), np.array([2], dtype=np.int64)
             ),
+            np.array([0], dtype=np.int64),
         )
+        x = cast(str, g.op.Add(x, positions))
         for i, layer in enumerate(encoder.layers):
             name = f"encoder.layers.{i}"
             h = self.layer_norm(x, layer.self_attn_layer_norm, f"{name}.self_attn_layer_norm")
@@ -163,11 +168,9 @@ class WhisperEncoderBlockBuilder(_WhisperBlockBuilder):
         x = self.layer_norm(x, encoder.layer_norm, "encoder.layer_norm")
         g.op.Identity(x, outputs=["encoder_hidden_states"])
         g.make_tensor_output(
-            "encoder_hidden_states",
-            self.dtype,
-            ("batch", config.max_source_positions, config.d_model),
+            "encoder_hidden_states", self.dtype, ("batch", "encoder_sequence", config.d_model)
         )
-        shape = ("batch", self.heads, config.max_source_positions, self.head_dim)
+        shape = ("batch", self.heads, "encoder_sequence", self.head_dim)
         for i, layer in enumerate(model.model.decoder.layers):
             attn = layer.encoder_attn
             for kind, projection in (("key", attn.k_proj), ("value", attn.v_proj)):
@@ -191,8 +194,7 @@ class WhisperDecoderBlockBuilder(_WhisperBlockBuilder):
     def make_cross_inputs(self, num_layers: int) -> List[Tuple[str, str]]:
         """Declares the cross-attention keys and values computed by the encoder."""
         g = self.builder
-        config = cast(WhisperForConditionalGeneration, self.model).config
-        shape = ("batch", self.heads, config.max_source_positions, self.head_dim)
+        shape = ("batch", self.heads, "encoder_sequence", self.head_dim)
         cross = []
         for i in range(num_layers):
             names = (f"cross_key_values.{i}.key", f"cross_key_values.{i}.value")

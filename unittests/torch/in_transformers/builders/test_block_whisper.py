@@ -215,6 +215,56 @@ class TestBlockWhisper(ExtTestCase):
             )
         np.testing.assert_array_equal(expected.numpy(), tokens)
 
+    def test_whisper_short_audio(self):
+        """The encoder accepts fewer frames than the 30 seconds transformers requires."""
+        import torch
+        from transformers import WhisperForConditionalGeneration
+
+        model = _make_model()
+        config = model.config
+        frames = 10
+        features = (
+            np.random.default_rng(2)
+            .standard_normal((1, config.num_mel_bins, frames))
+            .astype(np.float32)
+        )
+        encoded = self.run_encoder(model, features)
+        self.assertEqual(encoded["encoder_hidden_states"].shape, (1, frames // 2, config.d_model))
+        self.assertEqual(
+            encoded["cross_key_values.0.key"].shape,
+            (1, config.decoder_attention_heads, frames // 2, 16),
+        )
+        short_config = copy.deepcopy(config)
+        short_config.max_source_positions = frames // 2
+        short = WhisperForConditionalGeneration(short_config).eval()
+        weights = model.state_dict()
+        name = "model.encoder.embed_positions.weight"
+        weights[name] = weights[name][: frames // 2]
+        short.load_state_dict(weights)
+        with torch.no_grad():
+            hidden = short.model.encoder(torch.from_numpy(features)).last_hidden_state
+        np.testing.assert_allclose(
+            hidden.numpy(), encoded["encoder_hidden_states"], atol=1e-4, rtol=1e-3
+        )
+
+        sess = self.make_session(self.export(model, "decoder"))
+        input_ids = np.array([[1, 5, 7]], dtype=np.int64)
+        (logits,) = sess.run(
+            ["logits"],
+            {
+                "input_ids": input_ids,
+                "attention_mask": np.ones((1, 3), dtype=np.int64),
+                "position_ids": np.arange(3, dtype=np.int64)[None],
+                **self.empty_cache(model, 1, np.float32),
+                **{k: v for k, v in encoded.items() if k.startswith("cross_key_values")},
+            },
+        )
+        with torch.no_grad():
+            expected = model(
+                encoder_outputs=(hidden,), decoder_input_ids=torch.from_numpy(input_ids)
+            ).logits
+        np.testing.assert_allclose(expected.numpy(), logits, atol=1e-4, rtol=1e-3)
+
     def test_whisper_requires_component(self):
         from yobx.torch.in_transformers.builders import build_block_model
 
