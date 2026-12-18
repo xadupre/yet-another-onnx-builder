@@ -10,12 +10,15 @@ import numpy as np
 
 from yobx.ext_test_case import ExtTestCase, requires_onnx_light, requires_transformers
 
+# Outside the vocabulary: transformers and the decoder gather token 0 instead.
 IMAGE_TOKEN = 100
 BOI_TOKEN = 93
 EOI_TOKEN = 94
 
 
-def _make_model(dtype=None, tie_word_embeddings=True, final_logit_softcapping=None):
+def _make_model(
+    dtype=None, tie_word_embeddings=True, final_logit_softcapping=None, image_token=IMAGE_TOKEN
+):
     import torch
     from transformers import Gemma3Config, Gemma3ForConditionalGeneration
 
@@ -47,7 +50,7 @@ def _make_model(dtype=None, tie_word_embeddings=True, final_logit_softcapping=No
         mm_tokens_per_image=4,
         boi_token_index=BOI_TOKEN,
         eoi_token_index=EOI_TOKEN,
-        image_token_index=IMAGE_TOKEN,
+        image_token_index=image_token,
         tie_word_embeddings=tie_word_embeddings,
     )
     torch.manual_seed(42)
@@ -60,9 +63,9 @@ def _make_model(dtype=None, tie_word_embeddings=True, final_logit_softcapping=No
     return model if dtype is None else model.to(dtype)
 
 
-def _prompt():
+def _prompt(image_token=IMAGE_TOKEN):
     """Returns two prompts, each with one image of four tokens."""
-    image = [BOI_TOKEN] + [IMAGE_TOKEN] * 4 + [EOI_TOKEN]
+    image = [BOI_TOKEN] + [image_token] * 4 + [EOI_TOKEN]
     return np.array([[2, 5, *image, 7, 8, 9], [2, *image, 11, 12, 13, 14]], dtype=np.int64)
 
 
@@ -122,7 +125,8 @@ class TestBlockGemma3(ExtTestCase):
         )
 
         sess = self.make_session(self.export(model, "decoder", quantization, target_opset))
-        input_ids = _prompt()
+        image_token = config.image_token_id
+        input_ids = _prompt(image_token)
         length = input_ids.shape[1]
         feed = {
             "input_ids": input_ids,
@@ -136,7 +140,7 @@ class TestBlockGemma3(ExtTestCase):
             prefill = reference(
                 input_ids=torch.from_numpy(input_ids),
                 pixel_values=torch.from_numpy(pixels.astype(np.float32)),
-                token_type_ids=torch.from_numpy((input_ids == IMAGE_TOKEN).astype(np.int64)),
+                token_type_ids=torch.from_numpy((input_ids == image_token).astype(np.int64)),
                 use_cache=True,
             )
         np.testing.assert_allclose(
@@ -206,6 +210,10 @@ class TestBlockGemma3(ExtTestCase):
 
         with self.assertRaisesRegex(NotImplementedError, "opset 22"):
             self.export(_make_model(torch.bfloat16), "vision", target_opset=18)
+
+    def test_gemma3_image_token_in_vocabulary(self):
+        """Real checkpoints use an image token inside the vocabulary."""
+        self.common_forward(_make_model(image_token=95), None, atol=1e-4, rtol=1e-3)
 
     def test_gemma3_int8(self):
         import torch
