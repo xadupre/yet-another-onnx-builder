@@ -14,4 +14,4 @@ def export_mlp_regressor(model, args, **kwargs):
         """Matches sktime's channel-first input and one-dimensional output."""
         return tf.squeeze(fitted_model(tf.transpose(x, (0, 2, 1)), training=False), axis=-1)
 
-    return to_onnx(predict, args, **kwargs)
+    return to_onnx(predict, (args[0],), **kwargs)
