@@ -89,6 +89,9 @@ or URL of the ``yobx`` wheel, keeping the extras in brackets.
     # scikit-survival support
     pip install ".[sksurv]"
 
+    # sktime TimeSeriesForestRegressor (no TensorFlow required)
+    pip install ".[sktime]"
+
 **Deep learning**
 
 .. code-block:: bash
@@ -98,6 +101,9 @@ or URL of the ``yobx`` wheel, keeping the extras in brackets.
 
     # TensorFlow / JAX export
     pip install ".[tensorflow]"
+
+    # sktime MLPRegressor (TensorFlow required for export)
+    pip install ".[sktime,tensorflow]"
 
     # JAX-only export
     pip install ".[jax]"
