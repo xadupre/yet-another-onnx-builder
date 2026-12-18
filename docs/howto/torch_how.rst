@@ -240,6 +240,25 @@ generation:
         for component in ("encoder", "decoder")
     )
 
+Gemma3 (:class:`transformers.Gemma3ForConditionalGeneration`) is exported as
+two graphs selected with ``block_component``. The vision graph takes
+``pixel_values`` and returns ``image_features``, the SigLIP image embeddings
+projected into the text embedding space. The decoder takes the same inputs as
+the Llama decoder plus ``image_features``: the embeddings of the image tokens are
+replaced by these rows and the tokens of the same image attend to each other
+bidirectionally. ``image_features`` stays unchanged during generation, every
+image of the prompt must be in the first call:
+
+.. code-block:: python
+
+    vision, decoder = (
+        to_onnx(
+            model.eval(),
+            export_options=ExportOptions(strategy="block", block_component=component),
+        )
+        for component in ("vision", "decoder")
+    )
+
 From a shell, export Tiny-LLM in float16 without quantization:
 
 .. code-block:: bash

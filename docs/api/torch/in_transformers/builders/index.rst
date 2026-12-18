@@ -9,6 +9,7 @@ yobx.torch.in_transformers.builders
     :caption: modules
 
     base
+    gemma3
     llama
     quantization
     whisper

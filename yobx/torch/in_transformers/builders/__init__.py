@@ -3,8 +3,9 @@ Builds Transformer models block by block, without tracing, like
 mbext (``modelbuilder``) does. Each supported architecture is registered with a
 builder deriving from :class:`BlockBuilder`; it appends the model to an existing
 :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
-Encoder-decoder models such as Whisper are exported as several graphs,
-one per component (``"encoder"``, ``"decoder"``).
+Models made of several graphs are exported one component at a time,
+``"encoder"`` and ``"decoder"`` for Whisper, ``"vision"`` and ``"decoder"``
+for Gemma3.
 """
 
 from typing import Dict, Optional, Type, Union
@@ -15,6 +16,7 @@ from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExportArtifact, ExtendedModelContainer
 from ._checkpoint import build_block_checkpoint
 from .base import BlockBuilder
+from .gemma3 import Gemma3DecoderBlockBuilder, Gemma3VisionBlockBuilder
 from .llama import LlamaBlockBuilder
 from .whisper import WhisperDecoderBlockBuilder, WhisperEncoderBlockBuilder
 from .quantization import (
@@ -30,10 +32,14 @@ BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {
 }
 
 BLOCK_COMPONENT_BUILDERS: Dict[str, Dict[str, Type[BlockBuilder]]] = {
+    "Gemma3ForConditionalGeneration": {
+        "vision": Gemma3VisionBlockBuilder,
+        "decoder": Gemma3DecoderBlockBuilder,
+    },
     "WhisperForConditionalGeneration": {
         "encoder": WhisperEncoderBlockBuilder,
         "decoder": WhisperDecoderBlockBuilder,
-    }
+    },
 }
 
 
@@ -45,7 +51,8 @@ def get_block_builder_class(
 
     :param model: model to export
     :param component: graph to build for a model exported as several graphs,
-        such as ``"encoder"`` or ``"decoder"`` for Whisper, None otherwise
+        such as ``"encoder"`` or ``"decoder"`` for Whisper, ``"vision"`` or
+        ``"decoder"`` for Gemma3, None otherwise
     """
     name = type(model).__name__
     components = BLOCK_COMPONENT_BUILDERS.get(name)
@@ -88,7 +95,8 @@ def build_block_model(
 
     :param model: model in evaluation mode, for example a
         :class:`transformers.LlamaForCausalLM` or a
-        :class:`transformers.WhisperForConditionalGeneration`
+        :class:`transformers.WhisperForConditionalGeneration` or a
+        :class:`transformers.Gemma3ForConditionalGeneration`
     :param builder: builder receiving the nodes, a new
         :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` targeting
         *target_opset* if None
@@ -104,8 +112,8 @@ def build_block_model(
     :param external_threshold: minimum number of elements for an external tensor
     :param return_optimize_report: collects optimization statistics
     :param filename: saves the model if specified
-    :param component: ``"encoder"`` or ``"decoder"`` for an encoder-decoder model
-        such as Whisper, None for a decoder-only model
+    :param component: ``"encoder"`` or ``"decoder"`` for Whisper, ``"vision"`` or
+        ``"decoder"`` for Gemma3, None for a decoder-only model
     :return: the exported model, past key/value inputs are bound to their present
         outputs with persistent bindings so that onnx-light's native
         ``ReferenceEvaluator.generate`` keeps the cache between steps
@@ -160,6 +168,8 @@ __all__ = [
     "BLOCK_BUILDERS",
     "BLOCK_COMPONENT_BUILDERS",
     "BlockBuilder",
+    "Gemma3DecoderBlockBuilder",
+    "Gemma3VisionBlockBuilder",
     "LlamaBlockBuilder",
     "WhisperDecoderBlockBuilder",
     "WhisperEncoderBlockBuilder",

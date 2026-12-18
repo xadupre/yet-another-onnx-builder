@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the decoder.
 - `ExportOptions(strategy="block")` and `export --format transformers` build
   Transformers `Qwen2ForCausalLM` checkpoints with full attention.
+- `ExportOptions(strategy="block")` builds Transformers
+  `Gemma3ForConditionalGeneration` as a vision graph and a decoder graph
+  selected with `block_component`; the vision graph returns the projected
+  image embeddings that the decoder merges into the image tokens.
 
 ## [0.2.15] - 2026-12-18
 
