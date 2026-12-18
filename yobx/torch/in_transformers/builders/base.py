@@ -258,11 +258,14 @@ class BlockBuilder:
         mask: str,
         past: Tuple[str, str],
         name: str,
+        *,
+        qk_norm: Optional[Tuple[Tuple[torch.Tensor, float], Tuple[torch.Tensor, float]]] = None,
     ) -> Tuple[str, Tuple[str, str]]:
         """
         Appends rotary self-attention with a key/value cache.
 
         :param projections: query, key, value and output projections
+        :param qk_norm: optional RMS norm weights and epsilons for query and key heads
         :return: the projected output and the present key and value
         """
         g = self.builder
@@ -270,6 +273,9 @@ class BlockBuilder:
         query = self.split_heads(self.linear(x, q_proj, f"{name}.q_proj"), heads, head_dim)
         key = self.split_heads(self.linear(x, k_proj, f"{name}.k_proj"), kv_heads, head_dim)
         value = self.split_heads(self.linear(x, v_proj, f"{name}.v_proj"), kv_heads, head_dim)
+        if qk_norm is not None:
+            query = self.rms_norm(query, *qk_norm[0], f"{name}.q_norm")
+            key = self.rms_norm(key, *qk_norm[1], f"{name}.k_norm")
         query = _apply_rope(g, query, cos, sin, head_dim, name)
         key = _apply_rope(g, key, cos, sin, head_dim, name)
         key = cast(str, g.op.Concat(past[0], key, axis=2))
