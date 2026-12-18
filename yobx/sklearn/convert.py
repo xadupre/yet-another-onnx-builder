@@ -8,7 +8,7 @@ from ..typing import ConvertOptionsProtocol
 from ..container import ExportArtifact
 from ..builder.onnxlight import OnnxLightOptimizationOptions as OptimizationOptions
 from ..builder.onnxlight import FunctionOptions, OnnxLightGraphBuilder
-from ..helpers.to_onnx_helper import register_inputs
+from ..helpers.to_onnx_helper import record_conversion, register_inputs
 from .register import get_sklearn_converter, sklearn_exportable_methods
 from .sklearn_helper import get_output_names
 from .convert_helper import wrap_step_as_function, wrap_step, default_ai_onnx_ml
@@ -17,6 +17,7 @@ from .graph_builder import SklearnOnnxLightGraphBuilder
 GraphBuilder = SklearnOnnxLightGraphBuilder
 
 
+@record_conversion("sklearn")
 def to_onnx(
     estimator: BaseEstimator,
     args: Tuple[Any],

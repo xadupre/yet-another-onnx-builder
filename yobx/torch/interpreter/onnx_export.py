@@ -17,6 +17,7 @@ from ...builder.onnxlight import (
 from ..compile import CompiledOnnxModule, compile_for_onnx
 from ..export_options import ConvertingLibrary, ExportOptions, TracingMode
 from .graph_builder import TorchOnnxLightGraphBuilder
+from ...helpers.to_onnx_helper import record_conversion
 
 
 def match_input_parameters(
@@ -1066,6 +1067,7 @@ def _check_compile_export_options(export_options: ExportOptions) -> None:
         )
 
 
+@record_conversion("torch")
 def to_onnx(
     mod: Union["torch.nn.Module", "torch.export.ExportedProgram"],  # noqa: F821
     args: Optional[Sequence["torch.Tensor"]] = None,  # noqa: F821

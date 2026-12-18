@@ -30,6 +30,7 @@ from ..container import ExportArtifact
 from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from .coverage import not_implemented_error
 from .sql_convert import sql_to_onnx
+from ..helpers.to_onnx_helper import record_conversion
 
 # ---------------------------------------------------------------------------
 # Polars → numpy dtype mapping
@@ -427,6 +428,7 @@ def _plan_to_sql(plan: _PolarsPlan) -> str:
 # ---------------------------------------------------------------------------
 
 
+@record_conversion("sql")
 def lazyframe_to_onnx(
     lf: "polars.LazyFrame",  # type: ignore # noqa: F821
     input_dtypes: Dict[str, Union[np.dtype, type, str]],
