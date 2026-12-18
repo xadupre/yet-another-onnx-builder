@@ -187,9 +187,12 @@ def build_block_checkpoint(
     config_path = cached_file(source, CONFIG_NAME, revision=revision, cache_dir=cache_dir)
     revision = extract_commit_hash(config_path, None) or revision
     config = AutoConfig.from_pretrained(source, revision=revision, cache_dir=cache_dir)
-    architecture = {LlamaConfig: "LlamaForCausalLM", Qwen3Config: "Qwen3ForCausalLM"}.get(
-        type(config)
-    )
+    if isinstance(config, LlamaConfig):
+        architecture = "LlamaForCausalLM"
+    elif isinstance(config, Qwen3Config):
+        architecture = "Qwen3ForCausalLM"
+    else:
+        architecture = None
     if architecture is None or (
         config.architectures and architecture not in config.architectures
     ):
