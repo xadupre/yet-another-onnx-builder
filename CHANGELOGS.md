@@ -9,7 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - `ExtTestCase` appends the status of tests to a CSV report (date, commit,
   library, model id, scenario, dtype, provider, options) when
-  `YOBX_PRECISION_REPORT` or pytest option `--precision-report` is set.
+  `YOBX_PRECISION_REPORT` is set. Pytest writes it by default in
+  `precision_report.csv`, option `--precision-report=` disables it.
 - PyTorch ONNX export can capture a full graph from a static inference sample
   with `ExportOptions(strategy="compile")` or `yobx.torch.compile_for_onnx`.
 - `ExportOptions(strategy="block")` builds a Transformers `LlamaForCausalLM`
