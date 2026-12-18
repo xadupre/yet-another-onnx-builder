@@ -246,6 +246,46 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
         with self.assertRaises(TypeError):
             builder.set_device("Y", "cuda")
 
+    def test_device_annotations_copy_only_explicit_inputs(self):
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [2], device=0)
+        builder.make_tensor_input("P", onnx.TensorProto.INT64, [1], device=-1)
+        shape = builder.op.Shape("X")
+        self.assertEqual(builder.inner_builder.get_device(shape), -1)
+        self.assertFalse(builder.inner_builder.has_device("X"))
+
+        builder.set_device(shape, 1)
+        self.assertEqual(builder.get_device(shape), 1)
+        self.assertEqual(builder.inner_builder.get_device(shape), -1)
+        builder.set_device(shape, -2)
+        self.assertFalse(builder.has_device(shape))
+        with self.assertRaises(KeyError):
+            builder.get_device(shape)
+        self.assertEqual(builder.inner_builder.get_device(shape), -1)
+
+        child = builder.make_subset_builder(["X", "P", shape])
+        self.assertEqual(child.get_device("X"), 0)
+        self.assertEqual(child.get_device("P"), -1)
+        self.assertFalse(child.has_device(shape))
+        self.assertFalse(child.inner_builder.has_device("X"))
+        child.set_device("X", -2)
+        self.assertFalse(child.has_device("X"))
+        self.assertEqual(builder.get_device("X"), 0)
+
+    def test_device_annotations_do_not_constrain_export_rewrites(self):
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, [2])
+        alias = builder.op.Identity("X")
+        builder.make_tensor_output(builder.op.Neg(alias))
+        baseline = builder.to_native()
+        self.assertEqual([node.op_type for node in baseline.graph.node], ["Neg"])
+
+        builder.set_device("X", 0)
+        builder.set_device(alias, -1)
+        self.assertFalse(builder.inner_builder.has_device(alias))
+        self.assertEqual(builder.to_native().SerializeToString(), baseline.SerializeToString())
+        self.assertEqual(builder.get_device(alias), -1)
+
     def test_folded_float_constant_roundtrip(self):
         builder = self.make_builder(18)
         builder.op.Constant(value_float=3.14, outputs=["Y"])
