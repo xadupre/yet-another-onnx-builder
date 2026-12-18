@@ -408,7 +408,7 @@ def to_onnx(
         kwargs["builder_cls"] = OnnxLightGraphBuilder
 
     if _is_instance(model, _SKTIME_MLP_REGRESSOR):
-        from .sklearn.sktime.mlp import export_mlp_regressor
+        from .tensorflow.sktime.mlp import export_mlp_regressor
 
         return export_mlp_regressor(model, args, **common, **kwargs)
 

@@ -6,7 +6,7 @@ def export_mlp_regressor(model, args, **kwargs):
 
     import tensorflow as tf
 
-    from ...tensorflow import to_onnx
+    from .. import to_onnx
 
     fitted_model = model.model_
 
