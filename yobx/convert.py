@@ -13,7 +13,7 @@ from typing import Any, Dict, Optional, Sequence, Union
 DEFAULT_TARGET_OPSET = 28
 
 _SKTIME_MLP_REGRESSOR = ("sktime.regression.deep_learning.mlp", "MLPRegressor")
-_SKTIME_DUMMY_REGRESSOR = ("sktime.regression.dummy", "DummyRegressor")
+_SKTIME_FOREST_REGRESSOR = ("sktime.regression.interval_based", "TimeSeriesForestRegressor")
 
 
 def _is_instance(value: Any, model_type: tuple[str, str]) -> bool:
@@ -81,7 +81,7 @@ def guess_export(
             ("tensorflow", "Module"),
             ("polars", "LazyFrame"),
             _SKTIME_MLP_REGRESSOR,
-            _SKTIME_DUMMY_REGRESSOR,
+            _SKTIME_FOREST_REGRESSOR,
         ):
             if _is_instance(value, model_type):
                 return True
@@ -157,7 +157,7 @@ def guess_export(
             ("sklearn.base", "BaseEstimator"),
             ("tensorflow", "Module"),
             _SKTIME_MLP_REGRESSOR,
-            _SKTIME_DUMMY_REGRESSOR,
+            _SKTIME_FOREST_REGRESSOR,
         ):
             if _is_instance(model, model_type):
                 is_framework_model = True
@@ -222,8 +222,9 @@ def to_onnx(
       converter with the same options. Pass one example array in *args* with
       shape ``(n_instances, n_channels, series_length)``; the graph returns a
       one-dimensional array of predictions, like ``model.predict``.
-      A fitted ``sktime.regression.dummy.DummyRegressor`` accepts the same
-      input format and delegates to the scikit-learn converter without TensorFlow.
+      A fitted ``sktime.regression.interval_based.TimeSeriesForestRegressor``
+      takes a univariate array of shape ``(n_instances, 1, series_length)``
+      and uses the scikit-learn converter without TensorFlow.
     * **LiteRT / TFLite** — when *model* is :class:`bytes` (raw flatbuffer)
       or a :class:`str` / :class:`os.PathLike` whose path ends with
       ``".tflite"``.  Delegates to :func:`yobx.litert.to_onnx`.  Extra
@@ -429,28 +430,21 @@ def to_onnx(
     if has_sklearn():
         from sklearn.base import BaseEstimator  # noqa: PLC0415
 
-        if _is_instance(model, _SKTIME_DUMMY_REGRESSOR):
+        is_sktime_forest = _is_instance(model, _SKTIME_FOREST_REGRESSOR)
+        if is_sktime_forest:
             model.check_is_fitted()
             if not isinstance(args, (tuple, list)) or len(args) != 1:
                 raise ValueError(
-                    "sktime DummyRegressor export expects one input in args, e.g. (X,)."
+                    "sktime TimeSeriesForestRegressor export expects one input in args, "
+                    "e.g. (X,)."
                 )
-            model = model.sklearn_dummy_regressor
-
-            def convert_dummy(g, sts, outputs, estimator, X, name):
-                """Preserves sktime's prediction dtype independently of the input dtype."""
-                from ._onnx_shim import onnx
-                from .sklearn.dummy.dummy import sklearn_dummy_regressor
-
-                return sklearn_dummy_regressor(
-                    g, sts, outputs, estimator, X, name, output_type=onnx.TensorProto.DOUBLE
-                )
+            from .sklearn.ensemble._sktime_forest import convert_time_series_forest
 
             extra_converters = dict(kwargs.get("extra_converters") or {})
-            extra_converters.setdefault(type(model), convert_dummy)
+            extra_converters.setdefault(type(model), convert_time_series_forest)
             kwargs["extra_converters"] = extra_converters
 
-        if isinstance(model, BaseEstimator):
+        if is_sktime_forest or isinstance(model, BaseEstimator):
             from .sklearn import (  # noqa: PLC0415
                 SklearnOnnxLightGraphBuilder,
                 to_onnx as sklearn_to_onnx,
@@ -503,7 +497,8 @@ def to_onnx(
     raise TypeError(
         f"to_onnx: unsupported model type {type(model)!r}. "
         "Supported types: torch.nn.Module, sklearn.base.BaseEstimator, "
-        "tensorflow.Module, sktime MLPRegressor or DummyRegressor, bytes (TFLite flatbuffer), "
+        "tensorflow.Module, sktime MLPRegressor or TimeSeriesForestRegressor, "
+        "bytes (TFLite flatbuffer), "
         "str / os.PathLike (SQL query or .tflite path), "
         "callable (DataFrame-tracing function or numpy function), "
         "polars.LazyFrame."

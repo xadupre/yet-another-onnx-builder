@@ -17,8 +17,6 @@ def sklearn_dummy_regressor(
     estimator: DummyRegressor,
     X: str,
     name: str = "dummy_regressor",
-    *,
-    output_type: int | None = None,
 ) -> str:
     """
     Converts a :class:`sklearn.dummy.DummyRegressor` into ONNX.
@@ -47,7 +45,6 @@ def sklearn_dummy_regressor(
     :param estimator: a fitted ``DummyRegressor``
     :param X: input tensor name
     :param name: prefix for added node names
-    :param output_type: optional ONNX element type for predictions (defaults to input type)
     :return: output tensor name
     """
     assert isinstance(
@@ -55,7 +52,7 @@ def sklearn_dummy_regressor(
     ), f"Unexpected type {type(estimator)} for estimator."
     assert g.has_type(X), f"Missing type for {X!r}{g.get_debug_msg()}"
 
-    itype = g.get_type(X) if output_type is None else output_type
+    itype = g.get_type(X)
     dtype = tensor_dtype_to_np_dtype(itype)
 
     # constant_ has shape (1, n_outputs) after fitting.
