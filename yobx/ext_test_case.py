@@ -1348,6 +1348,7 @@ PRECISION_REPORT_COLUMNS = [
     "provider",
     "options",
     "status",
+    "test-name",
 ]
 _PRECISION_REPORT_PATTERN = re.compile(
     rf"_({'|'.join(PRECISION_REPORT_DTYPES)})_({'|'.join(PRECISION_REPORT_PROVIDERS)})(?=_|$)"
@@ -1520,6 +1521,7 @@ class ExtTestCase(unittest.TestCase):
             "date": precision_report_date(),
             "commit": get_git_commit(os.path.dirname(os.path.abspath(module_file or "."))),
             "status": status,
+            "test-name": self.id(),
         }
         rows = []
         for conversion in conversions or [{}]:
