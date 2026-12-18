@@ -206,6 +206,8 @@ class Gemma3DecoderBlockBuilder(_Gemma3BlockBuilder):
     Appends the text decoder of a :class:`transformers.Gemma3ForConditionalGeneration`
     to an existing builder, see :mod:`yobx.torch.in_transformers.builders.gemma3`.
     A tied ``lm_head`` reuses the token embedding only without quantization.
+    Like transformers, ``final_logit_softcapping`` is ignored, only
+    :class:`transformers.Gemma3ForCausalLM` applies it.
     """
 
     def embed(self, embedding: str, is_image: str, scale: float) -> str:
@@ -394,8 +396,4 @@ class Gemma3DecoderBlockBuilder(_Gemma3BlockBuilder):
             logits = cast(str, g.op.MatMul(x, g.op.Transpose(embedding, perm=[1, 0])))
         else:
             logits = self.linear(x, model.lm_head, "lm_head")
-        softcap = config.final_logit_softcapping
-        if softcap is not None:
-            cap = np.array(softcap, dtype=_np_dtype_for_onnx(self.dtype))
-            logits = cast(str, g.op.Mul(g.op.Tanh(g.op.Div(logits, cap)), cap))
         self.make_outputs(logits, config.vocab_size, past, present, kv_heads, head_dim)

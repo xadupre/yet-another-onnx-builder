@@ -15,7 +15,7 @@ BOI_TOKEN = 93
 EOI_TOKEN = 94
 
 
-def _make_model(dtype=None, tie_word_embeddings=True):
+def _make_model(dtype=None, tie_word_embeddings=True, final_logit_softcapping=None):
     import torch
     from transformers import Gemma3Config, Gemma3ForConditionalGeneration
 
@@ -32,6 +32,7 @@ def _make_model(dtype=None, tie_word_embeddings=True):
             sliding_window=4,
             layer_types=["sliding_attention", "sliding_attention", "full_attention"],
             max_position_embeddings=64,
+            final_logit_softcapping=final_logit_softcapping,
         ),
         vision_config=dict(
             model_type="siglip_vision_model",
@@ -220,6 +221,14 @@ class TestBlockGemma3(ExtTestCase):
         self.assertIn("lm_head.weight", {init.name for init in proto.graph.initializer})
         with torch.no_grad():
             model.lm_head.weight.mul_(2)
+        self.common_forward(model, None, atol=1e-4, rtol=1e-3)
+
+    def test_gemma3_ignores_final_logit_softcapping(self):
+        """Gemma3ForConditionalGeneration returns the raw lm_head logits."""
+        model = _make_model(final_logit_softcapping=0.5)
+        self.assertNotIn(
+            "Tanh", {node.op_type for node in self.export(model, "decoder").graph.node}
+        )
         self.common_forward(model, None, atol=1e-4, rtol=1e-3)
 
     def test_gemma3_image_attention_is_bidirectional(self):
