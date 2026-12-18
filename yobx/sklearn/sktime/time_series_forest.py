@@ -47,9 +47,9 @@ def convert_time_series_forest(g, sts, outputs, estimator, X, name):
                 mean64 = g.op.Cast(mean, to=onnx.TensorProto.DOUBLE)
                 slope_numerator = g.op.Sub(
                     g.op.ReduceMeanAnyOpset(g.op.Mul(segment64, time), axis, keepdims=1),
-                    g.op.Mul(mean64, np.array(time.mean())),
+                    g.op.Mul(mean64, np.array(time.sum())),
                 )
-                slope = g.op.Div(slope_numerator, np.array(time.var()))
+                slope = g.op.Div(slope_numerator, np.array(len(time) * time.var()))
                 features[key] = (mean, std, slope)
             columns.extend(features[key])
 
