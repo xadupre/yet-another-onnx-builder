@@ -11,10 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   with `ExportOptions(strategy="compile")` or `yobx.torch.compile_for_onnx`.
 - `ExportOptions(strategy="block")` builds a Transformers `LlamaForCausalLM`
   (such as `arnir0/Tiny-LLM`) layer by layer with the onnx-light builder,
-  without tracing, with a key/value cache bound for native generation;
-  `yobx.torch.in_transformers.builders.build_block_model` adds int2/int4/int8
-  `MatMulNBits` quantization, or an equivalent local function made of
-  standard operators with `contrib_ops=False`.
+  without tracing, with a key/value cache bound for native generation.
+  `block_quantization` supports int2, int4, and int8 linear weights without
+  changing the activation or cache dtype. Quantized exports use `MatMulNBits`
+  by default; `block_contrib_ops=False` uses an equivalent local function
+  built from standard ONNX operators.
 - `python -m yobx export` converts trusted serialized scikit-learn estimators
   and PyTorch modules, or models defined in Python files, to ONNX.
   `python -m yobx architecture` produces descriptive, non-executable ONNX graphs
@@ -22,6 +23,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Scikit-learn export supports deterministic `IterativeImputer` and native
   categorical splits in trees and forests, and records converter provenance
   on ONNX nodes.
+- Scikit-learn export can opt into `OnnxScriptGraphBuilder` or
+  `SpoxGraphBuilder` via `builder_cls`. The default builder and returned
+  onnx-light artifacts are unchanged.
 - TensorFlow export adds Keras 3 operator coverage and supports sliding-window
   Keras attention.
 
@@ -31,14 +35,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   shards directly. Quantized exports write derived weights once.
 - Exports default to ONNX opset 28.
 - `OnnxLightGraphBuilder` delegates node creation, initializers, and shape
-  inference to the native builder. Graph input annotations cannot be changed
-  after an input has been consumed.
+  inference to the native builder. It reads graph inputs and outputs through
+  native views without copying them. Graph input annotations cannot be
+  changed after an input has been consumed.
 - Supports scikit-learn 1.10.0 alongside 1.9.1.
 - Renamed `yobx agg` to `yobx bench-report`. Graph rendering now uses
   `yobx print dot` and `yobx print mermaid`. Transformers decoder exports now
   use `yobx export MODEL --format transformers -o MODEL.onnx`.
 - `yobx model-id` saves a Transformers checkpoint for later export, with
   pretrained weights by default or random weights with `--random-weights`.
+  The Python API `yobx.transformers_model.download_transformers_model`
+  downloads an unchanged Hub snapshot, including sharded weights, without
+  loading the model.
 
 ### Removed
 
@@ -76,6 +84,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Requires `onnx-light>=0.2.15`; CI installs the published `0.2.15` wheel.
 - Adds a CI job running `unittests/parity/with_skl2onnx` against skl2onnx and onnxmltools `main`,
   and ports the skl2onnx unit tests added since September 2026.
+- The scikit-learn gallery compares the onnx-light, ONNXScript, and Spox
+  builders, and CI tests both optional builders.
 
 ### Bug Fixes
 
@@ -97,6 +107,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Ports the skl2onnx and onnxmltools tests merged on 2026-12-02 and fixes `SimpleImputer`
   (drops empty training features), hard-vote `BaggingClassifier`, and
   `LGBMRegressor(reg_sqrt=True)`.
+- Ports December 15 skl2onnx parity tests and fixes `OneHotEncoder` category
+  handling, `IsolationForest` single-sample conversion, voting and
+  one-vs-rest classifier outputs, sublinear TF-IDF at older opsets, integer
+  Gaussian projection, exponential-loss probabilities, and
+  `FixedThresholdClassifier` conversion.
 
 ## [0.2.0]
 
