@@ -57,6 +57,12 @@ control which tests run and how their output is handled.
      - Set to ``1`` to pretend that :epkg:`torch` is not installed.  Tests
        decorated with :func:`~yobx.ext_test_case.requires_torch` are
        skipped, and the builder switches to the pure-Python fallback path.
+   * - ``YOBX_PRECISION_REPORT``
+     - *(unset)*
+     - CSV file :class:`~yobx.ext_test_case.ExtTestCase` appends one row to
+       for every converted model (library, model id, dtype, provider, options,
+       status). Pytest sets it to ``precision_report.csv`` by default,
+       see :ref:`l-howto-test-report`.
 
 Other Variables
 ===============

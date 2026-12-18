@@ -18,4 +18,5 @@ Each guide is self-contained and focuses on a single practical goal.
    shape_inference
    sklearn_how
    tensorflow_how
+   test_report
    torch_how
