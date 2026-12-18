@@ -13,6 +13,7 @@ from ..builder.onnxlight import (
 )
 from .register import get_tf_op_converter
 from .tensorflow_helper import tf_dtype_to_np_dtype
+from ..helpers.to_onnx_helper import record_conversion
 
 
 def _is_jax_callable(model) -> bool:
@@ -56,6 +57,7 @@ def _is_jax_callable(model) -> bool:
     return False
 
 
+@record_conversion("tensorflow")
 def to_onnx(
     model,
     args: Tuple[Any],

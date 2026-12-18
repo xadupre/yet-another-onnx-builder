@@ -221,6 +221,25 @@ For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
 arguments are ``quantization`` and ``contrib_ops``.
 
+Whisper (:class:`transformers.WhisperForConditionalGeneration`) is exported as
+two graphs selected with ``block_component``. The encoder takes
+``input_features`` with any number of frames up to 30 seconds, so streaming
+transcription can encode only the buffered audio, and returns ``encoder_hidden_states`` and the
+cross-attention keys and values ``cross_key_values.<layer>.key`` /
+``cross_key_values.<layer>.value``. The decoder takes the same inputs as the
+Llama decoder plus these cross-attention tensors, which stay unchanged during
+generation:
+
+.. code-block:: python
+
+    encoder, decoder = (
+        to_onnx(
+            model.eval(),
+            export_options=ExportOptions(strategy="block", block_component=component),
+        )
+        for component in ("encoder", "decoder")
+    )
+
 Gemma3 (:class:`transformers.Gemma3ForConditionalGeneration`) is exported as
 two graphs selected with ``block_component``. The vision graph takes
 ``pixel_values`` and returns ``image_features``, the SigLIP image embeddings

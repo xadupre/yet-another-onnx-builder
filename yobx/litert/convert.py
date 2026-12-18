@@ -12,8 +12,10 @@ from ..builder.onnxlight import (
 )
 from .litert_helper import BuiltinOperator, TFLiteOperator, TFLiteSubgraph, parse_tflite_model
 from .register import get_litert_op_converter
+from ..helpers.to_onnx_helper import record_conversion
 
 
+@record_conversion("litert")
 def to_onnx(
     model: Union[str, "os.PathLike[str]", bytes],
     args: Union[Tuple[Any, ...], Sequence[Tuple[Any, ...]]] = (),

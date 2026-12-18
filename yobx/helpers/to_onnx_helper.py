@@ -1,8 +1,13 @@
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+import contextvars
+import functools
+import inspect
+import os
+from enum import Enum
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar, Union, cast
 import numpy as np
 from onnx_light.onnx import ValueInfoProto
 from ..typing import GraphBuilderExtendedProtocol
-from .onnx_helper import np_dtype_to_tensor_dtype
+from .onnx_helper import np_dtype_to_tensor_dtype, tensor_dtype_to_np_dtype
 
 
 def extract_value_info_proto(vip: ValueInfoProto) -> Tuple[str, int, Optional[Tuple]]:
@@ -174,3 +179,200 @@ def register_inputs(
             )  # type: ignore
             expanded_names.append(name)
     return expanded_names
+
+
+CONVERSION_LISTENERS: List[Callable[[Dict[str, str]], None]] = []
+"""
+Functions called after every conversion made by a function decorated with
+:func:`record_conversion`, :class:`yobx.ext_test_case.ExtTestCase` uses it
+to build a test report.
+"""
+_CONVERSION_DEPTH = contextvars.ContextVar("_CONVERSION_DEPTH", default=0)
+_SHORT_DTYPES = {
+    "float64": "fp64",
+    "float32": "fp32",
+    "float16": "fp16",
+    "bfloat16": "bf16",
+    "double": "fp64",
+    "float": "fp32",
+    "half": "fp16",
+}
+
+
+def _short_option(value: Any) -> str:
+    if isinstance(value, Enum):
+        return str(value.value)
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return str(value)
+    if isinstance(value, dict):
+        return (
+            "{"
+            + ",".join(
+                f"{key}={_short_option(item)}"
+                for key, item in sorted(value.items(), key=lambda pair: str(pair[0]))
+            )
+            + "}"
+        )
+    if hasattr(value, "__dict__"):
+        simple = {
+            key: item
+            for key, item in vars(value).items()
+            if isinstance(item, (bool, int, float, str, Enum))
+        }
+        if simple:
+            return f"{type(value).__name__}{_short_option(simple)}"
+    return type(value).__name__
+
+
+def _input_dtype(value: Any) -> Optional[str]:
+    """Returns the dtype name for one supported input descriptor."""
+    if isinstance(value, ValueInfoProto):
+        return tensor_dtype_to_np_dtype(value.type.tensor_type.elem_type).name
+    if is_arg_tuple_spec(value):
+        return np.dtype(value[1]).name
+    if isinstance(value, np.dtype):
+        return value.name
+    if isinstance(value, type) and issubclass(value, np.generic):
+        return np.dtype(value).name
+    if isinstance(value, str) and value in {
+        *_SHORT_DTYPES,
+        "bool",
+        "int8",
+        "int16",
+        "int32",
+        "int64",
+        "uint8",
+        "uint16",
+        "uint32",
+        "uint64",
+    }:
+        return value
+    if hasattr(value, "dtype"):
+        return str(value.dtype).removeprefix("torch.").removeprefix("tf.")
+    return None
+
+
+def _input_values(value: Any):
+    """Yields dtypes and tensors nested in supported conversion input descriptors."""
+    if isinstance(value, ValueInfoProto) or is_arg_tuple_spec(value):
+        yield value
+    elif _is_dataframe(value):
+        for dtype in value.dtypes:
+            yield from _input_values(dtype)
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _input_values(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _input_values(item)
+    else:
+        yield value
+
+
+def describe_conversion(
+    library: str,
+    model: Any,
+    args: Any,
+    kwargs: Dict[str, Any],
+    input_kwargs: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    """
+    Describes a conversion with short strings.
+
+    :param library: converted library
+    :param model: converted model
+    :param args: dummy inputs
+    :param kwargs: options given to the conversion function
+
+    Returns:
+        A dictionary with keys ``library``, ``model_id``, ``dtype``, ``provider``,
+        ``options``.
+    """
+    dtype, provider = "", ""
+    inputs = [*_input_values(args), *_input_values(input_kwargs or {})]
+    for arg in inputs:
+        name = _input_dtype(arg)
+        if name is None:
+            continue
+        if not dtype or name in _SHORT_DTYPES:
+            dtype = _SHORT_DTYPES.get(name, name)
+            # The provider must come from the input defining the selected dtype.
+            device_type = getattr(getattr(arg, "device", None), "type", None)
+            provider = device_type if isinstance(device_type, str) else ""
+        if name in _SHORT_DTYPES:
+            break
+    if library == "sql" and isinstance(model, str):
+        model_id = "query"
+    elif isinstance(model, str):
+        model_id = model
+    elif isinstance(model, os.PathLike):
+        model_id = os.fspath(model)
+    elif inspect.isfunction(model):
+        model_id = model.__name__
+    else:
+        model_id = type(model).__name__
+    strategy = getattr(kwargs.get("export_options"), "strategy", None)
+    if strategy:
+        library = f"{library}-{strategy}"
+    options = ";".join(
+        f"{k}={_short_option(v)}"
+        for k, v in sorted(kwargs.items())
+        if k not in {"kwargs", "verbose", "filename"}
+    )
+    return dict(
+        library=library, model_id=model_id, dtype=dtype, provider=provider, options=options
+    )
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def record_conversion(library: str) -> Callable[[_F], _F]:
+    """
+    Decorates a conversion function whose first two parameters are the model
+    and the dummy inputs,
+    every function in :data:`CONVERSION_LISTENERS` receives the result of
+    :func:`describe_conversion` before every outermost conversion.
+
+    :param library: converted library
+
+    Returns:
+        The decorator.
+    """
+
+    def decorator(fct: _F) -> _F:
+        model_name, args_name = list(inspect.signature(fct).parameters)[:2]
+
+        @functools.wraps(fct)
+        def wrapper(*args, **kwargs):
+            if CONVERSION_LISTENERS and _CONVERSION_DEPTH.get() == 0:
+                bound = inspect.signature(fct).bind_partial(*args, **kwargs)
+                parameters = inspect.signature(fct).parameters
+                bound_arguments = bound.arguments
+                input_kwargs = bound_arguments.get("kwargs")
+                options = {
+                    key: value
+                    for key, value in bound_arguments.items()
+                    if key not in {model_name, args_name, "kwargs"}
+                }
+                for parameter in parameters.values():
+                    if parameter.kind == inspect.Parameter.VAR_KEYWORD:
+                        options.update(bound_arguments.get(parameter.name, {}))
+                description = describe_conversion(
+                    library,
+                    bound_arguments.get(model_name),
+                    bound_arguments.get(args_name, ()),
+                    options,
+                    input_kwargs if isinstance(input_kwargs, dict) else None,
+                )
+                for listener in CONVERSION_LISTENERS:
+                    listener(description)
+            token = _CONVERSION_DEPTH.set(_CONVERSION_DEPTH.get() + 1)
+            try:
+                return fct(*args, **kwargs)
+            finally:
+                _CONVERSION_DEPTH.reset(token)
+
+        return cast(_F, wrapper)
+
+    return decorator

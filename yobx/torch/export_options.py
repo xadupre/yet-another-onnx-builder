@@ -110,7 +110,8 @@ class ExportOptions:
     :param block_contrib_ops: uses ``com.microsoft.MatMulNBits`` for quantized block
         export; False uses a local function made of standard ONNX operators
     :param block_component: with ``strategy='block'``, the graph to build for a model
-        exported as several graphs, ``'vision'`` or ``'decoder'`` for Gemma3
+        exported as several graphs, ``'encoder'`` or ``'decoder'`` for Whisper,
+        ``'vision'`` or ``'decoder'`` for Gemma3
     """
 
     _allowed = {
