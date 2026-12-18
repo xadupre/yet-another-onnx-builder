@@ -199,6 +199,41 @@ class BlockBuilder:
             norm = g.op.Cast(norm, to=self.dtype)
         return cast(str, g.op.Mul(norm, self.initializer(f"{name}.weight", weight)))
 
+    def layer_norm(self, x: str, layer: torch.nn.LayerNorm, name: str) -> str:
+        """Appends a layer normalization over the last axis computed in float32."""
+        g = self.builder
+        x32 = g.op.Cast(x, to=TensorProto.FLOAT) if self.dtype != TensorProto.FLOAT else x
+        weight = self.initializer(f"{name}.weight", layer.weight)
+        bias = self.initializer(f"{name}.bias", layer.bias)
+        if self.dtype != TensorProto.FLOAT:
+            weight = g.op.Cast(weight, to=TensorProto.FLOAT)
+            bias = g.op.Cast(bias, to=TensorProto.FLOAT)
+        norm = g.op.LayerNormalization(x32, weight, bias, axis=-1, epsilon=layer.eps)
+        return cast(
+            str, g.op.Cast(norm, to=self.dtype) if self.dtype != TensorProto.FLOAT else norm
+        )
+
+    def gelu(self, x: str) -> str:
+        """
+        Appends the exact GELU computed in float32, the ``Gelu`` operator if the
+        opset is >= 20, ``0.5 * x * (1 + erf(x / sqrt(2)))`` otherwise.
+        """
+        g = self.builder
+        x32 = g.op.Cast(x, to=TensorProto.FLOAT) if self.dtype != TensorProto.FLOAT else x
+        if g.main_opset >= 20:
+            y = g.op.Gelu(x32)
+        else:
+            erf = g.op.Erf(g.op.Mul(x32, np.array(2**-0.5, dtype=np.float32)))
+            y = g.op.Mul(
+                g.op.Mul(x32, np.array(0.5, dtype=np.float32)),
+                g.op.Add(erf, np.array(1, dtype=np.float32)),
+            )
+        return cast(str, g.op.Cast(y, to=self.dtype) if self.dtype != TensorProto.FLOAT else y)
+
+    def gelu_mlp(self, x: str, fc1: torch.nn.Linear, fc2: torch.nn.Linear, name: str) -> str:
+        """Appends ``fc2(gelu(fc1(x)))``."""
+        return self.linear(self.gelu(self.linear(x, fc1, f"{name}.fc1")), fc2, f"{name}.fc2")
+
     def rotary_embeddings(
         self, position_ids: str, inv_freq: torch.Tensor, scaling: float = 1.0
     ) -> Tuple[str, str]:
