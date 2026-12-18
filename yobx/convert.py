@@ -408,21 +408,9 @@ def to_onnx(
         kwargs["builder_cls"] = OnnxLightGraphBuilder
 
     if _is_instance(model, _SKTIME_MLP_REGRESSOR):
-        model.check_is_fitted()
-        if not isinstance(args, (tuple, list)) or len(args) != 1:
-            raise ValueError("sktime MLPRegressor export expects one input in args, e.g. (X,).")
+        from .sklearn.sktime.mlp import export_mlp_regressor
 
-        import tensorflow as tf
-
-        from .tensorflow import to_onnx as tf_to_onnx
-
-        fitted_model = model.model_
-
-        def predict(x):
-            """Matches sktime's channel-first input and one-dimensional output."""
-            return tf.squeeze(fitted_model(tf.transpose(x, (0, 2, 1)), training=False), axis=-1)
-
-        return tf_to_onnx(predict, args, **common, **kwargs)
+        return export_mlp_regressor(model, args, **common, **kwargs)
 
     # ------------------------------------------------------------------ #
     # 2. scikit-learn BaseEstimator                                       #
@@ -431,18 +419,10 @@ def to_onnx(
         from sklearn.base import BaseEstimator  # noqa: PLC0415
 
         is_sktime_forest = _is_instance(model, _SKTIME_FOREST_REGRESSOR)
-        if is_sktime_forest:
-            model.check_is_fitted()
-            if not isinstance(args, (tuple, list)) or len(args) != 1:
-                raise ValueError(
-                    "sktime TimeSeriesForestRegressor export expects one input in args, "
-                    "e.g. (X,)."
-                )
-            from .sklearn.ensemble._sktime_forest import convert_time_series_forest
-
-            extra_converters = dict(kwargs.get("extra_converters") or {})
-            extra_converters.setdefault(type(model), convert_time_series_forest)
-            kwargs["extra_converters"] = extra_converters
+        if is_sktime_forest and (not isinstance(args, (tuple, list)) or len(args) != 1):
+            raise ValueError(
+                "sktime TimeSeriesForestRegressor export expects one input in args, e.g. (X,)."
+            )
 
         if is_sktime_forest or isinstance(model, BaseEstimator):
             from .sklearn import (  # noqa: PLC0415

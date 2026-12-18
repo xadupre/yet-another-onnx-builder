@@ -7,6 +7,7 @@ from ..register import get_sklearn_converter
 
 def convert_time_series_forest(g, sts, outputs, estimator, X, name):
     """Converts fitted sktime intervals and their scikit-learn regression trees."""
+    estimator.check_is_fitted()
     shape = g.get_shape(X)
     if len(shape) != 3 or shape[1:] != (1, estimator.series_length):
         raise ValueError(

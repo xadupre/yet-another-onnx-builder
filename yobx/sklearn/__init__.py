@@ -80,6 +80,7 @@ def register_sklearn_converters():
     from .pipeline import register as register_pipeline
     from .preprocessing import register as register_preprocessing
     from .sksurv import register as register_sksurv
+    from .sktime import register as register_sktime
     from .statsmodels import register as register_statsmodels
     from .svm import register as register_svm
     from .tree import register as register_tree
@@ -118,6 +119,7 @@ def register_sklearn_converters():
     register_pipeline()
     register_preprocessing()
     register_sksurv()
+    register_sktime()
     register_statsmodels()
     register_svm()
     register_tree()

@@ -58,6 +58,7 @@ yobx.sklearn
     pipeline/index
     preprocessing/index
     sksurv/index
+    sktime/index
     statsmodels/index
     svm/index
     tree/index

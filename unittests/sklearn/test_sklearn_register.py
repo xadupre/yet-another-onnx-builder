@@ -40,6 +40,7 @@ class TestSklearnRegister(ExtTestCase):
             "_perpetual",
             "_category_encoders",
             "_sksurv",
+            "_sktime",
             "_statsmodels",
         }:
             if f in subfolders:

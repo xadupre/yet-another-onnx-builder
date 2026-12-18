@@ -5,6 +5,7 @@ import numpy as np
 
 from yobx import to_onnx
 from yobx.ext_test_case import ExtTestCase
+from yobx.sklearn import to_onnx as sklearn_to_onnx
 
 
 @unittest.skipUnless(find_spec("sktime"), "sktime is not installed")
@@ -24,7 +25,8 @@ class TestSktimeTimeSeriesForestRegressor(ExtTestCase):
                 model = TimeSeriesForestRegressor(n_estimators=n_estimators, random_state=42).fit(
                     X, y
                 )
-                artifact = to_onnx(model, (X,), input_names=["series"], target_opset=opset)
+                export = sklearn_to_onnx if opset == 18 else to_onnx
+                artifact = export(model, (X,), input_names=["series"], target_opset=opset)
                 session = self.check_ort(artifact)
                 test_inputs = (rng.normal(size=(7, 1, 16)) * 10).astype(dtype)
                 expected = model.predict(test_inputs)
