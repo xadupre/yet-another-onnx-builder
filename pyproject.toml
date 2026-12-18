@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yet-another-onnx-builder"
-version = "0.2.4"
+version = "0.2.15"
 description = "Converts models to ONNX format and other things"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -12,7 +12,7 @@ requires-python = ">=3.12"
 dependencies = [
     "ml_dtypes",
     "numpy>=2.5.5",
-    "onnx-light==0.2.14",
+    "onnx-light>=0.2.15",
     "onnxruntime>=1.32.0",
     "scipy",
 ]
