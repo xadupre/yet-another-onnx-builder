@@ -3,11 +3,36 @@ Unit tests for the DummyRegressor and DummyClassifier converters.
 """
 
 import unittest
+from importlib.util import find_spec
 import numpy as np
 from sklearn.dummy import DummyClassifier, DummyRegressor
 from yobx.ext_test_case import ExtTestCase, requires_sklearn
 from yobx.reference import ExtendedReferenceEvaluator
 from yobx.sklearn import to_onnx
+
+
+@unittest.skipUnless(find_spec("sktime"), "sktime is not installed")
+class TestSktimeDummyRegressor(ExtTestCase):
+    def test_predict(self):
+        from sktime.regression.dummy import DummyRegressor
+        from yobx import to_onnx
+
+        X = np.arange(60, dtype=np.int64).reshape(6, 2, 5)
+        model = DummyRegressor().fit(X, np.arange(6, dtype=np.float64))
+        artifact = to_onnx(model, (X,), input_names=["series"], target_opset=21)
+        session = self.check_ort(artifact)
+        test_inputs = X[:3]
+        (actual,) = session.run(None, {"series": test_inputs})
+        self.assertEqualArray(model.predict(test_inputs), actual)
+        self.assertEqual(actual.shape, (3,))
+
+    def test_unfitted(self):
+        from sktime.exceptions import NotFittedError
+        from sktime.regression.dummy import DummyRegressor
+        from yobx import to_onnx
+
+        with self.assertRaises(NotFittedError):
+            to_onnx(DummyRegressor(), (np.zeros((1, 2, 5)),))
 
 
 @requires_sklearn("1.4")

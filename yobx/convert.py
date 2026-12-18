@@ -13,6 +13,14 @@ from typing import Any, Dict, Optional, Sequence, Union
 DEFAULT_TARGET_OPSET = 28
 
 _SKTIME_MLP_REGRESSOR = ("sktime.regression.deep_learning.mlp", "MLPRegressor")
+_SKTIME_DUMMY_REGRESSOR = ("sktime.regression.dummy", "DummyRegressor")
+
+
+def _is_instance(value: Any, model_type: tuple[str, str]) -> bool:
+    """Checks an optional model type without importing its package."""
+    module_name, class_name = model_type
+    module = sys.modules.get(module_name)
+    return module is not None and isinstance(value, getattr(module, class_name, ()))
 
 
 def guess_export(
@@ -67,15 +75,15 @@ def guess_export(
             return False
         if explicit and isinstance(value, (str, bytes, os.PathLike)):
             return True
-        for module_name, class_name in (
+        for model_type in (
             ("torch.nn", "Module"),
             ("sklearn.base", "BaseEstimator"),
             ("tensorflow", "Module"),
             ("polars", "LazyFrame"),
             _SKTIME_MLP_REGRESSOR,
+            _SKTIME_DUMMY_REGRESSOR,
         ):
-            module = sys.modules.get(module_name)
-            if module is not None and isinstance(value, getattr(module, class_name, ())):
+            if _is_instance(value, model_type):
                 return True
         return callable(value) and (
             explicit or getattr(value, "__module__", None) == namespace["__name__"]
@@ -144,14 +152,14 @@ def guess_export(
 
         # Disallow mapping-style args for framework models and TFLite/LiteRT artifacts.
         is_framework_model = False
-        for module_name, class_name in (
+        for model_type in (
             ("torch.nn", "Module"),
             ("sklearn.base", "BaseEstimator"),
             ("tensorflow", "Module"),
             _SKTIME_MLP_REGRESSOR,
+            _SKTIME_DUMMY_REGRESSOR,
         ):
-            module = sys.modules.get(module_name)
-            if module is not None and isinstance(model, getattr(module, class_name, ())):
+            if _is_instance(model, model_type):
                 is_framework_model = True
                 break
 
@@ -214,6 +222,8 @@ def to_onnx(
       converter with the same options. Pass one example array in *args* with
       shape ``(n_instances, n_channels, series_length)``; the graph returns a
       one-dimensional array of predictions, like ``model.predict``.
+      A fitted ``sktime.regression.dummy.DummyRegressor`` accepts the same
+      input format and delegates to the scikit-learn converter without TensorFlow.
     * **LiteRT / TFLite** — when *model* is :class:`bytes` (raw flatbuffer)
       or a :class:`str` / :class:`os.PathLike` whose path ends with
       ``".tflite"``.  Delegates to :func:`yobx.litert.to_onnx`.  Extra
@@ -396,9 +406,7 @@ def to_onnx(
 
         kwargs["builder_cls"] = OnnxLightGraphBuilder
 
-    module_name, class_name = _SKTIME_MLP_REGRESSOR
-    sktime_mlp = sys.modules.get(module_name)
-    if sktime_mlp is not None and isinstance(model, getattr(sktime_mlp, class_name, ())):
+    if _is_instance(model, _SKTIME_MLP_REGRESSOR):
         model.check_is_fitted()
         if not isinstance(args, (tuple, list)) or len(args) != 1:
             raise ValueError("sktime MLPRegressor export expects one input in args, e.g. (X,).")
@@ -420,6 +428,27 @@ def to_onnx(
     # ------------------------------------------------------------------ #
     if has_sklearn():
         from sklearn.base import BaseEstimator  # noqa: PLC0415
+
+        if _is_instance(model, _SKTIME_DUMMY_REGRESSOR):
+            model.check_is_fitted()
+            if not isinstance(args, (tuple, list)) or len(args) != 1:
+                raise ValueError(
+                    "sktime DummyRegressor export expects one input in args, e.g. (X,)."
+                )
+            model = model.sklearn_dummy_regressor
+
+            def convert_dummy(g, sts, outputs, estimator, X, name):
+                """Preserves sktime's prediction dtype independently of the input dtype."""
+                from ._onnx_shim import onnx
+                from .sklearn.dummy.dummy import sklearn_dummy_regressor
+
+                return sklearn_dummy_regressor(
+                    g, sts, outputs, estimator, X, name, output_type=onnx.TensorProto.DOUBLE
+                )
+
+            extra_converters = dict(kwargs.get("extra_converters") or {})
+            extra_converters.setdefault(type(model), convert_dummy)
+            kwargs["extra_converters"] = extra_converters
 
         if isinstance(model, BaseEstimator):
             from .sklearn import (  # noqa: PLC0415
@@ -474,7 +503,7 @@ def to_onnx(
     raise TypeError(
         f"to_onnx: unsupported model type {type(model)!r}. "
         "Supported types: torch.nn.Module, sklearn.base.BaseEstimator, "
-        "tensorflow.Module, sktime MLPRegressor, bytes (TFLite flatbuffer), "
+        "tensorflow.Module, sktime MLPRegressor or DummyRegressor, bytes (TFLite flatbuffer), "
         "str / os.PathLike (SQL query or .tflite path), "
         "callable (DataFrame-tracing function or numpy function), "
         "polars.LazyFrame."
