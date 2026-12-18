@@ -1,4 +1,6 @@
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+import functools
+import inspect
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar, Union, cast
 import numpy as np
 from onnx_light.onnx import ValueInfoProto
 from ..typing import GraphBuilderExtendedProtocol
@@ -174,3 +176,123 @@ def register_inputs(
             )  # type: ignore
             expanded_names.append(name)
     return expanded_names
+
+
+CONVERSION_LISTENERS: List[Callable[[Dict[str, str]], None]] = []
+"""
+Functions called after every conversion made by a function decorated with
+:func:`record_conversion`, :class:`yobx.ext_test_case.ExtTestCase` uses it
+to build a test report.
+"""
+_CONVERSION_DEPTH = [0]
+_SHORT_DTYPES = {
+    "float64": "fp64",
+    "float32": "fp32",
+    "float16": "fp16",
+    "bfloat16": "bf16",
+    "double": "fp64",
+    "float": "fp32",
+    "half": "fp16",
+}
+
+
+def _short_option(value: Any) -> str:
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return str(value)
+    if isinstance(value, dict) and all(
+        isinstance(v, (bool, int, float, str)) for v in value.values()
+    ):
+        return "{" + ",".join(f"{k}:{v}" for k, v in value.items()) + "}"
+    return type(value).__name__
+
+
+def describe_conversion(
+    library: str, model: Any, args: Any, kwargs: Dict[str, Any]
+) -> Dict[str, str]:
+    """
+    Describes a conversion with short strings.
+
+    :param library: converted library
+    :param model: converted model
+    :param args: dummy inputs
+    :param kwargs: options given to the conversion function
+
+    Returns:
+        A dictionary with keys ``library``, ``model_id``, ``dtype``, ``provider``,
+        ``options``.
+    """
+    dtype, provider = "", ""
+    flat = list(args.values()) if isinstance(args, dict) else args
+    flat = flat if isinstance(flat, (list, tuple)) else [flat]
+    for arg in flat:
+        if isinstance(arg, np.dtype) or (isinstance(arg, type) and issubclass(arg, np.generic)):
+            name = np.dtype(arg).name
+        elif hasattr(arg, "dtype"):
+            name = str(arg.dtype).removeprefix("torch.").removeprefix("tf.")
+        else:
+            continue
+        if not dtype or name in _SHORT_DTYPES:
+            dtype = _SHORT_DTYPES.get(name, name)
+        device_type = getattr(getattr(arg, "device", None), "type", None)
+        if not provider and isinstance(device_type, str):
+            provider = device_type
+        if name in _SHORT_DTYPES:
+            break
+    if isinstance(model, str):
+        model_id = "query"
+    elif inspect.isfunction(model):
+        model_id = model.__name__
+    else:
+        model_id = type(model).__name__
+    strategy = getattr(kwargs.get("export_options"), "strategy", None)
+    if strategy:
+        library = f"{library}-{strategy}"
+    options = ";".join(
+        f"{k}={_short_option(v)}"
+        for k, v in sorted(kwargs.items())
+        if k not in {"kwargs", "verbose", "filename"}
+    )
+    return dict(
+        library=library, model_id=model_id, dtype=dtype, provider=provider, options=options
+    )
+
+
+_F = TypeVar("_F", bound=Callable[..., Any])
+
+
+def record_conversion(library: str) -> Callable[[_F], _F]:
+    """
+    Decorates a conversion function whose first two parameters are the model
+    and the dummy inputs,
+    every function in :data:`CONVERSION_LISTENERS` receives the result of
+    :func:`describe_conversion` before every outermost conversion.
+
+    :param library: converted library
+
+    Returns:
+        The decorator.
+    """
+
+    def decorator(fct: _F) -> _F:
+        model_name, args_name = list(inspect.signature(fct).parameters)[:2]
+
+        @functools.wraps(fct)
+        def wrapper(*args, **kwargs):
+            if CONVERSION_LISTENERS and _CONVERSION_DEPTH[0] == 0:
+                description = describe_conversion(
+                    library,
+                    args[0] if args else kwargs.get(model_name),
+                    args[1] if len(args) > 1 else kwargs.get(args_name, ()),
+                    {k: v for k, v in kwargs.items() if k not in {model_name, args_name}},
+                )
+                for listener in CONVERSION_LISTENERS:
+                    listener(description)
+            _CONVERSION_DEPTH[0] += 1
+            try:
+                return fct(*args, **kwargs)
+            finally:
+                _CONVERSION_DEPTH[0] -= 1
+
+        return cast(_F, wrapper)
+
+    return decorator

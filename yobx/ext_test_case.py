@@ -1331,8 +1331,10 @@ def statistics_on_file(filename: str) -> Dict[str, Union[int, float, str]]:
 PRECISION_REPORT_ENV = "YOBX_PRECISION_REPORT"
 """
 Environment variable defining the CSV file :class:`ExtTestCase` appends
-a row to for every test calling :meth:`ExtTestCase.add_report_info`
-or whose name contains ``<dtype>_<provider>``.
+rows to for every test converting a model with a function decorated by
+:func:`yobx.helpers.to_onnx_helper.record_conversion` (one row per conversion),
+calling :meth:`ExtTestCase.add_report_info` or whose name contains
+``<dtype>_<provider>``.
 """
 PRECISION_REPORT_DTYPES = ["fp32", "fp16", "bf16", "int8", "int4", "int2"]
 PRECISION_REPORT_PROVIDERS = ["cpu", "cuda"]
@@ -1501,31 +1503,54 @@ class ExtTestCase(unittest.TestCase):
             {k: v for k, v in values.items() if v is not None}
         )
 
-    def _make_report_row(self, status: str) -> Optional[Dict[str, str]]:
+    def _make_report_rows(self, status: str) -> List[Dict[str, str]]:
         info = {**type(self).report_info, **self.__dict__.get("_report_info", {})}
         match = _PRECISION_REPORT_PATTERN.search(self._testMethodName)
-        if not info and match is None:
-            return None
+        conversions = []
+        for conversion in self.__dict__.get("_report_conversions", []):
+            if conversion not in conversions:
+                conversions.append(conversion)
+        if not info and match is None and not conversions:
+            return []
         module_name = type(self).__module__
         module = sys.modules.get(module_name)
         module_file = getattr(module, "__file__", None)
         name = self._testMethodName
         if match is not None:
             name = _PRECISION_REPORT_PATTERN.sub("", name, count=1)
-        return {
+        common = {
             "date": precision_report_date(),
             "commit": get_git_commit(os.path.dirname(os.path.abspath(module_file or "."))),
-            "library": info.get("library", ".".join(module_name.split(".")[1:-1]) or module_name),
-            "model-id": info.get("model_id", getattr(module, "MODEL_NAME", "")),
             "scenario": info.get("scenario", name.removeprefix("test_")),
-            "dtype": info.get("dtype", match.group(1) if match else ""),
-            "provider": info.get("provider", match.group(2) if match else ""),
-            "options": info.get("options", ""),
             "status": status,
         }
+        rows = []
+        for conversion in conversions or [{}]:
+            model_id = getattr(module, "MODEL_NAME", None) or conversion.get("model_id", "")
+            rows.append(
+                {
+                    **common,
+                    "library": info.get(
+                        "library",
+                        conversion.get("library")
+                        or ".".join(module_name.split(".")[1:-1])
+                        or module_name,
+                    ),
+                    "model-id": info.get("model_id", model_id),
+                    "dtype": info.get(
+                        "dtype", match.group(1) if match else conversion.get("dtype", "")
+                    ),
+                    "provider": info.get(
+                        "provider", match.group(2) if match else conversion.get("provider", "")
+                    ),
+                    "options": info.get("options", conversion.get("options", "")),
+                }
+            )
+        return rows
 
     def run(self, result=None):
         self._report_info: Dict[str, str] = {}
+        self._report_conversions: List[Dict[str, str]] = []
         filename = os.environ.get(PRECISION_REPORT_ENV)
         if not filename:
             return super().run(result)
@@ -1539,12 +1564,19 @@ class ExtTestCase(unittest.TestCase):
             if stop_test_run is not None:
                 stop_test_run()
             return result
+        from .helpers.to_onnx_helper import CONVERSION_LISTENERS
+
         recorder = PrecisionReportResult(result)
-        super().run(recorder)
+        listener = self._report_conversions.append
+        CONVERSION_LISTENERS.append(listener)
+        try:
+            super().run(recorder)
+        finally:
+            CONVERSION_LISTENERS.remove(listener)
         if recorder.status is not None:
-            row = self._make_report_row(recorder.status)
-            if row is not None:
-                append_precision_report(filename, [row])
+            rows = self._make_report_rows(recorder.status)
+            if rows:
+                append_precision_report(filename, rows)
         return result
 
     def shortDescription(self):

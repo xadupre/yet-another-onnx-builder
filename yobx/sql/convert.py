@@ -19,7 +19,7 @@ import numpy as np
 from .. import DEFAULT_TARGET_OPSET
 from ..container import ExportArtifact
 from ..helpers.onnx_helper import np_dtype_to_tensor_dtype
-from ..helpers.to_onnx_helper import _dataframe_to_dtypes, _is_dataframe
+from ..helpers.to_onnx_helper import _dataframe_to_dtypes, _is_dataframe, record_conversion
 from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ..xtracing import TracedDataFrame, trace_dataframe, trace_numpy_function
 from .polars_convert import lazyframe_to_onnx
@@ -72,6 +72,7 @@ def _normalize_input_dtypes(
     return input_dtypes  # type: ignore[return-value]
 
 
+@record_conversion("sql")
 def dataframe_to_onnx(
     func: Callable,
     input_dtypes: Union[
@@ -227,6 +228,7 @@ def dataframe_to_onnx(
     )
 
 
+@record_conversion("sql")
 def trace_numpy_to_onnx(
     func: Callable,
     *inputs: np.ndarray,
@@ -375,6 +377,7 @@ def trace_numpy_to_onnx(
     return onx
 
 
+@record_conversion("sql")
 def to_onnx(
     dataframe_or_query: Union[  # type: ignore
         str,

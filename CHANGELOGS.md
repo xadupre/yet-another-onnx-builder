@@ -11,6 +11,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   library, model id, scenario, dtype, provider, options) when
   `YOBX_PRECISION_REPORT` is set. Pytest writes it by default in
   `precision_report.csv`, option `--precision-report=` disables it.
+  Conversions made with the `to_onnx` functions of every library are recorded
+  through `yobx.helpers.to_onnx_helper.record_conversion`.
 - PyTorch ONNX export can capture a full graph from a static inference sample
   with `ExportOptions(strategy="compile")` or `yobx.torch.compile_for_onnx`.
 - `ExportOptions(strategy="block")` builds a Transformers `LlamaForCausalLM`

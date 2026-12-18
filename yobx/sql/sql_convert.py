@@ -55,6 +55,7 @@ from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ._expr import _ExprEmitter
 from .coverage import not_implemented_error
 from .ops import get_sql_op_converter
+from ..helpers.to_onnx_helper import record_conversion
 from yobx.xtracing.parse import GroupByOp, JoinOp, ParsedQuery, PivotTableOp, SelectOp, parse_sql
 
 # ---------------------------------------------------------------------------
@@ -164,6 +165,7 @@ def sql_to_onnx_graph(
     )
 
 
+@record_conversion("sql")
 def sql_to_onnx(
     query: str,
     input_dtypes: Dict[str, Union[np.dtype, type, str]],

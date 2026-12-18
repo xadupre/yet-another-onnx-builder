@@ -10,8 +10,10 @@ from ..container import ExportArtifact
 from ..helpers.onnx_helper import np_dtype_to_tensor_dtype
 from ..builder.onnxlight import OnnxLightGraphBuilder as GraphBuilder
 from ._lowerings import DynamicSources, lower_jaxpr
+from ..helpers.to_onnx_helper import record_conversion
 
 
+@record_conversion("jax")
 def to_onnx(
     model: Callable,
     args: Tuple[Any, ...],
