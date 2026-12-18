@@ -1,3 +1,4 @@
+import contextvars
 import functools
 import inspect
 import os
@@ -186,7 +187,7 @@ Functions called after every conversion made by a function decorated with
 :func:`record_conversion`, :class:`yobx.ext_test_case.ExtTestCase` uses it
 to build a test report.
 """
-_CONVERSION_DEPTH = [0]
+_CONVERSION_DEPTH = contextvars.ContextVar("_CONVERSION_DEPTH", default=0)
 _SHORT_DTYPES = {
     "float64": "fp64",
     "float32": "fp32",
@@ -295,9 +296,9 @@ def describe_conversion(
             continue
         if not dtype or name in _SHORT_DTYPES:
             dtype = _SHORT_DTYPES.get(name, name)
-        device_type = getattr(getattr(arg, "device", None), "type", None)
-        if not provider and isinstance(device_type, str):
-            provider = device_type
+            # The provider must come from the input defining the selected dtype.
+            device_type = getattr(getattr(arg, "device", None), "type", None)
+            provider = device_type if isinstance(device_type, str) else ""
         if name in _SHORT_DTYPES:
             break
     if library == "sql" and isinstance(model, str):
@@ -344,7 +345,7 @@ def record_conversion(library: str) -> Callable[[_F], _F]:
 
         @functools.wraps(fct)
         def wrapper(*args, **kwargs):
-            if CONVERSION_LISTENERS and _CONVERSION_DEPTH[0] == 0:
+            if CONVERSION_LISTENERS and _CONVERSION_DEPTH.get() == 0:
                 bound = inspect.signature(fct).bind_partial(*args, **kwargs)
                 parameters = inspect.signature(fct).parameters
                 bound_arguments = bound.arguments
@@ -366,11 +367,11 @@ def record_conversion(library: str) -> Callable[[_F], _F]:
                 )
                 for listener in CONVERSION_LISTENERS:
                     listener(description)
-            _CONVERSION_DEPTH[0] += 1
+            token = _CONVERSION_DEPTH.set(_CONVERSION_DEPTH.get() + 1)
             try:
                 return fct(*args, **kwargs)
             finally:
-                _CONVERSION_DEPTH[0] -= 1
+                _CONVERSION_DEPTH.reset(token)
 
         return cast(_F, wrapper)
 

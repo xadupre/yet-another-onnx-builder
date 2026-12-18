@@ -1,10 +1,11 @@
+import threading
 import unittest
 from types import SimpleNamespace
 
 import numpy as np
 from onnx_light.onnx import TensorProto, helper
 
-from yobx.ext_test_case import ExtTestCase
+from yobx.ext_test_case import ExtTestCase, requires_torch
 from yobx.helpers.to_onnx_helper import (
     CONVERSION_LISTENERS,
     describe_conversion,
@@ -126,6 +127,35 @@ class TestRecordConversion(ExtTestCase):
         description = describe_conversion("sklearn", object(), (DataFrameInput(),), {})
         self.assertEqual("fp32", description["dtype"])
 
+    def test_provider_comes_from_input_defining_dtype(self):
+        class CudaInt:
+            dtype = "torch.int64"
+            device = SimpleNamespace(type="cuda")
+
+        class CpuHalf:
+            dtype = "torch.float16"
+            device = SimpleNamespace(type="cpu")
+
+        recorded = self._record(_variadic_to_onnx, "model", CudaInt(), CpuHalf())
+        self.assertEqual(("fp16", "cpu"), (recorded[0]["dtype"], recorded[0]["provider"]))
+
+    def test_nested_conversion_in_another_thread_is_recorded(self):
+        recorded = []
+
+        @record_conversion("outer")
+        def outer_to_onnx(model, args):
+            thread = threading.Thread(target=_inner_to_onnx, args=(model, args))
+            thread.start()
+            thread.join()
+
+        CONVERSION_LISTENERS.append(recorded.append)
+        try:
+            outer_to_onnx("model", ())
+        finally:
+            CONVERSION_LISTENERS.remove(recorded.append)
+        self.assertEqual(["outer", "inner"], [r["library"] for r in recorded])
+
+    @requires_torch()
     def test_export_options_values_distinguish_conversions(self):
         from yobx.torch import ExportOptions
 
@@ -161,6 +191,12 @@ class TestRecordConversion(ExtTestCase):
         rows = self._make_report_rows("passed")
         self.assertEqual(["int2", "int4"], [row["dtype"] for row in rows])
         self.assertEqual(["bits=2", "bits=4"], [row["options"] for row in rows])
+
+    def test_report_rows_keep_identical_conversions(self):
+        conversion = dict(library="sklearn", model_id="m", dtype="fp32", provider="", options="")
+        self._record_report_conversion(conversion)
+        self._record_report_conversion(conversion)
+        self.assertEqual(2, len(self._make_report_rows("passed")))
 
 
 if __name__ == "__main__":

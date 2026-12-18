@@ -1507,10 +1507,7 @@ class ExtTestCase(unittest.TestCase):
         default_info = dict(type(self).report_info)
         current_info = self.__dict__.get("_report_info", {})
         match = _PRECISION_REPORT_PATTERN.search(self._testMethodName)
-        conversions = []
-        for conversion in self.__dict__.get("_report_conversions", []):
-            if conversion not in conversions:
-                conversions.append(conversion)
+        conversions = self.__dict__.get("_report_conversions", [])
         if not default_info and not current_info and match is None and not conversions:
             return []
         module_name = type(self).__module__
