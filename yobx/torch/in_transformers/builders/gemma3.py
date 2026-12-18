@@ -123,8 +123,8 @@ class Gemma3VisionBlockBuilder(_Gemma3BlockBuilder):
         model = cast(Gemma3ForConditionalGeneration, self.model)
         config = cast(SiglipVisionConfig, model.config.vision_config)
         tower = model.model.vision_tower
-        hidden = int(config.hidden_size)
-        heads = int(config.num_attention_heads)
+        hidden = config.hidden_size
+        heads = config.num_attention_heads
         head_dim = hidden // heads
         approximate = _GELU_APPROXIMATIONS[config.hidden_act]
         g.make_tensor_input(
@@ -312,15 +312,17 @@ class Gemma3DecoderBlockBuilder(_Gemma3BlockBuilder):
         model = cast(Gemma3ForConditionalGeneration, self.model)
         config = cast(Gemma3TextConfig, model.config.text_config)
         language_model = model.model.language_model
-        kv_heads = int(config.num_key_value_heads)
-        head_dim = int(config.head_dim)
+        kv_heads = config.num_key_value_heads
+        head_dim = config.head_dim
         past = self.make_inputs(len(language_model.layers), kv_heads, head_dim)
         g.make_tensor_input(
             "image_features",
             self.dtype,
             ("num_images", model.config.mm_tokens_per_image, config.hidden_size),
         )
-        is_image = g.op.Equal("input_ids", np.array(model.config.image_token_id, dtype=np.int64))
+        is_image = cast(
+            str, g.op.Equal("input_ids", np.array(model.config.image_token_id, dtype=np.int64))
+        )
         embed_tokens = language_model.embed_tokens
         embedding = self.initializer("embed_tokens.weight", embed_tokens.weight)
         x = self.embed(embedding, is_image, embed_tokens.scalar_embed_scale)
