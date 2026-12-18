@@ -64,7 +64,9 @@ class LlamaBlockBuilder(BlockBuilder):
         model = cast(Union[LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM], self.model)
         config = model.config
         kv_heads = int(config.num_key_value_heads or config.num_attention_heads)
-        head_dim = int(config.head_dim or config.hidden_size // config.num_attention_heads)
+        head_dim = int(
+            getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
+        )
         past = self.make_inputs(len(model.model.layers), kv_heads, head_dim)
         embedding = self.initializer("embed_tokens.weight", model.model.embed_tokens.weight)
         x = cast(str, g.op.Gather(embedding, "input_ids"))

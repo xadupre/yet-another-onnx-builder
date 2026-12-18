@@ -291,12 +291,14 @@ class TestBlockTinyLLM(ExtTestCase):
             expected = model(
                 input_ids, attention_mask=mask, position_ids=position_ids, use_cache=True
             )
-        config.head_dim = config.hidden_size // config.num_attention_heads
+        self.assertFalse(hasattr(config, "head_dim"))
+        cache_config = copy.deepcopy(config)
+        cache_config.head_dim = config.hidden_size // config.num_attention_heads
         feed = {
             "input_ids": input_ids.numpy(),
             "position_ids": position_ids.numpy(),
             "attention_mask": mask.numpy(),
-            **self.empty_cache(config, 1, torch.float32),
+            **self.empty_cache(cache_config, 1, torch.float32),
         }
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint"
