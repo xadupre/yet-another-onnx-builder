@@ -211,6 +211,139 @@ class TestBlockTinyLLM(ExtTestCase):
                 for a, b in zip(actual, reference, strict=True):
                     np.testing.assert_array_equal(a, b)
 
+    def test_qwen3_block_matches_pytorch(self):
+        import torch
+        from onnx_light import onnx
+        from transformers import Qwen3Config, Qwen3ForCausalLM
+        from yobx.torch.in_transformers.builders import build_block_checkpoint, build_block_model
+
+        config = Qwen3Config(
+            vocab_size=32,
+            hidden_size=32,
+            intermediate_size=64,
+            num_hidden_layers=1,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            head_dim=16,
+            tie_word_embeddings=True,
+        )
+        model = Qwen3ForCausalLM(config).eval()
+        input_ids = torch.tensor([[1, 2, 3]])
+        position_ids = torch.arange(3).unsqueeze(0)
+        mask = torch.ones_like(input_ids)
+        with torch.no_grad():
+            expected = model(
+                input_ids, attention_mask=mask, position_ids=position_ids, use_cache=True
+            )
+        feed = {
+            "input_ids": input_ids.numpy(),
+            "position_ids": position_ids.numpy(),
+            "attention_mask": mask.numpy(),
+            **self.empty_cache(config, 1, torch.float32),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "checkpoint"
+            model.save_pretrained(checkpoint)
+            path = Path(directory) / "decoder.onnx"
+            build_block_checkpoint(checkpoint, path)
+            for proto in (
+                build_block_model(model).get_proto(),
+                onnx.load(path, load_external_data=True),
+            ):
+                logits, key, value = self.make_session(proto).run(None, feed)
+                np.testing.assert_allclose(logits, expected.logits.numpy(), atol=1e-5, rtol=1e-4)
+                layer = expected.cache.layers[0]
+                np.testing.assert_allclose(key, layer.keys.numpy(), atol=1e-5, rtol=1e-4)
+                np.testing.assert_allclose(value, layer.values.numpy(), atol=1e-5, rtol=1e-4)
+
+    def test_qwen3_06b_block_checkpoint_from_hub_cache(self):
+        import subprocess
+        import sys
+        import torch
+        from onnx_light import onnx
+        from transformers import Qwen3Config, Qwen3ForCausalLM
+
+        config = Qwen3Config(
+            architectures=["Qwen3ForCausalLM"],
+            vocab_size=151936,
+            hidden_size=1024,
+            intermediate_size=3072,
+            num_hidden_layers=28,
+            num_attention_heads=16,
+            num_key_value_heads=8,
+            head_dim=128,
+            max_position_embeddings=40960,
+            rope_parameters={"rope_type": "default", "rope_theta": 1000000.0},
+            tie_word_embeddings=True,
+        )
+        with torch.device("meta"):
+            model = Qwen3ForCausalLM(config)
+        # A sparse Safetensors file represents the full zero-filled dummy checkpoint.
+        header = {}
+        end = 0
+        for name, parameter in model.named_parameters():
+            start, end = end, end + 2 * parameter.numel()
+            header[name] = {
+                "dtype": "BF16",
+                "shape": list(parameter.shape),
+                "data_offsets": [start, end],
+            }
+        header_bytes = json.dumps(header).encode("utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            repo = base / ".yobx-checkpoints" / "models--Qwen--Qwen3-0.6B"
+            revision = "a" * 40
+            snapshot = repo / "snapshots" / revision
+            snapshot.mkdir(parents=True)
+            config.save_pretrained(snapshot)
+            (repo / "refs").mkdir()
+            (repo / "refs" / "main").write_text(revision, encoding="utf-8")
+            weights = snapshot / "model-00001-of-00001.safetensors"
+            (snapshot / "model.safetensors.index.json").write_text(
+                json.dumps(
+                    {
+                        "metadata": {"total_size": end},
+                        "weight_map": dict.fromkeys(header, weights.name),
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with weights.open("wb") as stream:
+                stream.write(len(header_bytes).to_bytes(8, "little"))
+                stream.write(header_bytes)
+                stream.truncate(stream.tell() + end)
+            path = base / "decoder.onnx"
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "yobx",
+                    "export",
+                    "Qwen/Qwen3-0.6B",
+                    "--format",
+                    "transformers",
+                    "--dtype",
+                    "bfloat16",
+                    "-o",
+                    str(path),
+                ],
+                env={**os.environ, "HF_HUB_OFFLINE": "1"},
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            proto = onnx.load(path, load_external_data=False)
+            external = [t for t in proto.graph.initializer if t.external_data]
+            self.assertEqual(len(external), len(header))
+            self.assertEqual(len(proto.graph.persistent_bindings), 2 * config.num_hidden_layers)
+            locations = {
+                e.value for t in external for e in t.external_data if e.key == "location"
+            }
+            self.assertEqual(locations, {weights.relative_to(base).as_posix()})
+            self.assertFalse(path.with_name(path.name + ".data").exists())
+
     def test_block_checkpoint_rejects_references_outside_output_directory(self):
         from transformers import LlamaConfig, LlamaForCausalLM
         from yobx.torch.in_transformers.builders import build_block_checkpoint

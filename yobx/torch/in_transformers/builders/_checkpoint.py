@@ -1,4 +1,4 @@
-"""Reads Llama checkpoint tensors on demand for file-based block export."""
+"""Reads checkpoint tensors on demand for file-based block export."""
 
 import json
 import os
@@ -7,10 +7,10 @@ from tempfile import TemporaryDirectory
 from typing import Any, Dict, Optional, Tuple, Union
 
 import torch
+from huggingface_hub import constants
 from onnx_light import onnx
 from safetensors import safe_open
-from transformers import AutoConfig, LlamaConfig, LlamaForCausalLM
-from transformers.models.llama.modeling_llama import LlamaRotaryEmbedding
+from transformers import AutoConfig, AutoModelForCausalLM, LlamaConfig, Qwen3Config
 from transformers.utils import (
     CONFIG_NAME,
     SAFE_WEIGHTS_INDEX_NAME,
@@ -34,7 +34,7 @@ _ONNX_WEIGHT_TYPES = {
 
 
 def _find_checkpoint_weights(
-    source: str, revision: str, *filenames: str
+    source: str, revision: str, *filenames: str, cache_dir: Optional[Path] = None
 ) -> Optional[Tuple[str, Optional[Dict[str, str]]]]:
     """Finds the weight file or the index with its resolved tensor-to-shard mapping."""
     root = Path(os.path.abspath(source))
@@ -43,13 +43,19 @@ def _find_checkpoint_weights(
         if is_local and not Path(os.path.abspath(root / filename)).is_relative_to(root):
             raise ValueError(f"Checkpoint file {filename!r} must be inside {str(root)!r}.")
         path = cached_file(
-            source, filename, revision=revision, _raise_exceptions_for_missing_entries=False
+            source,
+            filename,
+            revision=revision,
+            cache_dir=cache_dir,
+            _raise_exceptions_for_missing_entries=False,
         )
         if path is None:
             continue
         if not filename.endswith(".index.json"):
             return path, None
-        shard_files, metadata = get_checkpoint_shard_files(source, path, revision=revision)
+        shard_files, metadata = get_checkpoint_shard_files(
+            source, path, revision=revision, cache_dir=cache_dir
+        )
         if not shard_files:
             raise FileNotFoundError(f"No shards found for checkpoint index {path!r}.")
         weight_map = metadata["weight_map"]
@@ -70,7 +76,7 @@ class _CheckpointWeights:
             name for name, param in model.named_parameters() if id(param) not in self.names
         ]
         if missing:
-            raise ValueError(f"Missing Llama checkpoint weights: {', '.join(missing)}.")
+            raise ValueError(f"Missing checkpoint weights: {', '.join(missing)}.")
 
     @staticmethod
     def _check_shape(name: str, actual, expected) -> None:
@@ -139,9 +145,10 @@ def build_block_checkpoint(
     verbose: int = 0,
 ) -> onnx.ModelProto:
     """
-    Exports a Llama checkpoint to ONNX, referencing the original Safetensors weights.
+    Exports a Llama or Qwen3 checkpoint to ONNX, referencing the original Safetensors weights.
 
     Without quantization, the original shards must be under the ONNX directory.
+    Hub IDs download to a cache under that directory if the usual cache is outside it.
     Casts and transposes are represented in the graph rather than replacing
     the checkpoint weights. Explicit quantization writes derived initializers;
     it also supports legacy checkpoints loaded through Transformers.
@@ -169,26 +176,28 @@ def build_block_checkpoint(
     if destination.is_dir() or (quantization is not None and data_destination.is_dir()):
         raise IsADirectoryError(f"The output model and sidecar must be files: {destination}.")
 
-    config_path = cached_file(source, CONFIG_NAME, revision=revision)
-    revision = extract_commit_hash(config_path, None) or revision
     base = destination.parent.resolve()
+    cache_dir = None
     if (
         quantization is None
         and not Path(source).is_dir()
-        and config_path is not None
-        and not Path(config_path).resolve().is_relative_to(base)
+        and not Path(constants.HF_HUB_CACHE).resolve().is_relative_to(base)
     ):
-        raise ValueError(
-            "The Hub cache is outside the ONNX output directory. "
-            "Use 'hf download --local-dir' to place the checkpoint under the output directory, "
-            "or save the ONNX model in a directory containing the cached files."
-        )
-    config = AutoConfig.from_pretrained(source, revision=revision)
-    if not isinstance(config, LlamaConfig) or (
-        config.architectures and "LlamaForCausalLM" not in config.architectures
+        cache_dir = base / ".yobx-checkpoints"
+    config_path = cached_file(source, CONFIG_NAME, revision=revision, cache_dir=cache_dir)
+    revision = extract_commit_hash(config_path, None) or revision
+    config = AutoConfig.from_pretrained(source, revision=revision, cache_dir=cache_dir)
+    if isinstance(config, LlamaConfig):
+        architecture = "LlamaForCausalLM"
+    elif isinstance(config, Qwen3Config):
+        architecture = "Qwen3ForCausalLM"
+    else:
+        architecture = None
+    if architecture is None or (
+        config.architectures and architecture not in config.architectures
     ):
         raise NotImplementedError(
-            "Block checkpoint export requires a LlamaForCausalLM checkpoint."
+            "Block checkpoint export requires a LlamaForCausalLM or Qwen3ForCausalLM checkpoint."
         )
     if getattr(config, "quantization_config", None) is not None:
         raise NotImplementedError(
@@ -201,7 +210,7 @@ def build_block_checkpoint(
     if config_path is not None and Path(config_path).resolve() in outputs:
         raise ValueError("The output must not overwrite the checkpoint configuration.")
     weights = _find_checkpoint_weights(
-        source, revision, SAFE_WEIGHTS_NAME, SAFE_WEIGHTS_INDEX_NAME
+        source, revision, SAFE_WEIGHTS_NAME, SAFE_WEIGHTS_INDEX_NAME, cache_dir=cache_dir
     )
     from_safetensors = weights is not None
     if weights is None:
@@ -231,9 +240,9 @@ def build_block_checkpoint(
             with safe_open(weights_path, framework="pt", device="cpu") as safetensors:
                 files = dict.fromkeys(safetensors.keys(), weights_path)
         with torch.device("meta"):
-            model = LlamaForCausalLM._from_config(config, dtype=dtype).eval()
+            model = AutoModelForCausalLM.from_config(config, dtype=dtype).eval()
         with torch.device("cpu"):
-            model.model.rotary_emb = LlamaRotaryEmbedding(config)
+            model.model.rotary_emb = type(model.model.rotary_emb)(config)
         loader = _CheckpointWeights(model, files)
     else:
         if verbose:

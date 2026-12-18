@@ -1,7 +1,7 @@
 """
 Builds Transformer models block by block, without tracing, like
-mbext (``modelbuilder``) does. Every architecture has its own builder
-deriving from :class:`BlockBuilder`; it appends the model to an existing
+mbext (``modelbuilder``) does. Each supported architecture is registered with a
+builder deriving from :class:`BlockBuilder`; it appends the model to an existing
 :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 Encoder-decoder models such as Whisper are exported as several graphs,
 one per component (``"encoder"``, ``"decoder"``).
@@ -23,7 +23,10 @@ from .quantization import (
     quantize_matmul_nbits,
 )
 
-BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {"LlamaForCausalLM": LlamaBlockBuilder}
+BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {
+    "LlamaForCausalLM": LlamaBlockBuilder,
+    "Qwen3ForCausalLM": LlamaBlockBuilder,
+}
 
 BLOCK_COMPONENT_BUILDERS: Dict[str, Dict[str, Type[BlockBuilder]]] = {
     "WhisperForConditionalGeneration": {

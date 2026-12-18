@@ -244,6 +244,16 @@ class TestTorchOnnxLightGraphBuilder(ExtTestCase):
         self.assertEqual(builder.get_shape(reduced), ())
         self.assertFalse(builder.has_device(builder.op.Add("X", "Z")))
 
+        builder.make_tensor_input("P", onnx.TensorProto.INT64, (2,), device=-1)
+        shape = builder.op.Shape("X")
+        self.assertFalse(builder.has_device(shape))
+        self.assertEqual(builder.get_device(builder.op.Add(shape, "P")), -1)
+        alias = builder.make_node("Identity", ["X"], _propagate_device=False)
+        self.assertFalse(builder.has_device(alias))
+        builder.set_device(alias, 0)
+        builder.set_device(alias, -2)
+        self.assertFalse(builder.has_device(alias))
+
     def test_device_transfer_replaces_inferred_device(self):
         """Records the requested device instead of inheriting the source device."""
         import torch
