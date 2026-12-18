@@ -1,8 +1,10 @@
 """
-Builds causal language models block by block, without tracing, like
+Builds Transformer models block by block, without tracing, like
 mbext (``modelbuilder``) does. Each supported architecture is registered with a
 builder deriving from :class:`BlockBuilder`; it appends the model to an existing
 :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
+Multimodal models such as Gemma3 are exported as several graphs,
+one per component (``"vision"``, ``"decoder"``).
 """
 
 from typing import Dict, Optional, Type, Union
@@ -13,6 +15,7 @@ from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExportArtifact, ExtendedModelContainer
 from ._checkpoint import build_block_checkpoint
 from .base import BlockBuilder
+from .gemma3 import Gemma3DecoderBlockBuilder, Gemma3VisionBlockBuilder
 from .llama import LlamaBlockBuilder
 from .quantization import (
     dequantize_matmul_nbits,
@@ -25,15 +28,41 @@ BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {
     "Qwen3ForCausalLM": LlamaBlockBuilder,
 }
 
+BLOCK_COMPONENT_BUILDERS: Dict[str, Dict[str, Type[BlockBuilder]]] = {
+    "Gemma3ForConditionalGeneration": {
+        "vision": Gemma3VisionBlockBuilder,
+        "decoder": Gemma3DecoderBlockBuilder,
+    }
+}
 
-def get_block_builder_class(model: torch.nn.Module) -> Type[BlockBuilder]:
-    """Returns the :class:`BlockBuilder` subclass supporting *model*."""
-    cls = BLOCK_BUILDERS.get(type(model).__name__)
+
+def get_block_builder_class(
+    model: torch.nn.Module, component: Optional[str] = None
+) -> Type[BlockBuilder]:
+    """
+    Returns the :class:`BlockBuilder` subclass supporting *model*.
+
+    :param model: model to export
+    :param component: graph to build for a model exported as several graphs,
+        such as ``"vision"`` or ``"decoder"`` for Gemma3, None otherwise
+    """
+    name = type(model).__name__
+    components = BLOCK_COMPONENT_BUILDERS.get(name)
+    if components is not None:
+        if component not in components:
+            raise ValueError(
+                f"Block export of {name} requires a component in {sorted(components)}, "
+                f"got {component!r}."
+            )
+        return components[component]
+    cls = BLOCK_BUILDERS.get(name)
     if cls is None:
         raise NotImplementedError(
-            f"Block export does not support {type(model).__name__}, "
-            f"supported classes are {sorted(BLOCK_BUILDERS)}."
+            f"Block export does not support {name}, supported classes are "
+            f"{sorted([*BLOCK_BUILDERS, *BLOCK_COMPONENT_BUILDERS])}."
         )
+    if component is not None:
+        raise ValueError(f"Block export of {name} builds a single graph, got {component!r}.")
     return cls
 
 
@@ -51,12 +80,14 @@ def build_block_model(
     external_threshold: int = 1024,
     return_optimize_report: bool = False,
     filename: Optional[str] = None,
+    component: Optional[str] = None,
 ) -> ExportArtifact:
     """
-    Builds the ONNX decoder of *model* with the builder registered for its class.
+    Builds the ONNX graph of *model* with the builder registered for its class.
 
     :param model: model in evaluation mode, for example a
-        :class:`transformers.LlamaForCausalLM`
+        :class:`transformers.LlamaForCausalLM` or a
+        :class:`transformers.Gemma3ForConditionalGeneration`
     :param builder: builder receiving the nodes, a new
         :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` targeting
         *target_opset* if None
@@ -72,11 +103,13 @@ def build_block_model(
     :param external_threshold: minimum number of elements for an external tensor
     :param return_optimize_report: collects optimization statistics
     :param filename: saves the model if specified
+    :param component: ``"vision"`` or ``"decoder"`` for a multimodal model
+        such as Gemma3, None for a decoder-only model
     :return: the exported model, past key/value inputs are bound to their present
         outputs with persistent bindings so that onnx-light's native
         ``ReferenceEvaluator.generate`` keeps the cache between steps
     """
-    cls = get_block_builder_class(model)
+    cls = get_block_builder_class(model, component)
     if large_model and (not isinstance(external_threshold, int) or external_threshold < 0):
         raise ValueError("The external-data threshold must be a nonnegative integer.")
     if builder is None:
@@ -124,7 +157,10 @@ def _build_block_artifact(
 
 __all__ = [
     "BLOCK_BUILDERS",
+    "BLOCK_COMPONENT_BUILDERS",
     "BlockBuilder",
+    "Gemma3DecoderBlockBuilder",
+    "Gemma3VisionBlockBuilder",
     "LlamaBlockBuilder",
     "build_block_checkpoint",
     "build_block_model",

@@ -109,6 +109,8 @@ class ExportOptions:
         to ``'int2'``, ``'int4'`` or ``'int8'``; None keeps the original weights
     :param block_contrib_ops: uses ``com.microsoft.MatMulNBits`` for quantized block
         export; False uses a local function made of standard ONNX operators
+    :param block_component: with ``strategy='block'``, the graph to build for a model
+        exported as several graphs, ``'vision'`` or ``'decoder'`` for Gemma3
     """
 
     _allowed = {
@@ -158,9 +160,12 @@ class ExportOptions:
         converting_library: Union[str, "ConvertingLibrary"] = ConvertingLibrary.DEFAULT,
         block_quantization: Optional[str] = None,
         block_contrib_ops: bool = True,
+        block_component: Optional[str] = None,
     ):
         if strategy != "block" and (block_quantization is not None or not block_contrib_ops):
             raise ValueError("Block quantization options require strategy='block'.")
+        if strategy != "block" and block_component is not None:
+            raise ValueError("block_component requires strategy='block'.")
         self.strict = strict
         self.tracing = tracing
         self.tracing_module_leaves = tracing_module_leaves
@@ -183,6 +188,7 @@ class ExportOptions:
         self.converting_library = converting_library
         self.block_quantization = block_quantization
         self.block_contrib_ops = block_contrib_ops
+        self.block_component = block_component
         if aten_as_function is None:
             from .interpreter.onnx_export import get_default_aten_as_function
 
