@@ -10,7 +10,7 @@ import torch
 from huggingface_hub import constants
 from onnx_light import onnx
 from safetensors import safe_open
-from transformers import AutoConfig, AutoModelForCausalLM, LlamaConfig, Qwen3Config
+from transformers import AutoConfig, AutoModelForCausalLM, LlamaConfig, Qwen2Config, Qwen3Config
 from transformers.utils import (
     CONFIG_NAME,
     SAFE_WEIGHTS_INDEX_NAME,
@@ -145,7 +145,7 @@ def build_block_checkpoint(
     verbose: int = 0,
 ) -> onnx.ModelProto:
     """
-    Exports a Llama or Qwen3 checkpoint to ONNX, referencing the original Safetensors weights.
+    Exports a Llama, Qwen2 or Qwen3 checkpoint to ONNX referencing its Safetensors weights.
 
     Without quantization, the original shards must be under the ONNX directory.
     Hub IDs download to a cache under that directory if the usual cache is outside it.
@@ -189,6 +189,8 @@ def build_block_checkpoint(
     config = AutoConfig.from_pretrained(source, revision=revision, cache_dir=cache_dir)
     if isinstance(config, LlamaConfig):
         architecture = "LlamaForCausalLM"
+    elif isinstance(config, Qwen2Config):
+        architecture = "Qwen2ForCausalLM"
     elif isinstance(config, Qwen3Config):
         architecture = "Qwen3ForCausalLM"
     else:
@@ -197,7 +199,8 @@ def build_block_checkpoint(
         config.architectures and architecture not in config.architectures
     ):
         raise NotImplementedError(
-            "Block checkpoint export requires a LlamaForCausalLM or Qwen3ForCausalLM checkpoint."
+            "Block checkpoint export requires a LlamaForCausalLM, Qwen2ForCausalLM or "
+            "Qwen3ForCausalLM checkpoint."
         )
     if getattr(config, "quantization_config", None) is not None:
         raise NotImplementedError(

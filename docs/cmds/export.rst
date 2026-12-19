@@ -238,7 +238,7 @@ Transformers checkpoints
 ++++++++++++++++++++++++
 
 **With a KV cache**: pass ``--format transformers`` with a Hugging Face model
-ID or a local checkpoint directory for Llama or Qwen3. This selects
+ID or a local checkpoint directory for Llama, Qwen2 or Qwen3. This selects
 ``--strategy block`` by default. It builds the decoder directly and adds past
 keys and values as inputs and present keys and values as outputs. For the first pass, feed
 zero-length past tensors; on subsequent passes, feed back the present tensors.

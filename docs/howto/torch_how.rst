@@ -161,9 +161,9 @@ You can also use :class:`~yobx.torch.in_transformers.YobxOnnxExporter` directly:
 How to build an ONNX decoder without tracing
 --------------------------------------------
 
-``strategy="block"`` accepts an evaluation-mode ``LlamaForCausalLM`` or
-``Qwen3ForCausalLM`` with full attention, default RoPE and SiLU, such as
-``arnir0/Tiny-LLM`` or ``Qwen/Qwen3-0.6B``. It reads the loaded weights
+``strategy="block"`` accepts an evaluation-mode ``LlamaForCausalLM``,
+``Qwen2ForCausalLM`` or ``Qwen3ForCausalLM`` with full attention, default RoPE
+and SiLU, such as ``arnir0/Tiny-LLM``, ``Qwen/Qwen2.5-0.5B`` or ``Qwen/Qwen3-0.6B``. It reads the loaded weights
 and constructs the decoder block by block. It takes no example inputs or
 ``dynamic_shapes``.
 
