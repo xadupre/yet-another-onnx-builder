@@ -7,6 +7,7 @@ import csv
 import datetime
 import functools
 import glob
+import html
 import importlib.metadata
 import itertools
 import logging
@@ -1330,7 +1331,7 @@ def statistics_on_file(filename: str) -> Dict[str, Union[int, float, str]]:
 
 PRECISION_REPORT_ENV = "YOBX_PRECISION_REPORT"
 """
-Environment variable defining the CSV file :class:`ExtTestCase` appends
+Environment variable defining the CSV or Markdown file :class:`ExtTestCase` appends
 rows to for every test converting a model with a function decorated by
 :func:`yobx.helpers.to_onnx_helper.record_conversion` (one row per conversion),
 calling :meth:`ExtTestCase.add_report_info` or whose name contains
@@ -1349,6 +1350,7 @@ PRECISION_REPORT_COLUMNS = [
     "options",
     "status",
     "test-name",
+    "block-contrib-ops",
 ]
 _PRECISION_REPORT_PATTERN = re.compile(
     rf"_({'|'.join(PRECISION_REPORT_DTYPES)})_({'|'.join(PRECISION_REPORT_PROVIDERS)})(?=_|$)"
@@ -1386,17 +1388,28 @@ def precision_report_date() -> str:
 
 def append_precision_report(filename: str, rows: List[Dict[str, str]]):
     """
-    Appends rows to the CSV precision report, writes the header if the file is empty.
+    Appends rows to the precision report, writing the header if the file is empty.
 
-    :param filename: CSV file
+    :param filename: output file, Markdown for ``.md`` and CSV otherwise
     :param rows: rows, every row is a dictionary indexed by ``PRECISION_REPORT_COLUMNS``
     """
     write_header = not os.path.exists(filename) or os.path.getsize(filename) == 0
     with open(filename, "a", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=PRECISION_REPORT_COLUMNS, restval="")
-        if write_header:
-            writer.writeheader()
-        writer.writerows(rows)
+        if os.path.splitext(filename)[1].lower() == ".md":
+            if write_header:
+                f.write("| " + " | ".join(PRECISION_REPORT_COLUMNS) + " |\n")
+                f.write("| " + " | ".join(["---"] * len(PRECISION_REPORT_COLUMNS)) + " |\n")
+            for row in rows:
+                cells = (
+                    html.escape(" ".join(row.get(column, "").splitlines())).replace("|", "&#124;")
+                    for column in PRECISION_REPORT_COLUMNS
+                )
+                f.write("| " + " | ".join(cells) + " |\n")
+        else:
+            writer = csv.DictWriter(f, fieldnames=PRECISION_REPORT_COLUMNS, restval="")
+            if write_header:
+                writer.writeheader()
+            writer.writerows(rows)
 
 
 class PrecisionReportResult:
@@ -1478,7 +1491,7 @@ class ExtTestCase(unittest.TestCase):
         options: Optional[Union[str, Dict[str, Any]]] = None,
     ):
         """
-        Adds information to the row the test appends to the CSV file defined by
+        Adds information to the row the test appends to the report file defined by
         the environment variable :data:`PRECISION_REPORT_ENV`.
         The status of the test completes the row.
         Unspecified values are inferred from the test name and module.
@@ -1548,6 +1561,7 @@ class ExtTestCase(unittest.TestCase):
                         "provider", match.group(2) if match else conversion.get("provider", "")
                     ),
                     "options": info.get("options", conversion.get("options", "")),
+                    "block-contrib-ops": conversion.get("block-contrib-ops", ""),
                 }
             )
         return rows

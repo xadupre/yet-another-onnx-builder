@@ -3,7 +3,7 @@
 Test report
 ===========
 
-This page answers common *"how do I…"* questions about the CSV report
+This page answers common *"how do I…"* questions about the CSV or Markdown report
 produced by the unit tests. Every test inheriting from
 :class:`yobx.ext_test_case.ExtTestCase` appends one row to the report
 for every model converted with one of the ``to_onnx`` functions
@@ -25,6 +25,10 @@ The report has the following columns:
 * ``status``: ``passed``, ``failed`` or ``skipped``
 * ``test-name``: full test identifier (module, class and method), including
   the ``test_`` prefix when present
+* ``block-contrib-ops``: requested ``com.microsoft`` operator mode for a block
+  conversion: ``yes`` (enabled), ``no`` (standard operators only), or ``both``
+  (standard model with a ``com.microsoft`` rewriting). Empty when no block
+  conversion was recorded.
 
 ----
 
@@ -34,7 +38,8 @@ How to produce the report with pytest
 The report is enabled by default and written in ``precision_report.csv``
 at the root of the repository. Rows are appended. Remove the file or choose
 a new path to start a new report, including when switching from an older
-report without the ``test-name`` column.
+report without the ``block-contrib-ops`` column. Use a ``.md`` filename to
+write a Markdown table instead of CSV.
 
 .. code-block:: bash
 
@@ -42,6 +47,8 @@ report without the ``test-name`` column.
     pytest unittests/sklearn/linear_model
     # another file
     pytest unittests/torch/in_transformers/builders/ --precision-report=report.csv
+    # Markdown table
+    pytest unittests/torch/in_transformers/builders/ --precision-report=report.md
     # disabled
     pytest unittests/sklearn --precision-report=
 
