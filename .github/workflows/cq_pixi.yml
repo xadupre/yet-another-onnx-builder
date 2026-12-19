@@ -34,3 +34,6 @@ jobs:
             --ignore=unittests/sklearn \
             --ignore=unittests/tensorflow \
             --ignore=unittests/torch
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}

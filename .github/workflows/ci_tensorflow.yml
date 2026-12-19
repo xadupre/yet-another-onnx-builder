@@ -56,6 +56,9 @@ jobs:
       - name: Run targeted tensorflow tests
         run: pytest --durations=10 unittests/tensorflow
 
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+
   tensorflow_tests:
     name: tensorflow (ubuntu-latest, py${{ matrix.python-version }})
     needs: tensorflow_targeted_tests
@@ -110,3 +113,8 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: tensorflow
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+        with:
+          suffix: -py${{ matrix.python-version }}

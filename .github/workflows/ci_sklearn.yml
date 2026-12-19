@@ -304,6 +304,9 @@ jobs:
       - name: Run sklearn converter parity tests
         run: python -m pytest --durations=10 unittests/parity/with_skl2onnx
 
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+
   sklearn_parity_tests_main:
     name: sklearn parity with skl2onnx and onnxmltools main
     runs-on: ubuntu-latest
@@ -334,3 +337,6 @@ jobs:
 
       - name: Run sklearn converter parity tests
         run: python -m pytest --durations=10 unittests/parity/with_skl2onnx unittests/parity/with_onnxmltools
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}

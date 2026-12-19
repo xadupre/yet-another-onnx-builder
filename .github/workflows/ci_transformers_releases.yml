@@ -58,6 +58,9 @@ jobs:
         run: |
           pytest --durations=10 unittests/torch/${{ needs.detect_torch_subfolder.outputs.subfolder }}
 
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+
   torch_tests_5:
     name: transformers-releases (ubuntu-latest, py3.13)
     needs: torch_targeted_tests
@@ -98,3 +101,6 @@ jobs:
 
       - name: Run tests
         run: pytest unittests/torch --durations=10 --ignore=unittests/torch/coverage
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
