@@ -53,6 +53,9 @@ jobs:
       - name: Run targeted sql tests
         run: pytest --durations=10 unittests/sql
 
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+
   sql_tests:
     name: sql (ubuntu-latest, py3.12)
     needs: sql_targeted_tests
@@ -96,3 +99,6 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
           flags: sql
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}

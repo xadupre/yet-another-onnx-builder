@@ -57,6 +57,9 @@ jobs:
         run: |
           pytest --durations=10 unittests/torch/${{ needs.detect_torch_subfolder.outputs.subfolder }}
 
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+
   tests:
     name: torch-py (${{ matrix.os }}, py${{ matrix.python-version }})
     needs: torch_targeted_tests
@@ -114,3 +117,8 @@ jobs:
       - name: Run tests
         run: |
           pytest -v --durations=10 --ignore=unittests/parity --ignore=unittests/sklearn --ignore=unittests/sql --ignore=unittests/tensorflow --ignore=unittests/torch/coverage
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+        with:
+          suffix: -${{ matrix.os }}-py${{ matrix.python-version }}

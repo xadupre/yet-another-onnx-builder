@@ -62,3 +62,8 @@ jobs:
           python -m pytest -q \
             unittests/xbuilder/test_graph_builder.py::TestGraphBuilder \
             -k "as_function or inline_1_function or inline_2_functions or inline_function_with_parameters or inline_functions_subgraph"
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+        with:
+          suffix: -py${{ matrix.python-version }}

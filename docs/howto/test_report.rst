@@ -36,6 +36,10 @@ at the root of the repository. Rows are appended. Remove the file or choose
 a new path to start a new report, including when switching from an older
 report without the ``test-name`` column.
 
+When a GitHub Actions pytest job generates ``precision_report.csv``, download
+it from the workflow run's **Artifacts** section. Reports are uploaded even
+when tests fail; jobs that do not generate a report have no report artifact.
+
 .. code-block:: bash
 
     # default file precision_report.csv
