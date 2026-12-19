@@ -51,6 +51,13 @@ class TestOptionalDependencies(unittest.TestCase):
         """Requires a supported polars release in its optional extra."""
         self.assert_minimum_version(self.extras["polars"], "polars", "2.2.0")
 
+    def test_sktime_version(self):
+        """Keeps sktime optional and does not require TensorFlow for its forest converter."""
+        self.assert_minimum_version(self.extras["sktime"], "sktime", "1.3.0")
+        for dependencies in (self.dependencies, self.extras["sktime"]):
+            self.assertNotIn("tensorflow", {Requirement(dep).name for dep in dependencies})
+        self.assertNotIn("sktime", {Requirement(dep).name for dep in self.dependencies})
+
     def test_torch_version(self):
         """Requires a supported PyTorch release."""
         self.assert_minimum_version(self.extras["torch"], "torch", "2.15.0")
@@ -80,6 +87,7 @@ class TestOptionalDependencies(unittest.TestCase):
             "perpetual",
             "sklearn",
             "sksurv",
+            "sktime",
             "statsmodels",
             "transformers",
             "xgboost",

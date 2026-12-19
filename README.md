@@ -34,6 +34,8 @@ choose your own names.
 * [lightgbm](https://lightgbm.readthedocs.io)
 * [scikit-learn](https://scikit-learn.org)
 * [scikit-survival](https://scikit-survival.readthedocs.io)
+* [sktime](https://www.sktime.net/): `TimeSeriesForestRegressor` (`sktime` extra)
+  and `MLPRegressor` (`sktime` and `tensorflow` extras)
 * [statsmodels](https://www.statsmodels.org)
 * [xgboost](https://xgboost.readthedocs.io)
 

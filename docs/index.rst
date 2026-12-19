@@ -83,6 +83,8 @@ so the backend-specific parameters (``export_options``, ``function_options``,
 +-------------------------------+--------------------------------+------------------------------+
 | :epkg:`scikit-survival`       | :func:`yobx.sklearn.to_onnx`   | :ref:`l-sklearn-converter`   |
 +-------------------------------+--------------------------------+------------------------------+
+| ``sktime``                    | :func:`yobx.to_onnx`           | :ref:`l-sktime-converters`   |
++-------------------------------+--------------------------------+------------------------------+
 | :epkg:`statsmodels`           | :func:`yobx.sklearn.to_onnx`   | :ref:`l-sklearn-converter`   |
 +-------------------------------+--------------------------------+------------------------------+
 | :epkg:`xgboost`               | :func:`yobx.sklearn.to_onnx`   | :ref:`l-sklearn-converter`   |

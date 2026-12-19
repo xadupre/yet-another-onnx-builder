@@ -12,6 +12,16 @@ from typing import Any, Dict, Optional, Sequence, Union
 #: Default ONNX opset version targeted by all converters, supported by ONNX Runtime 1.32.
 DEFAULT_TARGET_OPSET = 28
 
+_SKTIME_MLP_REGRESSOR = ("sktime.regression.deep_learning.mlp", "MLPRegressor")
+_SKTIME_FOREST_REGRESSOR = ("sktime.regression.interval_based", "TimeSeriesForestRegressor")
+
+
+def _is_instance(value: Any, model_type: tuple[str, str]) -> bool:
+    """Checks an optional model type without importing its package."""
+    module_name, class_name = model_type
+    module = sys.modules.get(module_name)
+    return module is not None and isinstance(value, getattr(module, class_name, ()))
+
 
 def guess_export(
     filename: Union[str, os.PathLike],
@@ -65,14 +75,15 @@ def guess_export(
             return False
         if explicit and isinstance(value, (str, bytes, os.PathLike)):
             return True
-        for module_name, class_name in (
+        for model_type in (
             ("torch.nn", "Module"),
             ("sklearn.base", "BaseEstimator"),
             ("tensorflow", "Module"),
             ("polars", "LazyFrame"),
+            _SKTIME_MLP_REGRESSOR,
+            _SKTIME_FOREST_REGRESSOR,
         ):
-            module = sys.modules.get(module_name)
-            if module is not None and isinstance(value, getattr(module, class_name, ())):
+            if _is_instance(value, model_type):
                 return True
         return callable(value) and (
             explicit or getattr(value, "__module__", None) == namespace["__name__"]
@@ -122,7 +133,7 @@ def guess_export(
 
     # Early validation: mapping-style args are only supported for the SQL/DataFrame-style
     # backends (SQL string, polars LazyFrame, or a tracing callable). For framework
-    # instances (torch/sklearn/tensorflow) or LiteRT/TFLite models, require tuple/list.
+    # instances or LiteRT/TFLite models, require tuple/list.
     if isinstance(args, dict):
         allow_mapping_args = False
 
@@ -141,13 +152,14 @@ def guess_export(
 
         # Disallow mapping-style args for framework models and TFLite/LiteRT artifacts.
         is_framework_model = False
-        for module_name, class_name in (
+        for model_type in (
             ("torch.nn", "Module"),
             ("sklearn.base", "BaseEstimator"),
             ("tensorflow", "Module"),
+            _SKTIME_MLP_REGRESSOR,
+            _SKTIME_FOREST_REGRESSOR,
         ):
-            module = sys.modules.get(module_name)
-            if module is not None and isinstance(model, getattr(module, class_name, ())):
+            if _is_instance(model, model_type):
                 is_framework_model = True
                 break
 
@@ -205,6 +217,14 @@ def to_onnx(
       :class:`tensorflow.Module` (including Keras models and layers).
       Delegates to :func:`yobx.tensorflow.to_onnx`.  Extra *kwargs* include
       ``builder_cls``, ``extra_converters``, …
+    * **sktime** — when *model* is a fitted
+      ``sktime.regression.deep_learning.mlp.MLPRegressor``. Uses the TensorFlow
+      converter with the same options. Pass one example array in *args* with
+      shape ``(n_instances, n_channels, series_length)``; the graph returns a
+      one-dimensional array of predictions, like ``model.predict``.
+      A fitted ``sktime.regression.interval_based.TimeSeriesForestRegressor``
+      takes a univariate array of shape ``(n_instances, 1, series_length)``
+      and uses the scikit-learn converter without TensorFlow.
     * **LiteRT / TFLite** — when *model* is :class:`bytes` (raw flatbuffer)
       or a :class:`str` / :class:`os.PathLike` whose path ends with
       ``".tflite"``.  Delegates to :func:`yobx.litert.to_onnx`.  Extra
@@ -227,7 +247,7 @@ def to_onnx(
         ``.pickle`` path is loaded as a Python pickle before dispatch.
     :param args: input arguments passed to the selected converter.
         For torch this is a sequence of :class:`torch.Tensor` objects.
-        For sklearn / tensorflow / litert this is a tuple of
+        For sklearn / tensorflow / sktime / litert this is a tuple of
         :class:`numpy.ndarray` objects.
         For SQL / DataFrame this is a ``{column: dtype}`` mapping or a
         :class:`numpy.ndarray` (numpy-function tracing).
@@ -241,7 +261,7 @@ def to_onnx(
           dict mapping input names to per-axis ``torch.export.Dim``
           objects, or a tuple with one entry per input.  ``None`` means
           *no* dynamic dimensions (all shapes are fixed).
-        * **sklearn / tensorflow / litert** — a tuple of
+        * **sklearn / tensorflow / sktime / litert** — a tuple of
           ``{axis: dim_name}`` dicts, one per input.  ``None`` means axis
           **0 is treated as dynamic** (batch dimension) for every input,
           while all other axes remain static.
@@ -387,13 +407,24 @@ def to_onnx(
 
         kwargs["builder_cls"] = OnnxLightGraphBuilder
 
+    if _is_instance(model, _SKTIME_MLP_REGRESSOR):
+        from .tensorflow.sktime.mlp import export_mlp_regressor
+
+        return export_mlp_regressor(model, args, **common, **kwargs)
+
     # ------------------------------------------------------------------ #
     # 2. scikit-learn BaseEstimator                                       #
     # ------------------------------------------------------------------ #
     if has_sklearn():
         from sklearn.base import BaseEstimator  # noqa: PLC0415
 
-        if isinstance(model, BaseEstimator):
+        is_sktime_forest = _is_instance(model, _SKTIME_FOREST_REGRESSOR)
+        if is_sktime_forest and (not isinstance(args, (tuple, list)) or len(args) != 1):
+            raise ValueError(
+                "sktime TimeSeriesForestRegressor export expects one input in args, e.g. (X,)."
+            )
+
+        if is_sktime_forest or isinstance(model, BaseEstimator):
             from .sklearn import (  # noqa: PLC0415
                 SklearnOnnxLightGraphBuilder,
                 to_onnx as sklearn_to_onnx,
@@ -446,7 +477,8 @@ def to_onnx(
     raise TypeError(
         f"to_onnx: unsupported model type {type(model)!r}. "
         "Supported types: torch.nn.Module, sklearn.base.BaseEstimator, "
-        "tensorflow.Module, bytes (TFLite flatbuffer), "
+        "tensorflow.Module, sktime MLPRegressor or TimeSeriesForestRegressor, "
+        "bytes (TFLite flatbuffer), "
         "str / os.PathLike (SQL query or .tflite path), "
         "callable (DataFrame-tracing function or numpy function), "
         "polars.LazyFrame."

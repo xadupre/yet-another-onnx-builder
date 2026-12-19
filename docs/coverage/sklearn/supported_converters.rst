@@ -12,6 +12,7 @@ estimators from :epkg:`lightgbm`, :epkg:`xgboost`,
 :epkg:`perpetual` are listed when
 the corresponding optional dependencies are installed; see
 :ref:`l-design-sklearn-like-converters` for architecture details.
+For sktime estimators and their backend requirements, see :ref:`l-sktime-converters`.
 
 Coverage Table
 ==============

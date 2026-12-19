@@ -14,5 +14,6 @@ yobx.tensorflow
     convert
     register
     tensorflow_helper
+    sktime/index
     ops/index
 
