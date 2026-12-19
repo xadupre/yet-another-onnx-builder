@@ -110,7 +110,7 @@ class TestTransformersModel(ExtTestCase):
         with TemporaryDirectory() as folder:
             config_only = Path(folder) / "config-only"
             checkpoint = Path(folder) / "checkpoint"
-            output = Path(folder) / "decoder.onnx"
+            output = Path(folder) / "decoder.pipeline"
             config.save_pretrained(config_only)
             main(
                 [
@@ -138,10 +138,13 @@ class TestTransformersModel(ExtTestCase):
                     str(output),
                     "--block-quantization",
                     "int4",
-                    "--no-block-contrib-ops",
+                    "--block-contrib-ops",
+                    "no",
                 ]
             )
-            exported = onnx.load(str(output))
+            pipeline = onnx.load(str(output))
+            self.assertIn("config.json", {prop.key for prop in pipeline.metadata_props})
+            exported = pipeline.prefill
             self.assertIn("logits", {out.name for out in exported.graph.output})
             self.assertNotIn("com.microsoft", {op.domain for op in exported.opset_import})
             self.assertIn("MatMul4Bits", {function.name for function in exported.functions})

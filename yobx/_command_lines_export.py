@@ -1,16 +1,12 @@
 import os
 import pickle
-from argparse import (
-    ArgumentParser,
-    ArgumentTypeError,
-    BooleanOptionalAction,
-    Namespace,
-    RawDescriptionHelpFormatter,
-)
-from typing import Any, List, Tuple, Union
+from collections import Counter
+from argparse import ArgumentParser, ArgumentTypeError, Namespace, RawDescriptionHelpFormatter
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy
 
+from .container.pipeline import PIPELINE_EXTENSIONS
 from .convert import DEFAULT_TARGET_OPSET, guess_export, to_onnx
 
 _TORCH_STRATEGIES = (
@@ -33,6 +29,14 @@ _TORCH_STRATEGIES = (
     "transformers",
     "block",
 )
+
+
+_CONTRIB_OPS: Dict[Optional[str], Union[bool, str]] = {
+    None: True,
+    "yes": True,
+    "no": False,
+    "both": "both",
+}
 
 
 def _parse_shape(value: str) -> Tuple[Union[int, str], ...]:
@@ -71,18 +75,20 @@ def get_parser_export() -> ArgumentParser:
             "--input-name features --dtype float64\n"
             "  python -m yobx export model.pt -o model.onnx --shape batch,4 --shape batch,8 "
             "--input-name features --input-name context  # two inputs of different widths\n"
-            "  python -m yobx export decoder.pt -o decoder.onnx --strategy block\n"
-            "  python -m yobx export ./checkpoint -o decoder.onnx --format transformers\n"
+            "  python -m yobx export decoder.pt -o decoder.pipeline --strategy block\n"
+            "  python -m yobx export ./checkpoint -o decoder.pipeline --format transformers\n"
             "  python -m yobx export no_cache.py -o decoder.onnx --strategy transformers\n\n"
             "Create a random-weight LLM, then export it:\n"
             "  python -m yobx model-id -m arnir0/Tiny-LLM --random-weights "
             "--num-hidden-layers 2 -o ./random-llm\n"
-            "  python -m yobx export ./random-llm --format transformers -o random-llm.onnx\n"
+            "  python -m yobx export ./random-llm --format transformers -o random-llm.pipeline\n"
         ),
         formatter_class=RawDescriptionHelpFormatter,
         epilog=(
             "See the export documentation for complete examples, including TensorFlow/Keras,\n"
-            "LiteRT, NumPy, SQL, and Polars Python definitions. For unquantized Transformers\n"
+            "LiteRT, NumPy, SQL, and Polars Python definitions. Transformers decoders are\n"
+            "saved as a PipelineProto (.pipeline or .pipe-onnx) storing config.json and\n"
+            "generation_config.json, also copied next to it. For unquantized Transformers\n"
             "exports, keep the original Safetensors files under the ONNX output directory."
         ),
     )
@@ -183,8 +189,13 @@ def get_parser_export() -> ArgumentParser:
     )
     transformers.add_argument(
         "--block-contrib-ops",
-        action=BooleanOptionalAction,
-        help="Uses com.microsoft.MatMulNBits when quantization is enabled (default: enabled).",
+        choices=["yes", "no", "both"],
+        help=(
+            "yes uses com.microsoft operators (GroupQueryAttention, RotaryEmbedding, "
+            "SkipSimplifiedLayerNormalization, MatMulNBits) run by onnxruntime, "
+            "no uses standard operators only, both saves the standard model with the "
+            "com.microsoft one as the rewriting named 'com.microsoft' (default: yes)."
+        ),
     )
     return parser
 
@@ -203,6 +214,11 @@ def _export_transformers(options: Namespace, parser: ArgumentParser) -> None:
         parser.error(
             "a Transformers checkpoint requires one dtype: float32, float16, or bfloat16"
         )
+    if not options.output.endswith(PIPELINE_EXTENSIONS):
+        parser.error(
+            "a Transformers checkpoint is saved as a PipelineProto, "
+            f"the output must end with {' or '.join(PIPELINE_EXTENSIONS)}"
+        )
 
     import torch
 
@@ -215,7 +231,7 @@ def _export_transformers(options: Namespace, parser: ArgumentParser) -> None:
         dtype=getattr(torch, dtypes[0]),
         target_opset=options.opset,
         quantization=options.block_quantization,
-        contrib_ops=options.block_contrib_ops is not False,
+        contrib_ops=_CONTRIB_OPS[options.block_contrib_ops],
         verbose=options.verbose,
     )
     if options.verbose:
@@ -236,11 +252,52 @@ def _load_serialized_model(filename: str, file_format: str) -> Any:
     return torch.load(filename, map_location="cpu", weights_only=False)
 
 
-def _cmd_export(argv: List[Any]) -> None:
-    from .ext_test_case import has_sklearn, has_torch
+def _print_node_type_distribution(filename: str) -> None:
+    """
+    Prints the number of nodes per operator type of a saved ONNX model or of every
+    stage of a saved pipeline, and of every rewriting they store.
+    """
+    from yobx._onnx_shim import onnx
+    from onnx_light.onnx_core.optimization import apply_rewritings_to_model
 
+    proto = onnx.load(filename, load_external_data=False)
+    if isinstance(proto, onnx.PipelineProto):
+        stages = [
+            (f" of stage {stage!r}", getattr(proto, stage))
+            for stage in ("embedding", "prefill", "decode")
+            if proto.HasField(stage)
+        ]
+    else:
+        stages = [("", proto)]
+    for stage, model in stages:
+        variants = [(stage, model)] + [
+            (
+                f"{stage} with rewriting {name!r}",
+                apply_rewritings_to_model(model, model.rewritings[name]),
+            )
+            for name in model.rewritings
+        ]
+        for label, variant in variants:
+            counts: Counter = Counter()
+            for nodes in [variant.graph.node, *(f.node for f in variant.functions)]:
+                for node in nodes:
+                    counts[f"{node.domain}.{node.op_type}" if node.domain else node.op_type] += 1
+            print(f"Node type distribution{label} ({sum(counts.values())} nodes):")
+            for op_type, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+                print(f"  {op_type}: {count}")
+
+
+def _cmd_export(argv: List[Any]) -> None:
     parser = get_parser_export()
     options = parser.parse_args(argv[1:])
+    _export(options, parser)
+    if options.verbose:
+        _print_node_type_distribution(options.output)
+
+
+def _export(options: Namespace, parser: ArgumentParser) -> None:
+    from .ext_test_case import has_sklearn, has_torch
+
     if options.opset < 1:
         parser.error("--opset must be positive")
     for path in [options.input, *(options.example or [])]:
@@ -310,6 +367,11 @@ def _cmd_export(argv: List[Any]) -> None:
             )
         if not has_torch():
             parser.error("--strategy requires a PyTorch model")
+        if not options.output.endswith(PIPELINE_EXTENSIONS):
+            parser.error(
+                "--strategy block saves a PipelineProto, "
+                f"the output must end with {' or '.join(PIPELINE_EXTENSIONS)}"
+            )
 
         import torch
 

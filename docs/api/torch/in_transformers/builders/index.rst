@@ -12,4 +12,5 @@ yobx.torch.in_transformers.builders
     gemma3
     llama
     quantization
+    versions
     whisper

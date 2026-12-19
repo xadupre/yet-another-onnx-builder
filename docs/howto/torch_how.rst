@@ -170,10 +170,14 @@ and constructs the decoder block by block. It takes no example inputs or
 .. code-block:: python
 
     artifact = to_onnx(model.eval(), export_options=ExportOptions(strategy="block"))
-    artifact.save("decoder.onnx")
+    artifact.save("decoder.pipeline")
+
+A decoder is saved as an onnx-light ``PipelineProto`` (extension ``.pipeline``
+or ``.pipe-onnx``) holding ``config.json`` and ``generation_config.json`` in its
+metadata; both files are also copied next to it unless they already exist.
 
 Pass ``large_model=True`` to write weights to temporary disk storage as the
-graph is built and stream them into ``decoder.onnx.data`` when saving. This
+graph is built and stream them into ``decoder.pipeline.data`` when saving. This
 avoids keeping a second copy of the large weights in memory during export;
 the source PyTorch model remains loaded. ``external_threshold`` sets the
 minimum number of elements in an external tensor (default: 1024).
@@ -196,6 +200,9 @@ Use zero-length past tensors for prefill. The graph returns ``logits`` and
 each present tensor back in on the next step.
 
 The model dtype (float32, float16 or bfloat16) gives the activation type.
+Without ``com.microsoft`` operators and with opset 23 or newer, every attention is a single ``Attention`` node
+consuming the grouped key/value heads directly, its softmax computed in float32;
+older opsets decompose it into ``MatMul``, ``Softmax`` and ``Tile``.
 The architecture-specific builders in
 :mod:`yobx.torch.in_transformers.builders`, derived from
 :class:`~yobx.torch.in_transformers.builders.base.BlockBuilder`, append
@@ -213,10 +220,24 @@ activations and key/value cache keep the model's floating-point dtype:
         ),
     )
 
-By default quantized exports use ``com.microsoft.MatMulNBits`` and require a
-runtime kernel for the chosen activation dtype and bit width.
-``block_contrib_ops=False`` emits a local function made of standard operators
-and keeps dequantization scales in float32 to preserve small weights.
+By default (``block_contrib_ops=True``) the export uses operators from domain
+``com.microsoft`` run by onnxruntime: ``MatMulNBits`` for quantized weights and,
+for Llama and Qwen decoders, ``GroupQueryAttention``, ``RotaryEmbedding`` and
+``SkipSimplifiedLayerNormalization``. The key/value cache must not be left-padded,
+like onnxruntime-genai assumes. ``block_contrib_ops=False`` emits standard
+operators only, a local function replaces ``MatMulNBits`` and keeps
+dequantization scales in float32 to preserve small weights.
+``block_contrib_ops="both"`` returns the standard model and stores the changes
+producing the ``com.microsoft`` model as the rewriting named ``"com.microsoft"``
+(:data:`~yobx.torch.in_transformers.builders.CONTRIB_REWRITING`), which
+:func:`onnx_light.onnx_core.optimization.apply_rewritings_to_model` applies.
+The builder methods having several versions are decorated with
+:func:`~yobx.torch.in_transformers.builders.versions.versioned`. While the
+standard model is built, every outermost call to them is recorded with the
+tensors it consumes and returns; the alternative implementation is then called
+with the same arguments and replaces the nodes between these tensors, one edit
+per call. The standard model is not optimized in this mode because the
+optimizer could remove the recorded tensors.
 For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
 arguments are ``quantization`` and ``contrib_ops``.
@@ -264,14 +285,14 @@ From a shell, export Tiny-LLM in float16 without quantization:
 .. code-block:: bash
 
     hf download arnir0/Tiny-LLM --local-dir ./checkpoint
-    python -m yobx export ./checkpoint --format transformers --dtype float16 -o decoder-fp16.onnx
+    python -m yobx export ./checkpoint --format transformers --dtype float16 -o decoder-fp16.pipeline
 
 Or quantize the linear weights to int4 with standard ONNX operators and keep
 float32 activations and cache tensors:
 
 .. code-block:: bash
 
-    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --no-block-contrib-ops -o decoder-int4.onnx
+    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --block-contrib-ops no -o decoder-int4.pipeline
 
 The CLI also accepts ``int2`` and ``int8`` for ``--block-quantization``.
 See :doc:`../cmds/export` for all options.

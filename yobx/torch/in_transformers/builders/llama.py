@@ -10,7 +10,7 @@ from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3ForCau
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExtendedModelContainer
-from .base import BlockBuilder
+from .base import BlockBuilder, RotaryContext
 
 
 class LlamaBlockBuilder(BlockBuilder):
@@ -19,9 +19,12 @@ class LlamaBlockBuilder(BlockBuilder):
     :class:`transformers.Qwen2ForCausalLM` or
     :class:`transformers.Qwen3ForCausalLM` with SiLU activations, default RoPE
     and full attention to an existing builder, see :class:`BlockBuilder`.
+    Its attention and normalizations have a ``"com.microsoft"`` version.
     The token embedding remains in float even when the model is quantized,
     a tied ``lm_head`` reuses it only without quantization.
     """
+
+    supports_contrib_fusions = True
 
     def __init__(
         self,
@@ -29,7 +32,7 @@ class LlamaBlockBuilder(BlockBuilder):
         model: Union[LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
         quantization: Optional[str] = None,
         block_size: int = 32,
-        contrib_ops: bool = True,
+        contrib_ops: Union[bool, str] = True,
         *,
         weight_container: Optional[ExtendedModelContainer] = None,
         external_threshold: int = 1024,
@@ -75,10 +78,19 @@ class LlamaBlockBuilder(BlockBuilder):
             "position_ids", rotary.inv_freq, rotary.attention_scaling
         )
         mask = self.causal_mask(past[0][0], "attention_mask")
+        context = RotaryContext(
+            "position_ids",
+            "attention_mask",
+            rotary.inv_freq,
+            rotary.attention_scaling,
+            config.max_position_embeddings,
+        )
+        layers = model.model.layers
+        norm = layers[0].input_layernorm
+        h = self.rms_norm(x, norm.weight, norm.variance_epsilon, "layers.0.input_layernorm")
         present = []
-        for i, (layer, layer_past) in enumerate(zip(model.model.layers, past)):
+        for i, (layer, layer_past) in enumerate(zip(layers, past)):
             name = f"layers.{i}"
-            norm = layer.input_layernorm
             attn = layer.self_attn
             qk_norm = None
             if isinstance(attn, Qwen3Attention):
@@ -87,7 +99,7 @@ class LlamaBlockBuilder(BlockBuilder):
                     (attn.k_norm.weight, attn.k_norm.variance_epsilon),
                 )
             h, layer_present = self.grouped_query_attention(
-                self.rms_norm(x, norm.weight, norm.variance_epsilon, f"{name}.input_layernorm"),
+                h,
                 (attn.q_proj, attn.k_proj, attn.v_proj, attn.o_proj),
                 config.num_attention_heads,
                 kv_heads,
@@ -99,23 +111,21 @@ class LlamaBlockBuilder(BlockBuilder):
                 layer_past,
                 f"{name}.attn",
                 qk_norm=qk_norm,
+                rotary=context,
             )
-            x = cast(str, g.op.Add(x, h))
             norm = layer.post_attention_layernorm
-            mlp = layer.mlp
-            h = self.swiglu_mlp(
-                self.rms_norm(
-                    x, norm.weight, norm.variance_epsilon, f"{name}.post_attention_layernorm"
-                ),
-                mlp.gate_proj,
-                mlp.up_proj,
-                mlp.down_proj,
-                f"{name}.mlp",
+            x, h = self.residual_rms_norm(
+                x, h, norm.weight, norm.variance_epsilon, f"{name}.post_attention_layernorm"
             )
-            x = cast(str, g.op.Add(x, h))
+            mlp = layer.mlp
+            h = self.swiglu_mlp(h, mlp.gate_proj, mlp.up_proj, mlp.down_proj, f"{name}.mlp")
+            if i + 1 < len(layers):
+                norm, norm_name = layers[i + 1].input_layernorm, f"layers.{i + 1}.input_layernorm"
+            else:
+                norm, norm_name = model.model.norm, "norm"
+            x, h = self.residual_rms_norm(x, h, norm.weight, norm.variance_epsilon, norm_name)
             present.append(layer_present)
-        norm = model.model.norm
-        x = self.rms_norm(x, norm.weight, norm.variance_epsilon, "norm")
+        x = h
         if self.quantization is None and model.lm_head.weight is model.model.embed_tokens.weight:
             logits = cast(str, g.op.MatMul(x, g.op.Transpose(embedding, perm=[1, 0])))
         else:

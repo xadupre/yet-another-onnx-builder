@@ -13,6 +13,7 @@ import numpy
 from onnx_light import onnx
 
 from yobx._command_lines_parser import get_main_parser, main
+from yobx.container import load_pipeline_stage
 from yobx.ext_test_case import (
     ExtTestCase,
     requires_onnx_light,
@@ -72,6 +73,26 @@ class TestCommandLineExport(ExtTestCase):
             ["hub/model", "-o", "model.onnx", "--format", "transformers", "--dtype", "int8"],
             "requires one dtype",
         )
+
+    @requires_sklearn()
+    def test_verbose_prints_node_type_distribution(self):
+        from sklearn.linear_model import LinearRegression
+
+        X = numpy.random.default_rng(0).standard_normal((8, 3)).astype(numpy.float32)
+        model = LinearRegression().fit(X, X[:, 0])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.pkl"
+            output = Path(folder) / "model.onnx"
+            with path.open("wb") as stream:
+                pickle.dump(model, stream)
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                main(["export", str(path), "-o", str(output), "--shape", "batch,3", "-v", "1"])
+            proto = onnx.load(str(output))
+            text = stdout.getvalue()
+            self.assertIn(f"Node type distribution ({len(proto.graph.node)} nodes):", text)
+            for op_type in {node.op_type for node in proto.graph.node}:
+                self.assertIn(f"  {op_type}: ", text)
 
     @requires_sklearn()
     @requires_onnxruntime()
@@ -208,16 +229,21 @@ class TestCommandLineExport(ExtTestCase):
         )
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "decoder.pt"
-            output = Path(folder) / "decoder.onnx"
+            output = Path(folder) / "decoder.pipeline"
             torch.save(model, path)
             args = [str(path), "-o", str(output), "--strategy", "block", "--opset", "18"]
             self.check_cli_error(
                 [*args, "--shape", "1,4"], "--strategy block derives its inputs from the model"
             )
+            self.check_cli_error(
+                [str(path), "-o", str(Path(folder) / "decoder.onnx"), "--strategy", "block"],
+                "--strategy block saves a PipelineProto",
+            )
             self.assertFalse(output.exists())
             main(["export", *args])
-            checker.check_model(str(output))
-            proto = onnx.load(str(output))
+            self.assertIn("config.json", os.listdir(folder))
+            proto = load_pipeline_stage(str(output))
+            checker.check_model(proto)
             self.assertIn("past_key_values.0.key", {value.name for value in proto.graph.input})
             self.assertIn("logits", {value.name for value in proto.graph.output})
 

@@ -13,7 +13,7 @@ cross-attention tensors produced by the encoder under the same names; it
 returns ``logits`` and ``present.<i>.key`` / ``present.<i>.value``.
 """
 
-from typing import Callable, List, Optional, Tuple, cast
+from typing import Callable, List, Optional, Tuple, Union, cast
 
 import numpy as np
 import torch
@@ -25,7 +25,6 @@ from transformers.models.whisper.modeling_whisper import (
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExtendedModelContainer
-from ..classes.llama_attention import _np_dtype_for_onnx, _standard_attention
 from .base import BlockBuilder
 
 
@@ -38,7 +37,7 @@ class _WhisperBlockBuilder(BlockBuilder):
         model: WhisperForConditionalGeneration,
         quantization: Optional[str] = None,
         block_size: int = 32,
-        contrib_ops: bool = True,
+        contrib_ops: Union[bool, str] = True,
         *,
         weight_container: Optional[ExtendedModelContainer] = None,
         external_threshold: int = 1024,
@@ -82,11 +81,10 @@ class _WhisperBlockBuilder(BlockBuilder):
         """
         g = self.builder
         query = g.op.Mul(
-            self.linear(x, attn.q_proj, f"{name}.q_proj"),
-            np.array(attn.scaling, dtype=_np_dtype_for_onnx(self.dtype)),
+            self.linear(x, attn.q_proj, f"{name}.q_proj"), self.constant(attn.scaling)
         )
         query = self.split_heads(cast(str, query), self.heads, self.head_dim)
-        output = _standard_attention(g, query, key, value, mask, 1.0, self.dtype, name)
+        output = self.scaled_dot_product_attention(query, key, value, mask, 1.0, name)
         output = cast(
             str,
             g.op.Reshape(

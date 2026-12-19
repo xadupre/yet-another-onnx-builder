@@ -19,7 +19,7 @@ therefore be processed in the same call. The cache of the sliding-window layers
 keeps every past token, the window is enforced by the attention mask.
 """
 
-from typing import Callable, Dict, Optional, Tuple, cast
+from typing import Callable, Dict, Optional, Tuple, Union, cast
 
 import numpy as np
 import torch
@@ -30,7 +30,6 @@ from transformers.models.siglip.configuration_siglip import SiglipVisionConfig
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExtendedModelContainer
-from ..classes.llama_attention import _np_dtype_for_onnx, _standard_attention
 from .base import BlockBuilder
 
 _GELU_APPROXIMATIONS = {"gelu": "none", "gelu_pytorch_tanh": "tanh"}
@@ -45,7 +44,7 @@ class _Gemma3BlockBuilder(BlockBuilder):
         model: Gemma3ForConditionalGeneration,
         quantization: Optional[str] = None,
         block_size: int = 32,
-        contrib_ops: bool = True,
+        contrib_ops: Union[bool, str] = True,
         *,
         weight_container: Optional[ExtendedModelContainer] = None,
         external_threshold: int = 1024,
@@ -155,8 +154,8 @@ class Gemma3VisionBlockBuilder(_Gemma3BlockBuilder):
                 )
                 for kind, proj in (("q", attn.q_proj), ("k", attn.k_proj), ("v", attn.v_proj))
             )
-            h = _standard_attention(
-                g, query, key, value, None, attn.scale, self.dtype, f"{name}.attn"
+            h = self.scaled_dot_product_attention(
+                query, key, value, None, attn.scale, f"{name}.attn"
             )
             h = cast(
                 str,
@@ -218,9 +217,7 @@ class Gemma3DecoderBlockBuilder(_Gemma3BlockBuilder):
         g = self.builder
         hidden = g.get_shape(embedding)[1]
         ids = g.op.Where(is_image, np.array(0, dtype=np.int64), "input_ids")
-        x = g.op.Mul(
-            g.op.Gather(embedding, ids), np.array(scale, dtype=_np_dtype_for_onnx(self.dtype))
-        )
+        x = g.op.Mul(g.op.Gather(embedding, ids), self.constant(scale))
         flat_shape = np.array([-1, hidden], dtype=np.int64)
         indices = g.op.Transpose(
             g.op.NonZero(g.op.Reshape(is_image, np.array([-1], dtype=np.int64))), perm=[1, 0]

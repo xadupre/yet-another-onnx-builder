@@ -3,11 +3,13 @@
 of every :func:`to_onnx` conversion function.
 """
 
+import os
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 from onnx_light import onnx
 from ..typing import GraphBuilderExtendedProtocol, ExportArtifactProtocol
 from .model_container import ExtendedModelContainer
 from .build_stats import BuildStats
+from .pipeline import GenerationPipeline, check_pipeline_filename, load_pipeline_stage
 
 if TYPE_CHECKING:
     import torch
@@ -437,6 +439,7 @@ class ExportArtifact(ExportArtifactProtocol):
         filename: Optional[str] = None,
         builder: Optional[GraphBuilderExtendedProtocol] = None,
         function: Optional["FunctionPieces"] = None,
+        pipeline: Optional["GenerationPipeline"] = None,
     ):
         if proto is not None and not isinstance(
             proto, (onnx.ModelProto, onnx.GraphProto, onnx.FunctionProto)
@@ -450,6 +453,7 @@ class ExportArtifact(ExportArtifactProtocol):
         self.filename = filename
         self.builder = builder
         self.function = function
+        self.pipeline = pipeline
         self.ep: Optional["torch.export.ExportedProgram"] = None
         if self.container and self.container._stats:
             if not self.report:
@@ -506,11 +510,18 @@ class ExportArtifact(ExportArtifactProtocol):
         :meth:`~yobx.container.ExtendedModelContainer.save`.  Otherwise
         the proto is saved with :func:`onnx.save_model`.
 
+        When :attr:`pipeline` is set (generation models), the model is saved as the
+        ``prefill`` stage of a :class:`onnx_light.onnx.PipelineProto`, see
+        :class:`~yobx.container.pipeline.GenerationPipeline`: *file_path* must end
+        with ``.pipeline`` or ``.pipe-onnx`` and the configuration files are copied
+        next to it unless they already exist.
+
         :param file_path: destination file path (including ``.onnx``
-            extension).
+            extension, ``.pipeline`` for a generation model).
         :param all_tensors_to_one_file: when saving a large model, write
             all external tensors into a single companion data file.
-        :return: the saved :class:`~onnx.ModelProto`.
+        :return: the saved :class:`~onnx.ModelProto` or
+            :class:`onnx_light.onnx.PipelineProto`.
 
         Example::
 
@@ -518,10 +529,21 @@ class ExportArtifact(ExportArtifactProtocol):
             artifact.save("model.onnx")
         """
         assert not self.function, f"save is not implemented when function is not empty {self!r}"
+        if self.pipeline is not None:
+            # Fails before anything is written.
+            check_pipeline_filename(file_path)
+            self.pipeline.check_configs(os.path.dirname(os.path.abspath(file_path)))
         if self.container is not None:
             result = self.container.save(
                 file_path, all_tensors_to_one_file=all_tensors_to_one_file
             )
+            if self.pipeline is not None:
+                result = self.pipeline.save(result, file_path)
+            self.filename = file_path
+            self.save_report(file_path)
+            return result
+        if self.pipeline is not None and isinstance(self.proto, onnx.ModelProto):
+            result = self.pipeline.save(self.proto, file_path)
             self.filename = file_path
             self.save_report(file_path)
             return result
@@ -568,6 +590,15 @@ class ExportArtifact(ExportArtifactProtocol):
             return self.container.model_proto
         return self.container.get_model_with_data()
 
+    def get_pipeline(self, include_weights: bool = True) -> onnx.PipelineProto:
+        """
+        Returns the :class:`onnx_light.onnx.PipelineProto` wrapping the generation model,
+        see :meth:`get_proto` for *include_weights*.
+        """
+        if self.pipeline is None:
+            raise ValueError("This artifact is not a generation model.")
+        return self.pipeline.make_proto(self.get_proto(include_weights=include_weights))
+
     @classmethod
     def load(cls, file_path: str, load_large_initializers: bool = True) -> "ExportArtifact":
         """Loads a saved native model from *file_path*.
@@ -593,6 +624,15 @@ class ExportArtifact(ExportArtifactProtocol):
 
         # Load without external data first to inspect the proto.
         proto = onnx.load(file_path, load_external_data=False)
+        if isinstance(proto, onnx.PipelineProto):
+            prefill = proto.prefill
+            if load_large_initializers and any(
+                uses_external_data(t) for t in _get_all_tensors(prefill)
+            ):
+                prefill = load_pipeline_stage(file_path)
+            return cls(
+                proto=prefill, filename=file_path, pipeline=GenerationPipeline.from_proto(proto)
+            )
         has_external = any(uses_external_data(t) for t in _get_all_tensors(proto))
 
         if has_external:

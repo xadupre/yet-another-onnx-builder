@@ -13,7 +13,7 @@ import unittest
 import numpy as np
 from onnx_light import onnx
 from onnx_light.onnx import helper as oh
-from yobx.container import ExportArtifact, ExportReport, FunctionPieces
+from yobx.container import ExportArtifact, ExportReport, FunctionPieces, GenerationPipeline
 from yobx.ext_test_case import ExtTestCase, skipif_ci_windows
 
 
@@ -598,6 +598,109 @@ class TestExportReport(ExtTestCase):
             self.assertIn("Add", op_types)
             self.assertEqual(list(df_ns.columns), ["op_type", "count"])
             self.assertEqual(set(sheets), {"extra", "node_stats"})
+
+
+class TestGenerationPipeline(ExtTestCase):
+    def _pipeline(self):
+        return GenerationPipeline(
+            configs={"config.json": '{"a": 1, "transformers_version": "1"}'},
+            eos_token_ids=[2, 3],
+            pad_token_id=0,
+            name="tiny",
+        )
+
+    def test_save_writes_metadata_and_config_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.pipeline")
+            self._pipeline().save(_make_simple_model(), path)
+            loaded = onnx.load(path)
+            self.assertIsInstance(loaded, onnx.PipelineProto)
+            self.assertEqual(GenerationPipeline.from_proto(loaded), self._pipeline())
+            self.assertEqual(list(loaded.eos_token_ids), [2, 3])
+            with open(os.path.join(folder, "config.json")) as f:
+                self.assertEqual(f.read(), '{"a": 1, "transformers_version": "1"}')
+
+    def test_save_keeps_existing_identical_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = os.path.join(folder, "config.json")
+            with open(config, "w") as f:
+                f.write('{"transformers_version": "2", "a": 1}')
+            self._pipeline().save(_make_simple_model(), os.path.join(folder, "m.pipeline"))
+            with open(config) as f:
+                self.assertEqual(f.read(), '{"transformers_version": "2", "a": 1}')
+
+    def test_save_rejects_conflicting_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "config.json"), "w") as f:
+                f.write('{"a": 2}')
+            path = os.path.join(folder, "m.pipeline")
+            with self.assertRaisesRegex(ValueError, "differs from the configuration"):
+                self._pipeline().save(_make_simple_model(), path)
+            self.assertFalse(os.path.exists(path))
+
+    def test_save_rejects_wrong_extension(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.onnx")
+            with self.assertRaisesRegex(ValueError, "must end with"):
+                self._pipeline().save(_make_simple_model(), path)
+            self.assertEqual(os.listdir(folder), [])
+
+    def test_from_proto_ignores_unknown_metadata(self):
+        pipeline = self._pipeline().make_proto(_make_simple_model())
+        pipeline.metadata_props.add(key="../outside.json", value="{}")
+        restored = GenerationPipeline.from_proto(pipeline)
+        self.assertEqual(restored.configs, self._pipeline().configs)
+        self.assertEqual(restored.metadata, {"../outside.json": "{}"})
+        with tempfile.TemporaryDirectory() as folder:
+            restored.write_configs(folder)
+            self.assertEqual(os.listdir(folder), ["config.json"])
+            self.assertIn(
+                "../outside.json",
+                {p.key for p in restored.make_proto(_make_simple_model()).metadata_props},
+            )
+        with self.assertRaisesRegex(ValueError, "Unexpected configuration file"):
+            GenerationPipeline(configs={"../outside.json": "{}"}).write_configs("unused")
+
+    def test_from_proto_rejects_unsupported_pipeline(self):
+        pipeline = self._pipeline().make_proto(_make_simple_model())
+        pipeline.input_ids_name = "tokens"
+        with self.assertRaisesRegex(ValueError, "input_ids_name"):
+            GenerationPipeline.from_proto(pipeline)
+        pipeline = self._pipeline().make_proto(_make_simple_model())
+        pipeline.decode.CopyFrom(_make_simple_model())
+        with self.assertRaisesRegex(ValueError, "decode"):
+            GenerationPipeline.from_proto(pipeline)
+
+    def test_artifact_load_pipeline_with_external_weights(self):
+        X = oh.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [4])
+        Y = oh.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, [4])
+        weight = oh.make_tensor("W", onnx.TensorProto.FLOAT, [4], [1.0, 2.0, 3.0, 4.0])
+        graph = oh.make_graph([oh.make_node("Add", ["X", "W"], ["Y"])], "g", [X], [Y], [weight])
+        model = oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)])
+        with tempfile.TemporaryDirectory() as folder:
+            onnx_path = os.path.join(folder, "m.onnx")
+            onnx.save(model, onnx_path, save_as_external_data=True, size_threshold=0)
+            prefill = onnx.load(onnx_path, load_external_data=False)
+            path = os.path.join(folder, "m.pipeline")
+            self._pipeline().save(prefill, path)
+            restored = ExportArtifact.load(path)
+            got = restored.proto.graph.initializer[0]
+            self.assertFalse(len(got.external_data))
+            self.assertEqual(oh.tensor_dtype_to_np_dtype(got.data_type), np.float32)
+            with tempfile.TemporaryDirectory() as other:
+                restored.save(os.path.join(other, "copy.pipeline"))
+                saved = onnx.load(os.path.join(other, "copy.pipeline"))
+                self.assertFalse(len(saved.prefill.graph.initializer[0].external_data))
+
+    def test_artifact_save_and_load_pipeline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.pipeline")
+            artifact = ExportArtifact(proto=_make_simple_model(), pipeline=self._pipeline())
+            saved = artifact.save(path)
+            self.assertIsInstance(saved, onnx.PipelineProto)
+            restored = ExportArtifact.load(path)
+            self.assertEqual(restored.pipeline, self._pipeline())
+            self.assertEqual([n.op_type for n in restored.proto.graph.node], ["Identity"])
 
 
 if __name__ == "__main__":

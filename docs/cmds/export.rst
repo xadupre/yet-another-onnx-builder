@@ -243,6 +243,17 @@ ID or a local checkpoint directory for Llama, Qwen2 or Qwen3. This selects
 keys and values as inputs and present keys and values as outputs. For the first pass, feed
 zero-length past tensors; on subsequent passes, feed back the present tensors.
 
+The decoder is saved as an onnx-light ``PipelineProto``: the output must end
+with ``.pipeline`` or ``.pipe-onnx``. The pipeline stores ``config.json`` and
+``generation_config.json`` in its ``metadata_props``, takes the end-of-sequence
+and padding tokens from the generation configuration, and copies both files
+next to the output unless they already exist. The export fails if an existing
+file differs. onnx-light runs the pipeline with ``LoadedRuntimePipeline``.
+:func:`yobx.container.load_pipeline_stage` loads the decoder with its external
+weights (xadupre/onnx-light#6244). Encoders, such as the Whisper encoder or the
+Gemma3 vision tower, remain separate ``.onnx`` files because a pipeline has no
+encoder stage yet (xadupre/onnx-light#6243).
+
 Without quantization, the ONNX initializers reference byte ranges in the
 original Safetensors files without loading the weight tensors into memory.
 The graph applies transposes and any ``--dtype`` conversion at runtime. For a
@@ -254,14 +265,14 @@ referenced files with the ONNX model:
 
 .. code-block:: bash
 
-    python -m yobx export Qwen/Qwen3-0.6B --format transformers --dtype bfloat16 -o decoder.onnx
+    python -m yobx export Qwen/Qwen3-0.6B --format transformers --dtype bfloat16 -o decoder.pipeline
 
 If you already have a complete Llama module saved with ``torch.save(model, "decoder.pt")``,
 ``block`` derives the input names and shapes from that module. Omit sample-input options:
 
 .. code-block:: bash
 
-    python -m yobx export decoder.pt --strategy block -o decoder.onnx
+    python -m yobx export decoder.pt --strategy block -o decoder.pipeline
 
 To export a small model with random weights, first create a two-layer
 checkpoint with :doc:`model_id`. This does not download the original weights:
@@ -269,17 +280,36 @@ checkpoint with :doc:`model_id`. This does not download the original weights:
 .. code-block:: bash
 
     python -m yobx model-id -m arnir0/Tiny-LLM --random-weights --num-hidden-layers 2 -o ./random-llm
-    python -m yobx export ./random-llm --format transformers -o random-llm.onnx
+    python -m yobx export ./random-llm --format transformers -o random-llm.pipeline
 
 To quantize the linear weights while keeping float32 activations and KV cache,
 use ``--block-quantization`` with ``int2``, ``int4``, or ``int8``. Add
-``--no-block-contrib-ops`` to emit standard ONNX operators instead of
+``--block-contrib-ops no`` to emit standard ONNX operators instead of
 ``com.microsoft.MatMulNBits``. This explicit mode writes derived weights:
 packed weights cannot reference the original floating-point bytes.
 
+``--block-contrib-ops`` selects the operators of the decoder:
+
+* ``yes`` (default): operators from domain ``com.microsoft`` run by onnxruntime,
+  ``GroupQueryAttention``, ``RotaryEmbedding``, ``SkipSimplifiedLayerNormalization``
+  and ``MatMulNBits`` for quantized weights;
+* ``no``: standard ONNX operators only (``Attention`` for opset 23 or newer),
+  the model runs with onnx-light;
+* ``both``: one file holding the standard model and, as the rewriting named
+  ``com.microsoft``, the changes producing the ``com.microsoft`` model; the
+  standard model is not optimized.
+
+.. code-block:: python
+
+    from onnx_light import onnx
+    from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+
+    standard = onnx.load("decoder.pipeline").prefill
+    contrib = apply_rewritings_to_model(standard, standard.rewritings["com.microsoft"])
+
 .. code-block:: bash
 
-    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --no-block-contrib-ops -o decoder-int4.onnx
+    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --block-contrib-ops no -o decoder-int4.pipeline
 
 **Without a KV cache**: disable caching before exporting and supply an example
 of the token IDs. Save this as ``no_cache.py``:

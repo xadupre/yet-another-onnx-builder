@@ -8,7 +8,8 @@ loaded weights and appends one ONNX subgraph per Transformer block, the same
 way mbext (``modelbuilder``) does.
 """
 
-from typing import Callable, List, Optional, Tuple, cast
+import dataclasses
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
 import numpy as np
 import torch
@@ -25,6 +26,30 @@ from .quantization import (
     matmul_nbits_function_name,
     quantize_matmul_nbits,
 )
+from .versions import VersionRecorder, versioned
+
+#: Version using fused operators from domain ``com.microsoft`` (onnxruntime).
+CONTRIB_VERSION = "com.microsoft"
+
+
+@dataclasses.dataclass
+class RotaryContext:
+    """
+    Describes the default rotary position embedding shared by every layer
+    for the versions computing it themselves.
+
+    :param position_ids: name of the INT64 ``(batch, sequence)`` positions
+    :param attention_mask: name of the INT64 ``(batch, total_sequence)`` mask
+    :param inv_freq: inverse frequencies
+    :param scaling: factor applied to the cosine and the sine
+    :param max_positions: maximum number of positions
+    """
+
+    position_ids: str
+    attention_mask: str
+    inv_freq: torch.Tensor
+    scaling: float
+    max_positions: int
 
 
 class BlockBuilder:
@@ -46,16 +71,23 @@ class BlockBuilder:
         Linear weights are quantized symmetrically by blocks along the input
         dimension; activations and the cache keep the model dtype.
     :param block_size: quantization block size
-    :param contrib_ops: quantized layers call ``com.microsoft.MatMulNBits``
-        (implemented by onnx-light-cpu and onnxruntime) if True, otherwise the
-        equivalent local function built by
-        :func:`~yobx.torch.in_transformers.builders.quantization.make_matmul_nbits_function`
-        using only standard operators
+    :param contrib_ops: methods decorated with
+        :func:`~yobx.torch.in_transformers.builders.versions.versioned` build
+        their ``"com.microsoft"`` version (fused onnxruntime operators such as
+        ``MatMulNBits``, ``GroupQueryAttention``, ``RotaryEmbedding`` or
+        ``SkipSimplifiedLayerNormalization``) if True, their standard version
+        otherwise; with ``"both"``, the standard version is built and
+        :attr:`version_recorder` records the calls needed to build the
+        ``"com.microsoft"`` version as a rewriting, see
+        :meth:`~yobx.torch.in_transformers.builders.versions.VersionRecorder.make_rewriting`
     :param weight_container: optional container for disk-backed weights
     :param external_threshold: minimum number of elements for a disk-backed weight
     :param weight_loader: optional reader for metadata-only model weights
     :param weight_initializer: optional external tensor factory for metadata-only weights
     """
+
+    #: True if the attention and the normalizations have a ``com.microsoft`` version.
+    supports_contrib_fusions = False
 
     def __init__(
         self,
@@ -63,7 +95,7 @@ class BlockBuilder:
         model: torch.nn.Module,
         quantization: Optional[str] = None,
         block_size: int = 32,
-        contrib_ops: bool = True,
+        contrib_ops: Union[bool, str] = True,
         *,
         weight_container: Optional[ExtendedModelContainer] = None,
         external_threshold: int = 1024,
@@ -82,19 +114,20 @@ class BlockBuilder:
                 f"Unexpected quantization={quantization!r}, "
                 f"expected None or one of {sorted(QUANTIZATION_BITS)}."
             )
-        if quantization is not None:
-            if contrib_ops:
-                if builder.opsets.get("com.microsoft", 1) != 1:
-                    raise ValueError("MatMulNBits requires opset 1 of domain 'com.microsoft'.")
-                builder.set_opset("com.microsoft", 1)
-            else:
-                bits = QUANTIZATION_BITS[quantization]
-                key = (MATMUL_NBITS_LOCAL_DOMAIN, matmul_nbits_function_name(bits))
-                if key not in builder.functions:
-                    # Retained: the local function stays a function after inlining.
-                    builder._import_local_function(
-                        make_matmul_nbits_function(bits, builder.main_opset), retain=True
-                    )
+        if not isinstance(contrib_ops, bool) and contrib_ops != "both":
+            raise ValueError(f"contrib_ops must be True, False or 'both', not {contrib_ops!r}.")
+        if contrib_ops is True and (quantization is not None or self.supports_contrib_fusions):
+            if builder.opsets.get("com.microsoft", 1) != 1:
+                raise ValueError("Contrib operators require opset 1 of domain 'com.microsoft'.")
+            builder.set_opset("com.microsoft", 1)
+        if quantization is not None and contrib_ops is not True:
+            bits = QUANTIZATION_BITS[quantization]
+            key = (MATMUL_NBITS_LOCAL_DOMAIN, matmul_nbits_function_name(bits))
+            if key not in builder.functions:
+                # Retained: the local function stays a function after inlining.
+                builder._import_local_function(
+                    make_matmul_nbits_function(bits, builder.main_opset), retain=True
+                )
         self.builder = builder
         self.model = model
         self.torch_dtype = dtype
@@ -102,6 +135,16 @@ class BlockBuilder:
         self.quantization = quantization
         self.block_size = block_size
         self.contrib_ops = contrib_ops
+        #: version built by the decorated methods, None for the standard one
+        self.target_version: Optional[str] = CONTRIB_VERSION if contrib_ops is True else None
+        #: records the calls to the decorated methods if ``contrib_ops == "both"``
+        self.version_recorder: Optional[VersionRecorder] = (
+            VersionRecorder([CONTRIB_VERSION]) if contrib_ops == "both" else None
+        )
+        #: True while :meth:`VersionRecorder.make_rewriting` builds another version
+        self.replaying = False
+        self._initializers: Dict[str, str] = {}
+        self._shared: Dict[Tuple[int, str], Any] = {}
         self.weight_container = weight_container
         self.external_threshold = external_threshold
         self.weight_loader = weight_loader
@@ -117,7 +160,33 @@ class BlockBuilder:
         return value
 
     def initializer(self, name: str, value: torch.Tensor) -> str:
-        """Adds a weight as an initializer and returns its name."""
+        """
+        Adds a weight as an initializer and returns its name. While another
+        version is built (:attr:`replaying`), it returns the initializer created
+        with the same *name* for the standard version so that all versions share it.
+        """
+        if self.replaying and name in self._initializers:
+            return self._initializers[name]
+        result = self._make_initializer(name, value)
+        if not self.replaying:
+            self._initializers[name] = result
+        return result
+
+    def constant(self, value: float) -> np.ndarray:
+        """
+        Returns a scalar in the model dtype, rounded by torch,
+        as an array the builder accepts as a constant input.
+        """
+        return to_numpy(torch.tensor(value, dtype=self.torch_dtype))
+
+    def shared(self, key: str, factory: Callable[[], Any]) -> Any:
+        """Returns ``factory()``, computed once per builder and *key*."""
+        full_key = (id(self.builder), key)
+        if full_key not in self._shared:
+            self._shared[full_key] = factory()
+        return self._shared[full_key]
+
+    def _make_initializer(self, name: str, value: torch.Tensor) -> str:
         if value.is_meta and self.weight_initializer is not None:
             g = self.builder
             tensor = self.weight_initializer(name, value)
@@ -130,7 +199,12 @@ class BlockBuilder:
     def array_initializer(self, name: str, value: np.ndarray) -> str:
         """Adds a weight array, spilling eligible values before native graph construction."""
         g = self.builder
-        if self.weight_container is None or value.size < self.external_threshold:
+        # The rewriting embeds the initializers created for another version.
+        if (
+            self.weight_container is None
+            or value.size < self.external_threshold
+            or self.replaying
+        ):
             return g.make_initializer(name, value)
         if g.has_name(name):
             name = g.unique_name(name)
@@ -155,39 +229,79 @@ class BlockBuilder:
             packed, scales = quantize_matmul_nbits(
                 to_numpy(weight.float()), bits, self.block_size
             )
-            if self.contrib_ops:
-                scales = to_numpy(torch.from_numpy(scales).to(self.torch_dtype))
-            shape = (*g.get_shape(x)[:-1], n)
-            op_type, domain = (
-                ("MatMulNBits", "com.microsoft")
-                if self.contrib_ops
-                else (matmul_nbits_function_name(bits), MATMUL_NBITS_LOCAL_DOMAIN)
+            x = self.matmul_nbits(
+                x,
+                self.array_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
+                self.array_initializer(f"{name}.weight_scale", scales),
+                k,
+                n,
+                bits,
             )
-            x = cast(
-                str,
-                g.make_node(
-                    op_type,
-                    [
-                        x,
-                        self.array_initializer(
-                            f"{name}.weight_Q{bits}G{self.block_size}", packed
-                        ),
-                        self.array_initializer(f"{name}.weight_scale", scales),
-                    ],
-                    domain=domain,
-                    K=k,
-                    N=n,
-                    bits=bits,
-                    block_size=self.block_size,
-                ),
-            )
-            # Neither the contrib operator nor the local function has native shape inference.
-            g.set_type(x, self.dtype)
-            g.set_shape(x, shape)
         if layer.bias is not None:
             x = cast(str, g.op.Add(x, self.initializer(f"{name}.bias", layer.bias)))
         return x
 
+    @versioned
+    def matmul_nbits(self, x: str, packed: str, scales: str, k: int, n: int, bits: int) -> str:
+        """
+        Multiplies *x* by a weight quantized by
+        :func:`~yobx.torch.in_transformers.builders.quantization.quantize_matmul_nbits`,
+        the standard version calls the local function built by
+        :func:`~yobx.torch.in_transformers.builders.quantization.make_matmul_nbits_function`.
+
+        :param packed: packed codes
+        :param scales: float32 scales
+        """
+        return self._matmul_nbits(
+            x,
+            packed,
+            scales,
+            k,
+            n,
+            bits,
+            matmul_nbits_function_name(bits),
+            MATMUL_NBITS_LOCAL_DOMAIN,
+        )
+
+    @matmul_nbits.version(CONTRIB_VERSION)
+    def _matmul_nbits_contrib(
+        self, x: str, packed: str, scales: str, k: int, n: int, bits: int
+    ) -> str:
+        if self.dtype != TensorProto.FLOAT:
+            scales = cast(str, self.builder.op.Cast(scales, to=self.dtype))
+        return self._matmul_nbits(x, packed, scales, k, n, bits, "MatMulNBits", "com.microsoft")
+
+    def _matmul_nbits(
+        self,
+        x: str,
+        packed: str,
+        scales: str,
+        k: int,
+        n: int,
+        bits: int,
+        op_type: str,
+        domain: str,
+    ) -> str:
+        g = self.builder
+        shape = (*g.get_shape(x)[:-1], n)
+        y = cast(
+            str,
+            g.make_node(
+                op_type,
+                [x, packed, scales],
+                domain=domain,
+                K=k,
+                N=n,
+                bits=bits,
+                block_size=self.block_size,
+            ),
+        )
+        # Neither the contrib operator nor the local function has native shape inference.
+        g.set_type(y, self.dtype)
+        g.set_shape(y, shape)
+        return y
+
+    @versioned
     def rms_norm(self, x: str, weight: torch.Tensor, eps: float, name: str) -> str:
         """Appends an RMS normalization computed in float32."""
         g = self.builder
@@ -198,6 +312,58 @@ class BlockBuilder:
         if self.dtype != TensorProto.FLOAT:
             norm = g.op.Cast(norm, to=self.dtype)
         return cast(str, g.op.Mul(norm, self.initializer(f"{name}.weight", weight)))
+
+    @rms_norm.version(
+        CONTRIB_VERSION,
+        available=lambda self, *args, **kwargs: self.supports_contrib_fusions
+        and self.builder.main_opset >= 23,
+    )
+    def _rms_norm_contrib(self, x: str, weight: torch.Tensor, eps: float, name: str) -> str:
+        return cast(
+            str,
+            self.builder.op.RMSNormalization(
+                x, self.initializer(f"{name}.weight", weight), epsilon=eps, stash_type=1
+            ),
+        )
+
+    @versioned
+    def residual_rms_norm(
+        self, x: str, residual: str, weight: torch.Tensor, eps: float, name: str
+    ) -> Tuple[str, str]:
+        """Returns ``x + residual`` and its RMS normalization."""
+        total = cast(str, self.builder.op.Add(x, residual))
+        return total, self.rms_norm(total, weight, eps, name)
+
+    @residual_rms_norm.version(
+        CONTRIB_VERSION, available=lambda self, *args, **kwargs: self.supports_contrib_fusions
+    )
+    def _residual_rms_norm_contrib(
+        self, x: str, residual: str, weight: torch.Tensor, eps: float, name: str
+    ) -> Tuple[str, str]:
+        g = self.builder
+        shape = g.get_shape(x)
+        outputs = [g.unique_name("skip_norm"), "", "", g.unique_name("skip_sum")]
+        g.make_node(
+            "SkipSimplifiedLayerNormalization",
+            [x, residual, self.initializer(f"{name}.weight", weight)],
+            outputs=outputs,
+            domain="com.microsoft",
+            epsilon=eps,
+        )
+        for output in (outputs[0], outputs[3]):
+            g.set_type(output, self.dtype)
+            g.set_shape(output, shape)
+        return outputs[3], outputs[0]
+
+    def _contrib_node(
+        self, op_type: str, inputs: List[str], shape: Tuple, dtype: Optional[int] = None, **kwargs
+    ) -> str:
+        """Appends a single-output ``com.microsoft`` node and declares its type and shape."""
+        g = self.builder
+        output = cast(str, g.make_node(op_type, inputs, domain="com.microsoft", **kwargs))
+        g.set_type(output, self.dtype if dtype is None else dtype)
+        g.set_shape(output, shape)
+        return output
 
     def layer_norm(self, x: str, layer: torch.nn.LayerNorm, name: str) -> str:
         """Appends a layer normalization over the last axis computed in float32."""
@@ -299,6 +465,28 @@ class BlockBuilder:
         x = cast(str, g.op.Reshape(x, np.array([0, 0, heads, head_dim], dtype=np.int64)))
         return cast(str, g.op.Transpose(x, perm=[0, 2, 1, 3]))
 
+    def scaled_dot_product_attention(
+        self, query: str, key: str, value: str, mask: Optional[str], scaling: float, name: str
+    ) -> str:
+        """
+        Appends ``softmax(query @ key^T * scaling + mask) @ value`` on
+        ``(batch, heads, seq, head_dim)`` tensors, the softmax is computed in float32.
+        It uses the ``Attention`` operator if the opset is >= 23, *key* and *value*
+        may then have fewer heads than *query*, basic operators otherwise.
+        """
+        g = self.builder
+        if g.main_opset < 23:
+            return cast(
+                str, _standard_attention(g, query, key, value, mask, scaling, self.dtype, name)
+            )
+        inputs = [query, key, value] if mask is None else [query, key, value, mask]
+        return cast(
+            str,
+            g.op.Attention(
+                *inputs, scale=scaling, softmax_precision=TensorProto.FLOAT, name=name
+            ),
+        )
+
     def grouped_query_attention(
         self,
         x: str,
@@ -314,19 +502,70 @@ class BlockBuilder:
         name: str,
         *,
         qk_norm: Optional[Tuple[Tuple[torch.Tensor, float], Tuple[torch.Tensor, float]]] = None,
+        rotary: Optional[RotaryContext] = None,
     ) -> Tuple[str, Tuple[str, str]]:
         """
-        Appends rotary self-attention with a key/value cache.
+        Appends the projections and the rotary self-attention with a key/value cache,
+        see :meth:`attention`.
 
         :param projections: query, key, value and output projections
-        :param qk_norm: optional RMS norm weights and epsilons for query and key heads
         :return: the projected output and the present key and value
         """
-        g = self.builder
         q_proj, k_proj, v_proj, o_proj = projections
-        query = self.split_heads(self.linear(x, q_proj, f"{name}.q_proj"), heads, head_dim)
-        key = self.split_heads(self.linear(x, k_proj, f"{name}.k_proj"), kv_heads, head_dim)
-        value = self.split_heads(self.linear(x, v_proj, f"{name}.v_proj"), kv_heads, head_dim)
+        output, present = self.attention(
+            self.linear(x, q_proj, f"{name}.q_proj"),
+            self.linear(x, k_proj, f"{name}.k_proj"),
+            self.linear(x, v_proj, f"{name}.v_proj"),
+            heads,
+            kv_heads,
+            head_dim,
+            scaling,
+            cos,
+            sin,
+            mask,
+            past,
+            name,
+            qk_norm=qk_norm,
+            rotary=rotary,
+        )
+        return self.linear(output, o_proj, f"{name}.o_proj"), present
+
+    @versioned
+    def attention(
+        self,
+        query: str,
+        key: str,
+        value: str,
+        heads: int,
+        kv_heads: int,
+        head_dim: int,
+        scaling: float,
+        cos: str,
+        sin: str,
+        mask: str,
+        past: Tuple[str, str],
+        name: str,
+        *,
+        qk_norm: Optional[Tuple[Tuple[torch.Tensor, float], Tuple[torch.Tensor, float]]] = None,
+        rotary: Optional[RotaryContext] = None,
+    ) -> Tuple[str, Tuple[str, str]]:
+        """
+        Appends the rotary self-attention of projected ``(batch, seq, heads * head_dim)``
+        queries, keys and values with a key/value cache. The ``"com.microsoft"``
+        version uses ``RotaryEmbedding`` and ``GroupQueryAttention``, it requires
+        *rotary* and, like onnxruntime-genai, a key/value cache without left padding.
+
+        :param cos: cosine computed by :meth:`rotary_embeddings`
+        :param sin: sine computed by :meth:`rotary_embeddings`
+        :param mask: additive mask computed by :meth:`causal_mask`
+        :param qk_norm: optional RMS norm weights and epsilons for query and key heads
+        :param rotary: positions and frequencies needed by the ``"com.microsoft"`` version
+        :return: the attention output and the present key and value
+        """
+        g = self.builder
+        query = self.split_heads(query, heads, head_dim)
+        key = self.split_heads(key, kv_heads, head_dim)
+        value = self.split_heads(value, kv_heads, head_dim)
         if qk_norm is not None:
             query = self.rms_norm(query, *qk_norm[0], f"{name}.q_norm")
             key = self.rms_norm(key, *qk_norm[1], f"{name}.k_norm")
@@ -334,17 +573,19 @@ class BlockBuilder:
         key = _apply_rope(g, key, cos, sin, head_dim, name)
         key = cast(str, g.op.Concat(past[0], key, axis=2))
         value = cast(str, g.op.Concat(past[1], value, axis=2))
-        groups = heads // kv_heads
-        output = _standard_attention(
-            g,
-            query,
-            _repeat_kv(g, key, groups, kv_heads, head_dim, name),
-            _repeat_kv(g, value, groups, kv_heads, head_dim, name),
-            mask,
-            scaling,
-            self.dtype,
-            name,
-        )
+        if g.main_opset >= 23:
+            # Attention handles grouped key/value heads without repeating them.
+            output = self.scaled_dot_product_attention(query, key, value, mask, scaling, name)
+        else:
+            groups = heads // kv_heads
+            output = self.scaled_dot_product_attention(
+                query,
+                _repeat_kv(g, key, groups, kv_heads, head_dim, name),
+                _repeat_kv(g, value, groups, kv_heads, head_dim, name),
+                mask,
+                scaling,
+                name,
+            )
         output = cast(
             str,
             g.op.Reshape(
@@ -352,7 +593,109 @@ class BlockBuilder:
                 np.array([0, 0, heads * head_dim], dtype=np.int64),
             ),
         )
-        return self.linear(output, o_proj, f"{name}.o_proj"), (key, value)
+        return output, (key, value)
+
+    @attention.version(
+        CONTRIB_VERSION,
+        available=lambda self, *args, rotary=None, **kwargs: rotary is not None
+        and self.supports_contrib_fusions,
+    )
+    def _attention_contrib(
+        self,
+        query: str,
+        key: str,
+        value: str,
+        heads: int,
+        kv_heads: int,
+        head_dim: int,
+        scaling: float,
+        cos: str,
+        sin: str,
+        mask: str,
+        past: Tuple[str, str],
+        name: str,
+        *,
+        qk_norm: Optional[Tuple[Tuple[torch.Tensor, float], Tuple[torch.Tensor, float]]] = None,
+        rotary: Optional[RotaryContext] = None,
+    ) -> Tuple[str, Tuple[str, str]]:
+        assert rotary is not None
+        g = self.builder
+        batch_seq = g.get_shape(query)[:-1]
+        if qk_norm is not None:
+            query = self._heads_rms_norm(query, heads, head_dim, *qk_norm[0], f"{name}.q_norm")
+            key = self._heads_rms_norm(key, kv_heads, head_dim, *qk_norm[1], f"{name}.k_norm")
+        caches = self.shared("rotary_caches", lambda: self._rotary_caches(rotary))
+        query, key = (
+            self._contrib_node(
+                "RotaryEmbedding",
+                [states, rotary.position_ids, *caches],
+                g.get_shape(states),
+                interleaved=0,
+                num_heads=n_heads,
+            )
+            for states, n_heads in ((query, heads), (key, kv_heads))
+        )
+        lengths = self.shared("sequence_lengths", lambda: self._sequence_lengths(rotary))
+        outputs = g.make_node(
+            "GroupQueryAttention",
+            [query, key, value, past[0], past[1], *lengths],
+            outputs=3,
+            domain="com.microsoft",
+            num_heads=heads,
+            kv_num_heads=kv_heads,
+            scale=scaling,
+        )
+        output, present_key, present_value = cast(Tuple[str, str, str], outputs)
+        g.set_type(output, self.dtype)
+        g.set_shape(output, (*batch_seq, heads * head_dim))
+        past_shape = g.get_shape(past[0])
+        total_shape = (*past_shape[:2], f"{past_shape[2]}+{batch_seq[1]}", past_shape[3])
+        for present in (present_key, present_value):
+            g.set_type(present, self.dtype)
+            g.set_shape(present, total_shape)
+        return output, (present_key, present_value)
+
+    def _rotary_caches(self, rotary: RotaryContext) -> Tuple[str, str]:
+        """
+        Returns the ``(max_positions, head_dim / 2)`` cosine and sine caches
+        consumed by ``com.microsoft.RotaryEmbedding``.
+        """
+        positions = torch.arange(rotary.max_positions, dtype=torch.float32)
+        freqs = torch.outer(positions, rotary.inv_freq.detach().float().cpu())
+        return (
+            self.initializer(
+                "rotary.cos_cache", (freqs.cos() * rotary.scaling).to(self.torch_dtype)
+            ),
+            self.initializer(
+                "rotary.sin_cache", (freqs.sin() * rotary.scaling).to(self.torch_dtype)
+            ),
+        )
+
+    def _sequence_lengths(self, rotary: RotaryContext) -> Tuple[str, str]:
+        """
+        Returns ``seqlens_k`` (number of attended tokens minus one per batch)
+        and ``total_sequence_length`` consumed by ``com.microsoft.GroupQueryAttention``.
+        """
+        g = self.builder
+        mask = rotary.attention_mask
+        seqlens = g.op.Sub(
+            g.op.ReduceSum(mask, np.array([1], dtype=np.int64), keepdims=0),
+            np.array(1, dtype=np.int64),
+        )
+        total = g.op.Gather(g.op.Shape(mask), np.array(1, dtype=np.int64))
+        return (
+            cast(str, g.op.Cast(seqlens, to=TensorProto.INT32)),
+            cast(str, g.op.Cast(total, to=TensorProto.INT32)),
+        )
+
+    def _heads_rms_norm(
+        self, x: str, heads: int, head_dim: int, weight: torch.Tensor, eps: float, name: str
+    ) -> str:
+        """Applies :meth:`rms_norm` to every head of ``(batch, seq, heads * head_dim)``."""
+        g = self.builder
+        split = cast(str, g.op.Reshape(x, np.array([0, 0, heads, head_dim], dtype=np.int64)))
+        normed = self.rms_norm(split, weight, eps, name)
+        return cast(str, g.op.Reshape(normed, np.array([0, 0, heads * head_dim], dtype=np.int64)))
 
     def swiglu_mlp(
         self,
@@ -411,7 +754,9 @@ class BlockBuilder:
             for past_name, tensor, kind in zip(past_names, tensors, ("key", "value")):
                 output = f"present.{i}.{kind}"
                 g.op.Identity(tensor, outputs=[output])
-                g.make_tensor_output(output, self.dtype, shape)
+                g.make_tensor_output(
+                    output, self.dtype, g.get_shape(tensor) if g.has_shape(tensor) else shape
+                )
                 self.cache_bindings.append((past_name, output))
 
     def build(self) -> None:

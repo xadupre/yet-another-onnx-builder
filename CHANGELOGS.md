@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [0.2.16] - Unreleased
 
 - Bumped the release version to `0.2.16`.
+- Breaking: decoders built with `ExportOptions(strategy="block")` and
+  `export --format transformers` are saved as an onnx-light `PipelineProto`,
+  the output must end with `.pipeline` or `.pipe-onnx`. The pipeline stores
+  `config.json` and `generation_config.json` in `metadata_props`, its end-of-sequence
+  and padding tokens, and both files are copied next to the output if missing.
+  New `yobx.container.GenerationPipeline` and `load_pipeline_stage`.
+- `ExportOptions(strategy="block")` emits the ONNX `Attention` operator
+  (grouped key/value heads, float32 softmax) when the opset is 23 or newer.
+- `yobx export -v 1` prints the number of nodes per operator type.
+- `block_contrib_ops` (CLI `--block-contrib-ops {yes,no,both}`) also emits
+  `com.microsoft` `GroupQueryAttention`, `RotaryEmbedding` and
+  `SkipSimplifiedLayerNormalization` for Llama and Qwen decoders; `"both"` saves
+  the unoptimized standard model with the `com.microsoft` model stored as a named
+  rewriting, built from the calls to the builder methods decorated with `versioned`.
+  The CLI option replaces `--no-block-contrib-ops` with `--block-contrib-ops no`.
 - `ExportOptions(strategy="block")` builds Transformers
   `WhisperForConditionalGeneration` as an encoder graph and a decoder graph
   selected with `block_component`; the encoder accepts audio shorter than
