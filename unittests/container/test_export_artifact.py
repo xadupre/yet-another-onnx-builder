@@ -648,9 +648,28 @@ class TestGenerationPipeline(ExtTestCase):
     def test_from_proto_ignores_unknown_metadata(self):
         pipeline = self._pipeline().make_proto(_make_simple_model())
         pipeline.metadata_props.add(key="../outside.json", value="{}")
-        self.assertEqual(GenerationPipeline.from_proto(pipeline), self._pipeline())
+        restored = GenerationPipeline.from_proto(pipeline)
+        self.assertEqual(restored.configs, self._pipeline().configs)
+        self.assertEqual(restored.metadata, {"../outside.json": "{}"})
+        with tempfile.TemporaryDirectory() as folder:
+            restored.write_configs(folder)
+            self.assertEqual(os.listdir(folder), ["config.json"])
+            self.assertIn(
+                "../outside.json",
+                {p.key for p in restored.make_proto(_make_simple_model()).metadata_props},
+            )
         with self.assertRaisesRegex(ValueError, "Unexpected configuration file"):
             GenerationPipeline(configs={"../outside.json": "{}"}).write_configs("unused")
+
+    def test_from_proto_rejects_unsupported_pipeline(self):
+        pipeline = self._pipeline().make_proto(_make_simple_model())
+        pipeline.input_ids_name = "tokens"
+        with self.assertRaisesRegex(ValueError, "input_ids_name"):
+            GenerationPipeline.from_proto(pipeline)
+        pipeline = self._pipeline().make_proto(_make_simple_model())
+        pipeline.decode.CopyFrom(_make_simple_model())
+        with self.assertRaisesRegex(ValueError, "decode"):
+            GenerationPipeline.from_proto(pipeline)
 
     def test_artifact_load_pipeline_with_external_weights(self):
         X = oh.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [4])

@@ -20,6 +20,27 @@ PIPELINE_EXTENSIONS = (".pipeline", ".pipe-onnx")
 #: Configuration files stored in the metadata of a pipeline and copied next to it.
 CONFIG_FILES = ("config.json", "generation_config.json")
 
+# Settings of a pipeline compared with the ones of the rebuilt pipeline in
+# GenerationPipeline.from_proto.
+_PIPELINE_SETTINGS = (
+    "embedding",
+    "decode",
+    "input_ids_name",
+    "logits_name",
+    "attention_mask_name",
+    "position_ids_name",
+    "max_new_tokens",
+    "temperature",
+    "top_k",
+    "top_p",
+    "seed",
+    "domain",
+    "doc_string",
+    "producer_name",
+    "producer_version",
+    "pipeline_version",
+)
+
 # Keys ignored when an existing configuration file is compared with the stored one.
 _IGNORED_CONFIG_KEYS = {"transformers_version"}
 
@@ -44,12 +65,14 @@ class GenerationPipeline:
     :param eos_token_ids: tokens ending the generation
     :param pad_token_id: token appended to finished rows, None for the default
     :param name: pipeline name
+    :param metadata: other ``metadata_props``, stored in the pipeline only
     """
 
     configs: Dict[str, str] = dataclasses.field(default_factory=dict)
     eos_token_ids: List[int] = dataclasses.field(default_factory=list)
     pad_token_id: Optional[int] = None
     name: str = ""
+    metadata: Dict[str, str] = dataclasses.field(default_factory=dict)
 
     def make_proto(self, prefill: onnx.ModelProto) -> onnx.PipelineProto:
         """Returns the pipeline running *prefill* for every generation step."""
@@ -68,7 +91,7 @@ class GenerationPipeline:
             pipeline.eos_token_ids.extend(self.eos_token_ids)
         if self.pad_token_id is not None:
             pipeline.pad_token_id = self.pad_token_id
-        for key, value in self.configs.items():
+        for key, value in {**self.configs, **self.metadata}.items():
             pipeline.metadata_props.add(key=key, value=value)
         return pipeline
 
@@ -119,19 +142,36 @@ class GenerationPipeline:
 
     @classmethod
     def from_proto(cls, pipeline: onnx.PipelineProto) -> "GenerationPipeline":
-        """Restores the description stored in *pipeline*."""
-        return cls(
-            configs={
-                str(p.key): str(p.value)
-                for p in pipeline.metadata_props
-                if str(p.key) in CONFIG_FILES
-            },
+        """
+        Restores the description stored in *pipeline*.
+
+        :raises ValueError: if :meth:`make_proto` cannot rebuild the same
+            pipeline, for example if it has other stages than ``prefill`` or
+            other tensor names
+        """
+        props = [(str(p.key), str(p.value)) for p in pipeline.metadata_props]
+        result = cls(
+            configs={k: v for k, v in props if k in CONFIG_FILES},
             eos_token_ids=[int(t) for t in pipeline.eos_token_ids],
             pad_token_id=(
                 int(pipeline.pad_token_id) if pipeline.HasField("pad_token_id") else None
             ),
             name=str(pipeline.name) if pipeline.HasField("name") else "",
+            metadata={k: v for k, v in props if k not in CONFIG_FILES},
         )
+        rebuilt = result.make_proto(pipeline.prefill)
+        different = [
+            field
+            for field in _PIPELINE_SETTINGS
+            if pipeline.HasField(field) != rebuilt.HasField(field)
+            or (pipeline.HasField(field) and getattr(pipeline, field) != getattr(rebuilt, field))
+        ]
+        if different:
+            raise ValueError(
+                f"Only a pipeline running its prefill stage with the default settings "
+                f"is supported, these fields differ: {different}."
+            )
+        return result
 
 
 def make_generation_pipeline(config, generation_config=None) -> GenerationPipeline:
