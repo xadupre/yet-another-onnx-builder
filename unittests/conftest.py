@@ -1,5 +1,5 @@
 """
-Adds option ``--precision-report=<file.csv>`` to pytest. It sets the
+Adds option ``--precision-report=<file.csv or file.md>`` to pytest. It sets the
 environment variable :data:`yobx.ext_test_case.PRECISION_REPORT_ENV`,
 :class:`yobx.ext_test_case.ExtTestCase` appends one row per test which
 calls ``add_report_info`` or whose name contains ``<dtype>_<provider>``.
@@ -24,7 +24,7 @@ def pytest_addoption(parser):
         default=None,
         metavar="PATH",
         help=(
-            "Appends to a CSV file the status of tests by model id, dtype and provider, "
+            "Appends test status by model id, dtype and provider as CSV or Markdown (.md), "
             f"defaults to {DEFAULT_PRECISION_REPORT!r} at the repository root, "
             "an empty value disables it."
         ),
