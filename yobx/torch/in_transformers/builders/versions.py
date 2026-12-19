@@ -68,7 +68,7 @@ class VersionedMethod:
     def __set_name__(self, owner: type, name: str):
         self.name = name
 
-    def __get__(self, instance: Any, owner: Optional[type] = None):
+    def __get__(self, instance: Any, owner: Optional[type] = None) -> Any:
         if instance is None:
             return self
         return functools.partial(self.__call__, instance)
