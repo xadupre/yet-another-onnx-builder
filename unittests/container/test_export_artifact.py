@@ -645,6 +645,34 @@ class TestGenerationPipeline(ExtTestCase):
                 self._pipeline().save(_make_simple_model(), path)
             self.assertEqual(os.listdir(folder), [])
 
+    def test_from_proto_ignores_unknown_metadata(self):
+        pipeline = self._pipeline().make_proto(_make_simple_model())
+        pipeline.metadata_props.add(key="../outside.json", value="{}")
+        self.assertEqual(GenerationPipeline.from_proto(pipeline), self._pipeline())
+        with self.assertRaisesRegex(ValueError, "Unexpected configuration file"):
+            GenerationPipeline(configs={"../outside.json": "{}"}).write_configs("unused")
+
+    def test_artifact_load_pipeline_with_external_weights(self):
+        X = oh.make_tensor_value_info("X", onnx.TensorProto.FLOAT, [4])
+        Y = oh.make_tensor_value_info("Y", onnx.TensorProto.FLOAT, [4])
+        weight = oh.make_tensor("W", onnx.TensorProto.FLOAT, [4], [1.0, 2.0, 3.0, 4.0])
+        graph = oh.make_graph([oh.make_node("Add", ["X", "W"], ["Y"])], "g", [X], [Y], [weight])
+        model = oh.make_model(graph, opset_imports=[oh.make_opsetid("", 18)])
+        with tempfile.TemporaryDirectory() as folder:
+            onnx_path = os.path.join(folder, "m.onnx")
+            onnx.save(model, onnx_path, save_as_external_data=True, size_threshold=0)
+            prefill = onnx.load(onnx_path, load_external_data=False)
+            path = os.path.join(folder, "m.pipeline")
+            self._pipeline().save(prefill, path)
+            restored = ExportArtifact.load(path)
+            got = restored.proto.graph.initializer[0]
+            self.assertFalse(len(got.external_data))
+            self.assertEqual(oh.tensor_dtype_to_np_dtype(got.data_type), np.float32)
+            with tempfile.TemporaryDirectory() as other:
+                restored.save(os.path.join(other, "copy.pipeline"))
+                saved = onnx.load(os.path.join(other, "copy.pipeline"))
+                self.assertFalse(len(saved.prefill.graph.initializer[0].external_data))
+
     def test_artifact_save_and_load_pipeline(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "m.pipeline")

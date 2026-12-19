@@ -1246,6 +1246,35 @@ class TestBlockTinyLLM(ExtTestCase):
         self.assertEqual(state.initializers, ["w"])
         self.assertEqual(len(plan.rewrites), 0)
 
+    def test_versioned_call_inputs_exclude_created_outputs(self):
+        from yobx.torch.in_transformers.builders.versions import VersionRecorder, versioned
+
+        class Names:
+            def __init__(self, names):
+                self.names = set(names)
+
+            def has_name(self, name):
+                return name in self.names
+
+        class Builder:
+            target_version = None
+            version_recorder = VersionRecorder(["v"])
+            builder = Names({"x"})
+
+            @versioned
+            def method(self, x, name):
+                self.builder.names.add(name)
+                return name
+
+            @method.version("v")
+            def _method_v(self, x, name):
+                return name
+
+        Builder().method("x", name="y")
+        call = Builder.version_recorder.calls[0]
+        self.assertEqual(call.inputs, ["x"])
+        self.assertEqual(call.outputs, ["y"])
+
     def test_follow_identities_renames_call_arguments(self):
         from onnx_light.onnx import helper
         from yobx.torch.in_transformers.builders.versions import VersionedCall, VersionRecorder

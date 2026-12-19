@@ -84,19 +84,22 @@ class VersionedMethod:
             finally:
                 if recorder is not None:
                     recorder.depth -= 1
+        # Tensors existing before the call, the call may create one named after an argument.
+        inputs = list(
+            dict.fromkeys(n for n in _tensor_names((args, kwargs)) if builder.builder.has_name(n))
+        )
         recorder.depth += 1
         try:
             result = self.function(builder, *args, **kwargs)
         finally:
             recorder.depth -= 1
         if any(self.implementation(builder, v, *args, **kwargs) for v in recorder.versions):
-            names = _tensor_names((args, kwargs))
             recorder.calls.append(
                 VersionedCall(
                     method=self,
                     args=args,
                     kwargs=kwargs,
-                    inputs=list(dict.fromkeys(n for n in names if builder.builder.has_name(n))),
+                    inputs=inputs,
                     outputs=list(_tensor_names(result)),
                 )
             )

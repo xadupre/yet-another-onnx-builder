@@ -9,7 +9,7 @@ from onnx_light import onnx
 from ..typing import GraphBuilderExtendedProtocol, ExportArtifactProtocol
 from .model_container import ExtendedModelContainer
 from .build_stats import BuildStats
-from .pipeline import GenerationPipeline, check_pipeline_filename
+from .pipeline import GenerationPipeline, check_pipeline_filename, load_pipeline_stage
 
 if TYPE_CHECKING:
     import torch
@@ -625,11 +625,13 @@ class ExportArtifact(ExportArtifactProtocol):
         # Load without external data first to inspect the proto.
         proto = onnx.load(file_path, load_external_data=False)
         if isinstance(proto, onnx.PipelineProto):
-            # onnx-light cannot load the external weights of a pipeline stage yet.
+            prefill = proto.prefill
+            if load_large_initializers and any(
+                uses_external_data(t) for t in _get_all_tensors(prefill)
+            ):
+                prefill = load_pipeline_stage(file_path)
             return cls(
-                proto=proto.prefill,
-                filename=file_path,
-                pipeline=GenerationPipeline.from_proto(proto),
+                proto=prefill, filename=file_path, pipeline=GenerationPipeline.from_proto(proto)
             )
         has_external = any(uses_external_data(t) for t in _get_all_tensors(proto))
 

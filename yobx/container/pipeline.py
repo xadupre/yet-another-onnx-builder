@@ -17,6 +17,9 @@ from onnx_light import onnx
 #: Extensions ``onnx_light.onnx.load`` reads as a :class:`onnx_light.onnx.PipelineProto`.
 PIPELINE_EXTENSIONS = (".pipeline", ".pipe-onnx")
 
+#: Configuration files stored in the metadata of a pipeline and copied next to it.
+CONFIG_FILES = ("config.json", "generation_config.json")
+
 # Keys ignored when an existing configuration file is compared with the stored one.
 _IGNORED_CONFIG_KEYS = {"transformers_version"}
 
@@ -69,10 +72,15 @@ class GenerationPipeline:
             pipeline.metadata_props.add(key=key, value=value)
         return pipeline
 
+    def _config_path(self, folder: str, name: str) -> str:
+        if name not in CONFIG_FILES:
+            raise ValueError(f"Unexpected configuration file {name!r}, expected {CONFIG_FILES}.")
+        return os.path.join(folder, name)
+
     def check_configs(self, folder: str) -> None:
         """Raises an exception if a configuration file in *folder* differs from the stored one."""
         for name, content in self.configs.items():
-            path = os.path.join(folder, name)
+            path = self._config_path(folder, name)
             if not os.path.exists(path):
                 continue
             with open(path, encoding="utf-8") as stream:
@@ -90,7 +98,7 @@ class GenerationPipeline:
     def write_configs(self, folder: str) -> None:
         """Writes every configuration file missing from *folder*, see :meth:`check_configs`."""
         for name, content in self.configs.items():
-            path = os.path.join(folder, name)
+            path = self._config_path(folder, name)
             if not os.path.exists(path):
                 with open(path, "w", encoding="utf-8") as stream:
                     stream.write(content)
@@ -113,7 +121,11 @@ class GenerationPipeline:
     def from_proto(cls, pipeline: onnx.PipelineProto) -> "GenerationPipeline":
         """Restores the description stored in *pipeline*."""
         return cls(
-            configs={str(p.key): str(p.value) for p in pipeline.metadata_props},
+            configs={
+                str(p.key): str(p.value)
+                for p in pipeline.metadata_props
+                if str(p.key) in CONFIG_FILES
+            },
             eos_token_ids=[int(t) for t in pipeline.eos_token_ids],
             pad_token_id=(
                 int(pipeline.pad_token_id) if pipeline.HasField("pad_token_id") else None
