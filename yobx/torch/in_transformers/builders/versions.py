@@ -158,6 +158,26 @@ def _tensor_names(value: Any) -> Iterator[str]:
             yield from _tensor_names(getattr(value, field.name))
 
 
+def _rename_tensors(value: Any, aliases: Dict[str, str]) -> Any:
+    """Returns *value* with the strings renamed by *aliases*, see :func:`_tensor_names`."""
+    if isinstance(value, str):
+        return aliases.get(value, value)
+    if isinstance(value, tuple):
+        return tuple(_rename_tensors(item, aliases) for item in value)
+    if isinstance(value, list):
+        return [_rename_tensors(item, aliases) for item in value]
+    if isinstance(value, dict):
+        return {key: _rename_tensors(item, aliases) for key, item in value.items()}
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        changes = {
+            field.name: _rename_tensors(getattr(value, field.name), aliases)
+            for field in dataclasses.fields(value)
+            if field.init
+        }
+        return dataclasses.replace(value, **changes)
+    return value
+
+
 class VersionRecorder:
     """
     Memorizes the calls to :class:`VersionedMethod` while the standard model
@@ -190,6 +210,8 @@ class VersionRecorder:
         for call in self.calls:
             call.inputs = [aliases.get(n, n) for n in call.inputs]
             call.outputs = [aliases.get(n, n) for n in call.outputs]
+            call.args = _rename_tensors(call.args, aliases)
+            call.kwargs = _rename_tensors(call.kwargs, aliases)
 
     def check_outputs(self, model: ModelProto):
         """Raises an exception if a recorded tensor is missing from *model*."""
@@ -344,7 +366,12 @@ class _GraphState:
             if index not in region:
                 continue
             region.discard(index)
-            keep.extend(producers[str(i)] for i in self.nodes[index].input if str(i) in producers)
+            # A recreated output is read from its new producer.
+            keep.extend(
+                producers[str(i)]
+                for i in self.nodes[index].input
+                if str(i) in producers and str(i) not in outputs
+            )
         replaced = {str(o) for k in region for o in self.nodes[k].output}
         if not outputs <= replaced or not outputs <= created:
             raise RuntimeError(
@@ -352,20 +379,60 @@ class _GraphState:
                 f"{sorted(outputs - (replaced & created))}."
             )
         removed = sorted(region)
-        position = removed[-1] + 1 - len(removed) if removed else len(self.nodes)
         remaining = [n for k, n in enumerate(self.nodes) if k not in region]
+        merged, positions = self._merge(remaining, nodes, pattern_name)
         edit = plan.rewrites.add()
         edit.pattern_name = pattern_name
         edit.matched_nodes.extend(removed)
-        for node in nodes:
-            edit.added_nodes.add().CopyFrom(node)
-        edit.added_nodes_positions.extend(range(position, position + len(nodes)))
+        for position in positions:
+            edit.added_nodes.add().CopyFrom(merged[position])
+        edit.added_nodes_positions.extend(positions)
         for tensor in initializers:
             edit.added_initializers.add().CopyFrom(tensor)
         start = len(self.initializers)
         edit.added_initializer_positions.extend(range(start, start + len(initializers)))
         self.initializers.extend(str(t.name) for t in initializers)
-        self.nodes = remaining[:position] + nodes + remaining[position:]
+        self.nodes = merged
+
+    @staticmethod
+    def _merge(
+        remaining: List[NodeProto], nodes: List[NodeProto], pattern_name: str
+    ) -> Tuple[List[NodeProto], List[int]]:
+        """
+        Interleaves the new *nodes* with the *remaining* ones, keeping the order of
+        the remaining nodes, a new node is placed before the first remaining node
+        which cannot be computed without it.
+
+        :return: the merged nodes and the positions of the new nodes
+        """
+        produced = {str(o) for n in [*remaining, *nodes] for o in n.output if str(o)}
+        available: Set[str] = set()
+
+        def ready(node: NodeProto) -> bool:
+            return all(
+                str(i) in available or str(i) not in produced for i in node.input if str(i)
+            )
+
+        merged: List[NodeProto] = []
+        positions: List[int] = []
+        pending = list(nodes)
+        index = 0
+        while pending or index < len(remaining):
+            if index < len(remaining) and ready(remaining[index]):
+                node = remaining[index]
+                index += 1
+            elif (new := next((n for n in pending if ready(n)), None)) is not None:
+                pending.remove(new)
+                positions.append(len(merged))
+                node = new
+            else:
+                raise RuntimeError(
+                    f"Version of {pattern_name!r} cannot be inserted in the graph, "
+                    f"its nodes and the remaining ones depend on each other."
+                )
+            merged.append(node)
+            available |= {str(o) for o in node.output if str(o)}
+        return merged, positions
 
     def remove_unused(self, plan: RewritingProto):
         """Appends the edit removing nodes and initializers no longer used."""
@@ -382,6 +449,7 @@ class _GraphState:
                     removed.add(k)
                     changed = True
         used = {str(i) for k, n in enumerate(self.nodes) if k not in removed for i in n.input}
+        used |= self.graph_outputs
         unused = [
             k
             for k, name in enumerate(self.initializers)

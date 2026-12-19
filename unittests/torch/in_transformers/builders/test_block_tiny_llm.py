@@ -1177,6 +1177,94 @@ class TestBlockTinyLLM(ExtTestCase):
         )
         self.assertEqual([n.op_type for n in state.nodes], ["Relu", "Abs"])
 
+    def test_version_replacement_precedes_retained_consumers(self):
+        from onnx_light.onnx import RewritingProto, helper
+        from yobx.torch.in_transformers.builders.versions import VersionedCall
+
+        state = self._graph_state(
+            [
+                helper.make_node("Add", ["x", "r"], ["total"]),
+                helper.make_node("Neg", ["total"], ["aux"]),
+                helper.make_node("Relu", ["total"], ["norm"]),
+            ],
+            ["aux", "norm"],
+        )
+        plan = RewritingProto()
+        state.replace(
+            plan,
+            VersionedCall(None, (), {}, ["x", "r"], ["total", "norm"]),
+            [
+                helper.make_node("Sub", ["x", "r"], ["total"]),
+                helper.make_node("Sigmoid", ["total"], ["norm"]),
+            ],
+            [],
+            "residual",
+        )
+        self.assertEqual([n.op_type for n in state.nodes], ["Sub", "Neg", "Sigmoid"])
+        self.assertEqual(list(plan.rewrites[0].added_nodes_positions), [0, 2])
+
+    def test_version_replacement_recreates_output_used_by_retained_node(self):
+        from onnx_light.onnx import RewritingProto, helper
+        from yobx.torch.in_transformers.builders.versions import VersionedCall
+
+        state = self._graph_state(
+            [
+                helper.make_node("Add", ["x", "r"], ["total"]),
+                helper.make_node("Neg", ["total"], ["mid"]),
+                helper.make_node("Relu", ["mid"], ["norm"]),
+            ],
+            ["mid", "norm"],
+        )
+        state.replace(
+            RewritingProto(),
+            VersionedCall(None, (), {}, ["x", "r"], ["total", "norm"]),
+            [
+                helper.make_node("Sub", ["x", "r"], ["total"]),
+                helper.make_node("Sigmoid", ["total"], ["norm"]),
+            ],
+            [],
+            "residual",
+        )
+        self.assertEqual([n.op_type for n in state.nodes], ["Sub", "Neg", "Sigmoid"])
+
+    def test_remove_unused_keeps_initializer_graph_outputs(self):
+        from onnx_light.onnx import RewritingProto, TensorProto, helper
+        from yobx.torch.in_transformers.builders.versions import _GraphState
+
+        graph = helper.make_graph(
+            [helper.make_node("Relu", ["w"], ["y"])],
+            "g",
+            [],
+            [helper.make_tensor_value_info(n, TensorProto.FLOAT, [2]) for n in ("w", "y")],
+            [helper.make_tensor("w", TensorProto.FLOAT, [2], [1.0, 2.0])],
+        )
+        state = _GraphState(helper.make_model(graph))
+        state.nodes = []
+        state.graph_outputs = {"w"}
+        plan = RewritingProto()
+        state.remove_unused(plan)
+        self.assertEqual(state.initializers, ["w"])
+        self.assertEqual(len(plan.rewrites), 0)
+
+    def test_follow_identities_renames_call_arguments(self):
+        from onnx_light.onnx import helper
+        from yobx.torch.in_transformers.builders.versions import VersionedCall, VersionRecorder
+
+        recorder = VersionRecorder(["com.microsoft"])
+        recorder.calls.append(
+            VersionedCall(None, ("a_tmp", ["a_tmp", 1]), {"k": ("a_tmp",)}, ["a_tmp"], ["b"])
+        )
+        nodes = [
+            helper.make_node("Relu", ["x"], ["a_tmp"]),
+            helper.make_node("Identity", ["a_tmp"], ["exported_a"]),
+        ]
+        graph = helper.make_graph([helper.make_node("Relu", ["x"], ["exported_a"])], "g", [], [])
+        recorder.follow_identities(nodes, helper.make_model(graph))
+        call = recorder.calls[0]
+        self.assertEqual(call.args, ("exported_a", ["exported_a", 1]))
+        self.assertEqual(call.kwargs, {"k": ("exported_a",)})
+        self.assertEqual(call.inputs, ["exported_a"])
+
     @requires_cuda()
     def test_contrib_ops_block_cuda_model(self):
         from yobx.torch.in_transformers.builders import build_block_model
