@@ -286,7 +286,7 @@ def describe_conversion(
 
     Returns:
         A dictionary with keys ``library``, ``model_id``, ``dtype``, ``provider``,
-        ``options``.
+        ``options``, and ``block-contrib-ops`` for block exports.
     """
     dtype, provider = "", ""
     inputs = [*_input_values(args), *_input_values(input_kwargs or {})]
@@ -311,7 +311,8 @@ def describe_conversion(
         model_id = model.__name__
     else:
         model_id = type(model).__name__
-    strategy = getattr(kwargs.get("export_options"), "strategy", None)
+    export_options = kwargs.get("export_options")
+    strategy = getattr(export_options, "strategy", None)
     if strategy:
         library = f"{library}-{strategy}"
     options = ";".join(
@@ -319,9 +320,16 @@ def describe_conversion(
         for k, v in sorted(kwargs.items())
         if k not in {"kwargs", "verbose", "filename"}
     )
-    return dict(
+    description = dict(
         library=library, model_id=model_id, dtype=dtype, provider=provider, options=options
     )
+    if strategy == "block":
+        contrib_ops = getattr(export_options, "block_contrib_ops", None)
+        if contrib_ops is not None:
+            description["block-contrib-ops"] = (
+                "yes" if contrib_ops is True else "no" if contrib_ops is False else contrib_ops
+            )
+    return description
 
 
 _F = TypeVar("_F", bound=Callable[..., Any])

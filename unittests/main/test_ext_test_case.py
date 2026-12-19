@@ -5,9 +5,11 @@ import sys
 import tempfile
 import unittest
 import warnings
+from types import SimpleNamespace
 import numpy as np
 from yobx.ext_test_case import (
     ExtTestCase,
+    PRECISION_REPORT_ENV,
     append_precision_report,
     ignore_errors,
     ignore_warnings,
@@ -29,6 +31,7 @@ from yobx.ext_test_case import (
     statistics_on_folder,
     unit_test_going,
 )
+from yobx.helpers.to_onnx_helper import record_conversion
 
 
 class TestPrecisionReport(ExtTestCase):
@@ -48,6 +51,36 @@ class TestPrecisionReport(ExtTestCase):
             f"{__name__}.{ExportCase.__qualname__}.test_export_int4_cuda", row["test-name"]
         )
         self.assertEqual("custom", row["scenario"])
+        self.assertEqual("", row["block-contrib-ops"])
+
+    def test_markdown_includes_block_contrib_ops(self):
+        @record_conversion("torch")
+        def convert(model, args, export_options=None):
+            return model
+
+        class ExportCase(ExtTestCase):
+            def test_export(self):
+                self.add_report_info(options={"note": "a|b\nc"})
+                for mode in (True, False, "both"):
+                    export_options = SimpleNamespace(strategy="block", block_contrib_ops=mode)
+                    convert("decoder", (), export_options=export_options)
+                convert("other", ())
+
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "report.md")
+            with self.set_env(PRECISION_REPORT_ENV, path):
+                for _ in range(2):
+                    result = ExportCase("test_export").run()
+                    self.assertTrue(result.wasSuccessful(), result)
+            with open(path, encoding="utf-8") as stream:
+                header, separator, *rows = stream.read().splitlines()
+        columns = [cell.strip() for cell in header.split("|")[1:-1]]
+        block_ops = columns.index("block-contrib-ops")
+        self.assertEqual(["---"] * len(columns), [c.strip() for c in separator.split("|")[1:-1]])
+        cells = [[c.strip() for c in row.split("|")[1:-1]] for row in rows]
+        self.assertEqual([len(columns)] * 8, [len(row) for row in cells])
+        self.assertEqual(["yes", "no", "both", ""] * 2, [row[block_ops] for row in cells])
+        self.assertEqual("note=a&#124;b c", cells[0][columns.index("options")])
 
 
 class TestDecoratorFunctions(ExtTestCase):
