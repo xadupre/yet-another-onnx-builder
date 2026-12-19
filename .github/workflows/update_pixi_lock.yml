@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -27,6 +28,7 @@ jobs:
       - name: Refresh dependencies
         run: pixi update --no-install
       - name: Open or update the lockfile pull request
+        id: pull-request
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03 # v8.1.4
         with:
           add-paths: pixi.lock
@@ -35,3 +37,10 @@ jobs:
           commit-message: Update Pixi lockfile
           title: Update Pixi lockfile
           body: Refreshes the dependencies resolved by `pixi update`.
+      - name: Dispatch Pixi validation
+        if: steps.pull-request.outputs.pull-request-operation == 'created' || steps.pull-request.outputs.pull-request-operation == 'updated'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR_BRANCH: ${{ steps.pull-request.outputs.pull-request-branch }}
+        run: gh workflow run cq_pixi.yml --ref "$PR_BRANCH"

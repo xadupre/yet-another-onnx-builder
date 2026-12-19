@@ -307,4 +307,5 @@ pixi install --locked -e docs
 Run `pixi update --no-install` to refresh the lockfile. The weekly update
 workflow uses the same command and proposes lockfile changes in a pull request.
 The repository must allow GitHub Actions to create pull requests for that
-workflow to open one.
+workflow to open one. It also dispatches the Pixi core workflow on the update
+branch whenever the pull request is created or updated.
