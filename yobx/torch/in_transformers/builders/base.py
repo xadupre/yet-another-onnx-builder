@@ -661,7 +661,7 @@ class BlockBuilder:
         consumed by ``com.microsoft.RotaryEmbedding``.
         """
         positions = torch.arange(rotary.max_positions, dtype=torch.float32)
-        freqs = torch.outer(positions, rotary.inv_freq.float())
+        freqs = torch.outer(positions, rotary.inv_freq.detach().float().cpu())
         return (
             self.initializer(
                 "rotary.cos_cache", (freqs.cos() * rotary.scaling).to(self.torch_dtype)

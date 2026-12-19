@@ -1107,6 +1107,66 @@ class TestBlockTinyLLM(ExtTestCase):
         with self.assertRaisesRegex(ValueError, "opset >= 18"):
             make_matmul_nbits_function(4, opset=17)
 
+    def _graph_state(self, nodes, outputs):
+        from onnx_light.onnx import TensorProto, helper
+        from yobx.torch.in_transformers.builders.versions import _GraphState
+
+        graph = helper.make_graph(
+            nodes,
+            "g",
+            [helper.make_tensor_value_info(n, TensorProto.FLOAT, [2]) for n in ("x", "r")],
+            [helper.make_tensor_value_info(n, TensorProto.FLOAT, [2]) for n in outputs],
+        )
+        return _GraphState(helper.make_model(graph, opset_imports=[helper.make_opsetid("", 23)]))
+
+    def test_version_replacement_consumes_its_own_outputs(self):
+        from onnx_light.onnx import RewritingProto, helper
+        from yobx.torch.in_transformers.builders.versions import VersionedCall
+
+        state = self._graph_state(
+            [
+                helper.make_node("Add", ["x", "r"], ["total"]),
+                helper.make_node("Relu", ["total"], ["norm"]),
+            ],
+            ["total", "norm"],
+        )
+        state.replace(
+            RewritingProto(),
+            VersionedCall(None, (), {}, ["x", "r"], ["total", "norm"]),
+            [
+                helper.make_node("Add", ["x", "r"], ["total"]),
+                helper.make_node("Sigmoid", ["total"], ["norm"]),
+            ],
+            [],
+            "residual",
+        )
+        self.assertEqual([n.op_type for n in state.nodes], ["Add", "Sigmoid"])
+
+    def test_version_replacement_keeps_graph_output_producers(self):
+        from onnx_light.onnx import RewritingProto, helper
+        from yobx.torch.in_transformers.builders.versions import VersionedCall
+
+        state = self._graph_state(
+            [helper.make_node("Relu", ["x"], ["a"]), helper.make_node("Neg", ["a"], ["y"])],
+            ["a", "y"],
+        )
+        state.replace(
+            RewritingProto(),
+            VersionedCall(None, (), {}, ["x"], ["y"]),
+            [helper.make_node("Abs", ["x"], ["y"])],
+            [],
+            "method",
+        )
+        self.assertEqual([n.op_type for n in state.nodes], ["Relu", "Abs"])
+
+    @requires_cuda()
+    def test_contrib_ops_block_cuda_model(self):
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = self.make_gqa_model("Qwen2ForCausalLM").to("cuda")
+        proto = build_block_model(model, target_opset=23, contrib_ops="both").get_proto()
+        self.assertIn("com.microsoft", proto.rewritings)
+
     def test_block_export_rejects_unsupported_model(self):
         import torch
         from yobx.torch import ExportOptions, to_onnx

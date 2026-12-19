@@ -329,12 +329,15 @@ class _GraphState:
                 value = str(value)
                 if value and value not in stop and value in producers:
                     stack.append(producers[value])
-        # Keeps the region nodes still needed by the new nodes or by nodes outside the region.
+        # Keeps the region nodes still needed by the new nodes, by nodes outside
+        # the region or by graph outputs, values the new nodes compute themselves excepted.
         outputs = set(call.outputs)
-        needed = {str(i) for n in nodes for i in n.input}
+        created = {str(o) for n in nodes for o in n.output if str(o)}
+        needed = {str(i) for n in nodes for i in n.input} - created
         needed |= {
             str(i) for k, n in enumerate(self.nodes) if k not in region for i in n.input
         } - outputs
+        needed |= self.graph_outputs - outputs
         keep = [k for k in region if {str(o) for o in self.nodes[k].output} & needed]
         while keep:
             index = keep.pop()
@@ -343,7 +346,6 @@ class _GraphState:
             region.discard(index)
             keep.extend(producers[str(i)] for i in self.nodes[index].input if str(i) in producers)
         replaced = {str(o) for k in region for o in self.nodes[k].output}
-        created = {str(o) for n in nodes for o in n.output}
         if not outputs <= replaced or not outputs <= created:
             raise RuntimeError(
                 f"Version of {pattern_name!r} cannot replace the nodes producing "
