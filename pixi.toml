@@ -1,0 +1,70 @@
+[workspace]
+name = "yet-another-onnx-builder"
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64", "win-64"]
+# Conda supplies Python and pip; the project dependencies use PyPI wheels.
+conda-pypi-map = false
+
+[system-requirements]
+libc = { family = "glibc", version = "2.28" }
+macos = "14.0"
+
+[dependencies]
+# The published onnx-light wheels below target CPython 3.13.
+python = "3.13.*"
+pip = "*"
+
+[pypi-dependencies]
+ml-dtypes = "*"
+numpy = ">=2.5.5"
+onnxruntime = ">=1.32.0"
+scipy = "*"
+setuptools = ">=84.2.1"
+
+# onnx-light publishes the full native wheels on GitHub Releases, not PyPI.
+[target.linux-64.pypi-dependencies]
+onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=0af75f2d1ef2d9af3aa6db8fb55be11b077f217f3a908b9630f586e92ec26e9d" }
+
+[target.osx-arm64.pypi-dependencies]
+onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-macosx_13_0_universal2.whl#sha256=aa2ab287659c052bc54305e8d7274c41eb7c2876e6fcd7db2474ca5d47840cc3" }
+
+[target.win-64.pypi-dependencies]
+onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-win_amd64.whl#sha256=9b6ca68040f0caf2369b6b2c233d18147f374fa2ff8cca109bed6a5fef460a02" }
+
+[feature.dev.pypi-dependencies]
+black = "==26.10.1"
+matplotlib = "*"
+openpyxl = "*"
+pandas = ">=3.1.1"
+pytest = ">=9.2.0"
+py-cpuinfo = "*"
+pytest-coverage = "*"
+pytest-subtests = "*"
+pyyaml = "*"
+ruff = "==0.17.6"
+xlsxwriter = "*"
+
+[feature.docs.pypi-dependencies]
+black = "==26.10.1"
+ipython = "*"
+matplotlib = "*"
+mermaid-py = "*"
+myst-parser = "*"
+onnx-ir = "*"
+openpyxl = "*"
+pandas = ">=3.1.1"
+pydata-sphinx-theme = "*"
+sphinx = ">=9.1.1"
+sphinxcontrib-mermaid = "*"
+sphinx-copybutton = "*"
+sphinx-gallery = "*"
+sphinx-issues = "*"
+sphinx-runpython = ">=0.4.4"
+tabulate = "*"
+tqdm = "*"
+xlsxwriter = "*"
+
+[environments]
+default = { solve-group = "main" }
+dev = { features = ["dev"], solve-group = "main" }
+docs = { features = ["docs"], solve-group = "main" }
