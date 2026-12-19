@@ -170,10 +170,14 @@ and constructs the decoder block by block. It takes no example inputs or
 .. code-block:: python
 
     artifact = to_onnx(model.eval(), export_options=ExportOptions(strategy="block"))
-    artifact.save("decoder.onnx")
+    artifact.save("decoder.pipeline")
+
+A decoder is saved as an onnx-light ``PipelineProto`` (extension ``.pipeline``
+or ``.pipe-onnx``) holding ``config.json`` and ``generation_config.json`` in its
+metadata; both files are also copied next to it unless they already exist.
 
 Pass ``large_model=True`` to write weights to temporary disk storage as the
-graph is built and stream them into ``decoder.onnx.data`` when saving. This
+graph is built and stream them into ``decoder.pipeline.data`` when saving. This
 avoids keeping a second copy of the large weights in memory during export;
 the source PyTorch model remains loaded. ``external_threshold`` sets the
 minimum number of elements in an external tensor (default: 1024).
@@ -281,14 +285,14 @@ From a shell, export Tiny-LLM in float16 without quantization:
 .. code-block:: bash
 
     hf download arnir0/Tiny-LLM --local-dir ./checkpoint
-    python -m yobx export ./checkpoint --format transformers --dtype float16 -o decoder-fp16.onnx
+    python -m yobx export ./checkpoint --format transformers --dtype float16 -o decoder-fp16.pipeline
 
 Or quantize the linear weights to int4 with standard ONNX operators and keep
 float32 activations and cache tensors:
 
 .. code-block:: bash
 
-    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --block-contrib-ops no -o decoder-int4.onnx
+    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --block-contrib-ops no -o decoder-int4.pipeline
 
 The CLI also accepts ``int2`` and ``int8`` for ``--block-quantization``.
 See :doc:`../cmds/export` for all options.

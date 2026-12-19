@@ -8,12 +8,12 @@ Models made of several graphs are exported one component at a time,
 for Gemma3.
 """
 
-from typing import Dict, Optional, Type, Union
+from typing import Any, Dict, Optional, Type, Union
 
 import torch
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
-from ....container import ExportArtifact, ExtendedModelContainer
+from ....container import ExportArtifact, ExtendedModelContainer, make_generation_pipeline
 from ._checkpoint import build_block_checkpoint
 from .base import CONTRIB_VERSION, BlockBuilder, RotaryContext
 from .gemma3 import Gemma3DecoderBlockBuilder, Gemma3VisionBlockBuilder
@@ -119,12 +119,18 @@ def build_block_model(
     :param large_model: writes large weights to temporary storage during graph construction
     :param external_threshold: minimum number of elements for an external tensor
     :param return_optimize_report: collects optimization statistics
-    :param filename: saves the model if specified
+    :param filename: saves the model if specified, a generation model (decoder)
+        is saved as a :class:`onnx_light.onnx.PipelineProto`, the file name must end
+        with ``.pipeline`` or ``.pipe-onnx``, see :meth:`ExportArtifact.save
+        <yobx.container.ExportArtifact.save>`
     :param component: ``"encoder"`` or ``"decoder"`` for Whisper, ``"vision"`` or
         ``"decoder"`` for Gemma3, None for a decoder-only model
     :return: the exported model, past key/value inputs are bound to their present
         outputs with persistent bindings so that onnx-light's native
-        ``ReferenceEvaluator.generate`` keeps the cache between steps
+        ``ReferenceEvaluator.generate`` keeps the cache between steps;
+        for a decoder, :attr:`ExportArtifact.pipeline
+        <yobx.container.ExportArtifact.pipeline>` describes the pipeline it is saved in,
+        including the configuration of *model* in its metadata
     """
     cls = get_block_builder_class(model, component)
     if large_model and (not isinstance(external_threshold, int) or external_threshold < 0):
@@ -152,7 +158,13 @@ def build_block_model(
 
 
 def _build_block_artifact(
-    block_builder: BlockBuilder, *, optimize: bool, inline: bool, return_optimize_report: bool
+    block_builder: BlockBuilder,
+    *,
+    optimize: bool,
+    inline: bool,
+    return_optimize_report: bool,
+    config: Optional[Any] = None,
+    generation_config: Optional[Any] = None,
 ) -> ExportArtifact:
     block_builder.build()
     recorder = block_builder.version_recorder
@@ -178,6 +190,16 @@ def _build_block_artifact(
         recorder.follow_identities(nodes, proto)
         proto.add_rewriting(
             CONTRIB_VERSION, recorder.make_rewriting(block_builder, proto, CONTRIB_VERSION)
+        )
+    if block_builder.cache_bindings:
+        model = block_builder.model
+        artifact.pipeline = make_generation_pipeline(
+            config if config is not None else model.config,
+            (
+                generation_config
+                if generation_config is not None
+                else getattr(model, "generation_config", None)
+            ),
         )
     return artifact
 

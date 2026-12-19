@@ -1,5 +1,6 @@
 """Reads checkpoint tensors on demand for file-based block export."""
 
+import copy
 import json
 import os
 from pathlib import Path
@@ -10,9 +11,17 @@ import torch
 from huggingface_hub import constants
 from onnx_light import onnx
 from safetensors import safe_open
-from transformers import AutoConfig, AutoModelForCausalLM, LlamaConfig, Qwen2Config, Qwen3Config
+from transformers import (
+    AutoConfig,
+    AutoModelForCausalLM,
+    GenerationConfig,
+    LlamaConfig,
+    Qwen2Config,
+    Qwen3Config,
+)
 from transformers.utils import (
     CONFIG_NAME,
+    GENERATION_CONFIG_NAME,
     SAFE_WEIGHTS_INDEX_NAME,
     SAFE_WEIGHTS_NAME,
     WEIGHTS_INDEX_NAME,
@@ -23,6 +32,7 @@ from transformers.utils.hub import cached_file, extract_commit_hash, get_checkpo
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExtendedModelContainer
 from ....container.model_container import make_large_tensor_proto
+from ....container.pipeline import check_pipeline_filename
 from ....transformers_model import load_transformers_model
 
 _ONNX_WEIGHT_TYPES = {
@@ -143,9 +153,10 @@ def build_block_checkpoint(
     contrib_ops: Union[bool, str] = True,
     external_threshold: int = 1024,
     verbose: int = 0,
-) -> onnx.ModelProto:
+) -> onnx.PipelineProto:
     """
-    Exports a Llama, Qwen2 or Qwen3 checkpoint to ONNX referencing its Safetensors weights.
+    Exports a Llama, Qwen2 or Qwen3 checkpoint to an ONNX pipeline referencing its
+    Safetensors weights.
 
     Without quantization, the original shards must be under the ONNX directory.
     Hub IDs download to a cache under that directory if the usual cache is outside it.
@@ -154,7 +165,10 @@ def build_block_checkpoint(
     it also supports legacy checkpoints loaded through Transformers.
 
     :param source: Hugging Face model ID or local checkpoint directory
-    :param filename: destination ONNX path
+    :param filename: destination :class:`onnx_light.onnx.PipelineProto` path, it must
+        end with ``.pipeline`` or ``.pipe-onnx``; ``config.json`` and
+        ``generation_config.json`` are stored in its metadata and copied next to it
+        unless they already exist
     :param revision: Hub branch, tag or commit
     :param dtype: dtype of the activations, cache and floating-point weights
     :param target_opset: target ONNX opset
@@ -165,13 +179,14 @@ def build_block_checkpoint(
     :param verbose: verbosity level
 
     Returns:
-        The saved ONNX graph with references to its external weights.
+        The saved pipeline, its ``prefill`` model references the external weights.
     """
     from . import _build_block_artifact, get_block_builder_class
 
     if not isinstance(external_threshold, int) or external_threshold < 0:
         raise ValueError("The external-data threshold must be a nonnegative integer.")
     source = os.fspath(source)
+    check_pipeline_filename(os.fspath(filename))
     destination = Path(filename)
     data_destination = destination.with_name(destination.name + ".data")
     if destination.is_dir() or (quantization is not None and data_destination.is_dir()):
@@ -188,6 +203,19 @@ def build_block_checkpoint(
     config_path = cached_file(source, CONFIG_NAME, revision=revision, cache_dir=cache_dir)
     revision = extract_commit_hash(config_path, None) or revision
     config = AutoConfig.from_pretrained(source, revision=revision, cache_dir=cache_dir)
+    # Creating the model changes the configuration (dtype), the pipeline stores the original.
+    source_config = copy.deepcopy(config)
+    generation_config = None
+    if cached_file(
+        source,
+        GENERATION_CONFIG_NAME,
+        revision=revision,
+        cache_dir=cache_dir,
+        _raise_exceptions_for_missing_entries=False,
+    ):
+        generation_config = GenerationConfig.from_pretrained(
+            source, revision=revision, cache_dir=cache_dir
+        )
     if isinstance(config, LlamaConfig):
         architecture = "LlamaForCausalLM"
     elif isinstance(config, Qwen2Config):
@@ -267,11 +295,20 @@ def build_block_checkpoint(
                 contrib_ops=contrib_ops,
                 weight_initializer=lambda name, tensor: loader.initializer(name, tensor, base),
             )
-            proto = _build_block_artifact(
-                block, optimize=True, inline=True, return_optimize_report=False
-            ).get_proto(include_weights=False)
-            staged_model.write_bytes(proto.SerializeToString())
+            artifact = _build_block_artifact(
+                block,
+                optimize=True,
+                inline=True,
+                return_optimize_report=False,
+                config=source_config,
+                generation_config=generation_config,
+            )
+            pipeline = artifact.pipeline
+            assert pipeline is not None
+            pipeline.check_configs(str(base))
+            proto = pipeline.save(artifact.get_proto(include_weights=False), str(staged_model))
             staged_model.replace(destination)
+            pipeline.write_configs(str(base))
             return proto
 
         # Stage derived weights on the destination filesystem so publishing does not copy them.
@@ -287,9 +324,20 @@ def build_block_checkpoint(
                 external_threshold=external_threshold,
                 weight_loader=loader,
             )
-            _build_block_artifact(block, optimize=True, inline=True, return_optimize_report=False)
-            proto = container.save_streamed(str(staged_model))
+            artifact = _build_block_artifact(
+                block,
+                optimize=True,
+                inline=True,
+                return_optimize_report=False,
+                config=source_config,
+                generation_config=generation_config,
+            )
+            pipeline = artifact.pipeline
+            assert pipeline is not None
+            pipeline.check_configs(str(base))
+            proto = pipeline.save(container.save_streamed(str(staged_model)), str(staged_model))
         if staged_data.stat().st_size:
             staged_data.replace(data_destination)
         staged_model.replace(destination)
+        pipeline.write_configs(str(base))
     return proto

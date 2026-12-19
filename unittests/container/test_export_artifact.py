@@ -13,7 +13,7 @@ import unittest
 import numpy as np
 from onnx_light import onnx
 from onnx_light.onnx import helper as oh
-from yobx.container import ExportArtifact, ExportReport, FunctionPieces
+from yobx.container import ExportArtifact, ExportReport, FunctionPieces, GenerationPipeline
 from yobx.ext_test_case import ExtTestCase, skipif_ci_windows
 
 
@@ -598,6 +598,62 @@ class TestExportReport(ExtTestCase):
             self.assertIn("Add", op_types)
             self.assertEqual(list(df_ns.columns), ["op_type", "count"])
             self.assertEqual(set(sheets), {"extra", "node_stats"})
+
+
+class TestGenerationPipeline(ExtTestCase):
+    def _pipeline(self):
+        return GenerationPipeline(
+            configs={"config.json": '{"a": 1, "transformers_version": "1"}'},
+            eos_token_ids=[2, 3],
+            pad_token_id=0,
+            name="tiny",
+        )
+
+    def test_save_writes_metadata_and_config_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "model.pipeline")
+            self._pipeline().save(_make_simple_model(), path)
+            loaded = onnx.load(path)
+            self.assertIsInstance(loaded, onnx.PipelineProto)
+            self.assertEqual(GenerationPipeline.from_proto(loaded), self._pipeline())
+            self.assertEqual(list(loaded.eos_token_ids), [2, 3])
+            with open(os.path.join(folder, "config.json")) as f:
+                self.assertEqual(f.read(), '{"a": 1, "transformers_version": "1"}')
+
+    def test_save_keeps_existing_identical_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            config = os.path.join(folder, "config.json")
+            with open(config, "w") as f:
+                f.write('{"transformers_version": "2", "a": 1}')
+            self._pipeline().save(_make_simple_model(), os.path.join(folder, "m.pipeline"))
+            with open(config) as f:
+                self.assertEqual(f.read(), '{"transformers_version": "2", "a": 1}')
+
+    def test_save_rejects_conflicting_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with open(os.path.join(folder, "config.json"), "w") as f:
+                f.write('{"a": 2}')
+            path = os.path.join(folder, "m.pipeline")
+            with self.assertRaisesRegex(ValueError, "differs from the configuration"):
+                self._pipeline().save(_make_simple_model(), path)
+            self.assertFalse(os.path.exists(path))
+
+    def test_save_rejects_wrong_extension(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.onnx")
+            with self.assertRaisesRegex(ValueError, "must end with"):
+                self._pipeline().save(_make_simple_model(), path)
+            self.assertEqual(os.listdir(folder), [])
+
+    def test_artifact_save_and_load_pipeline(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "m.pipeline")
+            artifact = ExportArtifact(proto=_make_simple_model(), pipeline=self._pipeline())
+            saved = artifact.save(path)
+            self.assertIsInstance(saved, onnx.PipelineProto)
+            restored = ExportArtifact.load(path)
+            self.assertEqual(restored.pipeline, self._pipeline())
+            self.assertEqual([n.op_type for n in restored.proto.graph.node], ["Identity"])
 
 
 if __name__ == "__main__":

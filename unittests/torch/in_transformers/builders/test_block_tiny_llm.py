@@ -20,6 +20,7 @@ from pathlib import Path
 
 import numpy as np
 
+from yobx.container import load_pipeline_stage
 from yobx.ext_test_case import (
     ExtTestCase,
     requires_cuda,
@@ -154,7 +155,7 @@ class TestBlockTinyLLM(ExtTestCase):
                     os.path.isfile(os.path.join(checkpoint, "model.safetensors.index.json")),
                     max_shard_size == "1KB",
                 )
-                path = os.path.join(directory, "decoder.onnx")
+                path = os.path.join(directory, "decoder.pipeline")
                 safetensors_locations = {
                     f"checkpoint/{name}"
                     for name in os.listdir(checkpoint)
@@ -168,8 +169,14 @@ class TestBlockTinyLLM(ExtTestCase):
                     dtype=dtype,
                     external_threshold=32,
                 )
-                checker.check_model(path)
-                output = onnx.load(path, load_external_data=False)
+                pipeline = onnx.load(path, load_external_data=False)
+                self.assertIsInstance(pipeline, onnx.PipelineProto)
+                self.assertEqual(
+                    json.loads({p.key: p.value for p in pipeline.metadata_props}["config.json"]),
+                    json.loads(model.config.to_json_string()),
+                )
+                self.assertEqual(sorted(os.listdir(directory))[:2], ["checkpoint", "config.json"])
+                output = pipeline.prefill
                 self.assertTrue(output.graph.persistent_bindings)
                 external = [
                     t
@@ -177,7 +184,8 @@ class TestBlockTinyLLM(ExtTestCase):
                     if t.data_location == onnx.TensorProto.EXTERNAL
                 ]
                 self.assertTrue(external)
-                loaded = onnx.load(path, load_external_data=True)
+                loaded = load_pipeline_stage(path)
+                checker.check_model(loaded)
                 if quantization is None:
                     self.assertFalse(os.path.exists(path + ".data"))
                     self.assertEqual(len(external), len(list(model.parameters())))
@@ -223,7 +231,6 @@ class TestBlockTinyLLM(ExtTestCase):
 
     def test_qwen3_block_matches_pytorch(self):
         import torch
-        from onnx_light import onnx
         from transformers import Qwen3Config, Qwen3ForCausalLM
         from yobx.torch.in_transformers.builders import build_block_checkpoint, build_block_model
 
@@ -254,11 +261,11 @@ class TestBlockTinyLLM(ExtTestCase):
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint"
             model.save_pretrained(checkpoint)
-            path = Path(directory) / "decoder.onnx"
+            path = Path(directory) / "decoder.pipeline"
             build_block_checkpoint(checkpoint, path, contrib_ops=False)
             for proto in (
                 build_block_model(model, contrib_ops=False).get_proto(),
-                onnx.load(path, load_external_data=True),
+                load_pipeline_stage(path),
             ):
                 logits, key, value = self.make_session(proto).run(None, feed)
                 np.testing.assert_allclose(logits, expected.logits.numpy(), atol=1e-5, rtol=1e-4)
@@ -268,7 +275,6 @@ class TestBlockTinyLLM(ExtTestCase):
 
     def test_qwen2_block_matches_pytorch(self):
         import torch
-        from onnx_light import onnx
         from transformers import Qwen2Config, Qwen2ForCausalLM
         from yobx.torch.in_transformers.builders import build_block_checkpoint, build_block_model
 
@@ -308,11 +314,11 @@ class TestBlockTinyLLM(ExtTestCase):
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint"
             model.save_pretrained(checkpoint)
-            path = Path(directory) / "decoder.onnx"
+            path = Path(directory) / "decoder.pipeline"
             build_block_checkpoint(checkpoint, path, contrib_ops=False)
             for proto in (
                 build_block_model(model, contrib_ops=False).get_proto(),
-                onnx.load(path, load_external_data=True),
+                load_pipeline_stage(path),
             ):
                 logits, *present = self.make_session(proto).run(None, feed)
                 np.testing.assert_allclose(logits, expected.logits.numpy(), atol=1e-5, rtol=1e-4)
@@ -427,7 +433,6 @@ class TestBlockTinyLLM(ExtTestCase):
     @requires_onnxruntime()
     def test_contrib_ops_both_stores_rewriting(self):
         import onnxruntime
-        from onnx_light import onnx
         from onnx_light.onnx_core.optimization import apply_rewritings_to_model
         from yobx._command_lines_export import _print_node_type_distribution
         from yobx.torch.in_transformers.builders import (
@@ -443,7 +448,7 @@ class TestBlockTinyLLM(ExtTestCase):
             model.save_pretrained(checkpoint)
             for quantization in (None, "int4"):
                 with self.subTest(quantization=quantization):
-                    path = Path(directory) / f"decoder_{quantization}.onnx"
+                    path = Path(directory) / f"decoder_{quantization}.pipeline"
                     build_block_checkpoint(
                         checkpoint,
                         path,
@@ -451,7 +456,7 @@ class TestBlockTinyLLM(ExtTestCase):
                         quantization=quantization,
                         contrib_ops="both",
                     )
-                    standard = onnx.load(path, load_external_data=True)
+                    standard = load_pipeline_stage(path)
                     self.assertNotIn("com.microsoft", {n.domain for n in standard.graph.node})
                     contrib = apply_rewritings_to_model(
                         standard, standard.rewritings[CONTRIB_REWRITING]
@@ -564,7 +569,7 @@ class TestBlockTinyLLM(ExtTestCase):
                 stream.write(len(header_bytes).to_bytes(8, "little"))
                 stream.write(header_bytes)
                 stream.truncate(stream.tell() + end)
-            path = base / "decoder.onnx"
+            path = base / "decoder.pipeline"
             result = subprocess.run(
                 [
                     sys.executable,
@@ -586,7 +591,7 @@ class TestBlockTinyLLM(ExtTestCase):
                 check=False,
             )
             self.assertEqual(result.returncode, 0, msg=result.stderr)
-            proto = onnx.load(path, load_external_data=False)
+            proto = onnx.load(path, load_external_data=False).prefill
             external = [t for t in proto.graph.initializer if t.external_data]
             self.assertEqual(len(external), len(header))
             self.assertEqual(len(proto.graph.persistent_bindings), 2 * config.num_hidden_layers)
@@ -614,7 +619,7 @@ class TestBlockTinyLLM(ExtTestCase):
             LlamaForCausalLM(config).save_pretrained(checkpoint)
             os.mkdir(output)
             with self.assertRaisesRegex(ValueError, "checkpoint directory or a common parent"):
-                build_block_checkpoint(checkpoint, os.path.join(output, "decoder.onnx"))
+                build_block_checkpoint(checkpoint, os.path.join(output, "decoder.pipeline"))
             self.assertEqual(os.listdir(output), [])
 
     def test_block_checkpoint_rejects_empty_safetensors_index(self):
@@ -628,7 +633,7 @@ class TestBlockTinyLLM(ExtTestCase):
             (checkpoint / SAFE_WEIGHTS_INDEX_NAME).write_text(
                 '{"metadata": {}, "weight_map": {}}', encoding="utf-8"
             )
-            path = checkpoint / "decoder.onnx"
+            path = checkpoint / "decoder.pipeline"
             with self.assertRaisesRegex(
                 FileNotFoundError, "No shards found for checkpoint index"
             ):
@@ -666,7 +671,7 @@ class TestBlockTinyLLM(ExtTestCase):
                         torch.save(weights, output)
                         outputs = (output,)
                     else:
-                        output = checkpoint / "decoder.onnx"
+                        output = checkpoint / "decoder.pipeline"
                         shard = output.with_name(output.name + ".data")
                         index = checkpoint / WEIGHTS_INDEX_NAME
                         torch.save(weights, shard)
@@ -681,7 +686,9 @@ class TestBlockTinyLLM(ExtTestCase):
                 original = {path.name: path.read_bytes() for path in checkpoint.iterdir()}
                 for output in outputs:
                     with self.subTest(output=output.name):
-                        with self.assertRaisesRegex(ValueError, "must not overwrite checkpoint"):
+                        with self.assertRaisesRegex(
+                            ValueError, "must not overwrite checkpoint|must end with .pipeline"
+                        ):
                             build_block_checkpoint(checkpoint, output, quantization=quantization)
                         self.assertEqual(
                             {path.name: path.read_bytes() for path in checkpoint.iterdir()},
@@ -708,7 +715,7 @@ class TestBlockTinyLLM(ExtTestCase):
         with tempfile.TemporaryDirectory() as directory:
             config.save_pretrained(directory)
             save_file(weights, os.path.join(directory, "model.safetensors"))
-            path = os.path.join(directory, "decoder.onnx")
+            path = os.path.join(directory, "decoder.pipeline")
             for name in (path, path + ".data"):
                 with open(name, "wb") as stream:
                     stream.write(b"previous")
@@ -716,7 +723,7 @@ class TestBlockTinyLLM(ExtTestCase):
                 build_block_checkpoint(directory, path, external_threshold=32)
             self.assertEqual(
                 sorted(os.listdir(directory)),
-                ["config.json", "decoder.onnx", "decoder.onnx.data", "model.safetensors"],
+                ["config.json", "decoder.pipeline", "decoder.pipeline.data", "model.safetensors"],
             )
             for name in (path, path + ".data"):
                 with open(name, "rb") as stream:
@@ -752,7 +759,7 @@ class TestBlockTinyLLM(ExtTestCase):
                 expected = self.make_session(
                     to_onnx(model, export_options=options).get_proto()
                 ).run(None, feed)
-                path = os.path.join(folder, "decoder.onnx")
+                path = os.path.join(folder, "decoder.pipeline")
                 artifact = to_onnx(
                     model,
                     export_options=options,
@@ -773,9 +780,10 @@ class TestBlockTinyLLM(ExtTestCase):
                 )
                 self.assertTrue(os.path.isfile(path + ".data"))
                 self.assertTrue(
-                    onnx.load(path, load_external_data=False).graph.persistent_bindings
+                    onnx.load(path, load_external_data=False).prefill.graph.persistent_bindings
                 )
-                for proto in (artifact.get_proto(), onnx.load(path, load_external_data=True)):
+                self.assertTrue(os.path.isfile(os.path.join(folder, "config.json")))
+                for proto in (artifact.get_proto(), load_pipeline_stage(path)):
                     actual = self.make_session(proto).run(None, feed)
                     self.assertEqual(len(expected), len(actual))
                     for a, b in zip(expected, actual):
@@ -944,6 +952,7 @@ class TestBlockTinyLLM(ExtTestCase):
         """Saves the model with external weights, reloads it and generates with a padded batch."""
         import torch
         from onnx_light import onnx
+        from onnx_light.onnx_py._onnxpykernels import runtime
         from transformers import AutoModelForCausalLM
 
         config = _make_config(num_hidden_layers=2)
@@ -951,24 +960,33 @@ class TestBlockTinyLLM(ExtTestCase):
         model = AutoModelForCausalLM.from_config(config).eval()
         prompt = torch.tensor([[5, 4, 5, 6], [0, 0, 7, 8]])
         mask = prompt.ne(0).to(torch.int64)
+        feeds = {
+            "input_ids": prompt.numpy(),
+            "attention_mask": mask.numpy(),
+            **self.empty_cache(config, 2, torch.float32),
+        }
         with tempfile.TemporaryDirectory() as folder:
-            path = os.path.join(folder, "model.onnx")
+            path = os.path.join(folder, "model.pipeline")
             self.export(model, "fp32", "cpu", filename=path)
-            proto = onnx.load(path, load_external_data=True)
+            proto = load_pipeline_stage(path)
+            pipeline = onnx.load(path, load_external_data=False)
+            self.assertEqual(list(pipeline.eos_token_ids), [config.eos_token_id])
+            opset = {o.domain: o.version for o in pipeline.prefill.opset_import}[""]
+            context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(opset)))
+            options = runtime.GenerationOptions()
+            options.max_new_tokens = 5
+            options.eos_token_ids = []
+            pipeline_tokens = np.from_dlpack(
+                runtime.LoadedRuntimePipeline(path, context).generate(context, feeds, options)
+            )
         onnx.checker.check_model(proto)
         self.assertEqual(len(proto.graph.persistent_bindings), 2 * config.num_hidden_layers)
-        tokens = self.make_session(proto).generate(
-            {
-                "input_ids": prompt.numpy(),
-                "attention_mask": mask.numpy(),
-                **self.empty_cache(config, 2, torch.float32),
-            },
-            max_new_tokens=5,
-        )
+        tokens = self.make_session(proto).generate(feeds, max_new_tokens=5)
         expected = model.generate(
             prompt, attention_mask=mask, do_sample=False, max_new_tokens=5, pad_token_id=0
         )
         np.testing.assert_array_equal(expected.numpy(), tokens)
+        np.testing.assert_array_equal(expected.numpy(), pipeline_tokens)
 
     def test_quantized_linear_matches_dequantized_weights(self):
         """Checks MatMulNBits packing against a model using the dequantized weights."""

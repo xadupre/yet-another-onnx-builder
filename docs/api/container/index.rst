@@ -8,6 +8,7 @@ yobx.container
     build_stats
     export_artifact
     model_container
+    pipeline
 
 BuildStats
 ++++++++++
