@@ -15,15 +15,19 @@ import torch
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExportArtifact, ExtendedModelContainer
 from ._checkpoint import build_block_checkpoint
-from .base import BlockBuilder
+from .base import CONTRIB_VERSION, BlockBuilder, RotaryContext
 from .gemma3 import Gemma3DecoderBlockBuilder, Gemma3VisionBlockBuilder
 from .llama import LlamaBlockBuilder
 from .whisper import WhisperDecoderBlockBuilder, WhisperEncoderBlockBuilder
+from .versions import VersionRecorder, VersionedMethod, versioned
 from .quantization import (
     dequantize_matmul_nbits,
     make_matmul_nbits_function,
     quantize_matmul_nbits,
 )
+
+#: Name of the rewriting turning the standard model into the ``com.microsoft`` one.
+CONTRIB_REWRITING = CONTRIB_VERSION
 
 BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {
     "LlamaForCausalLM": LlamaBlockBuilder,
@@ -81,7 +85,7 @@ def build_block_model(
     target_opset: Union[int, Dict[str, int]] = 18,
     quantization: Optional[str] = None,
     block_size: int = 32,
-    contrib_ops: bool = True,
+    contrib_ops: Union[bool, str] = True,
     optimize: bool = True,
     inline: bool = True,
     large_model: bool = False,
@@ -103,9 +107,13 @@ def build_block_model(
     :param target_opset: opset used when *builder* is None
     :param quantization: None, ``"int2"``, ``"int4"`` or ``"int8"``, see :class:`BlockBuilder`
     :param block_size: quantization block size
-    :param contrib_ops: uses ``com.microsoft.MatMulNBits`` (onnx-light-cpu,
-        onnxruntime) for quantized layers if True, an equivalent local function
-        made of standard operators otherwise
+    :param contrib_ops: True builds the ``"com.microsoft"`` version of the methods
+        decorated with :func:`~yobx.torch.in_transformers.builders.versions.versioned`
+        (onnxruntime operators such as ``MatMulNBits``, ``GroupQueryAttention``,
+        ``RotaryEmbedding`` and ``SkipSimplifiedLayerNormalization``), False their
+        standard version; ``"both"`` returns the standard model holding the
+        ``"com.microsoft"`` version as the rewriting named :data:`CONTRIB_REWRITING`,
+        the standard model is then not optimized
     :param optimize: optimizes the graph
     :param inline: inlines local functions
     :param large_model: writes large weights to temporary storage during graph construction
@@ -123,14 +131,13 @@ def build_block_model(
         raise ValueError("The external-data threshold must be a nonnegative integer.")
     if builder is None:
         builder = OnnxLightGraphBuilder(target_opset)
-    container = ExtendedModelContainer() if large_model else None
     block_builder = cls(
         builder,
         model,
         quantization=quantization,
         block_size=block_size,
         contrib_ops=contrib_ops,
-        weight_container=container,
+        weight_container=ExtendedModelContainer() if large_model else None,
         external_threshold=external_threshold,
     )
     artifact = _build_block_artifact(
@@ -148,8 +155,14 @@ def _build_block_artifact(
     block_builder: BlockBuilder, *, optimize: bool, inline: bool, return_optimize_report: bool
 ) -> ExportArtifact:
     block_builder.build()
+    recorder = block_builder.version_recorder
+    nodes = list(block_builder.builder.inner_builder.nodes) if recorder is not None else []
+    # Optimization may remove the tensors delimiting the recorded calls,
+    # onnx-light cannot preserve them yet.
     artifact = block_builder.builder.to_onnx(
-        optimize=optimize, inline=inline, return_optimize_report=return_optimize_report
+        optimize=optimize and recorder is None,
+        inline=inline,
+        return_optimize_report=return_optimize_report,
     )
     proto = artifact.get_proto(include_weights=False)
     container = block_builder.weight_container
@@ -161,16 +174,25 @@ def _build_block_artifact(
         binding = proto.graph.persistent_bindings.add()
         binding.input_name = input_name
         binding.output_name = output_name
+    if recorder is not None:
+        recorder.follow_identities(nodes, proto)
+        proto.add_rewriting(
+            CONTRIB_VERSION, recorder.make_rewriting(block_builder, proto, CONTRIB_VERSION)
+        )
     return artifact
 
 
 __all__ = [
     "BLOCK_BUILDERS",
     "BLOCK_COMPONENT_BUILDERS",
+    "CONTRIB_REWRITING",
     "BlockBuilder",
     "Gemma3DecoderBlockBuilder",
     "Gemma3VisionBlockBuilder",
     "LlamaBlockBuilder",
+    "RotaryContext",
+    "VersionRecorder",
+    "VersionedMethod",
     "WhisperDecoderBlockBuilder",
     "WhisperEncoderBlockBuilder",
     "build_block_checkpoint",
@@ -179,4 +201,5 @@ __all__ = [
     "get_block_builder_class",
     "make_matmul_nbits_function",
     "quantize_matmul_nbits",
+    "versioned",
 ]

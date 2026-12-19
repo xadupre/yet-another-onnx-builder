@@ -138,7 +138,8 @@ class TestTransformersModel(ExtTestCase):
                     str(output),
                     "--block-quantization",
                     "int4",
-                    "--no-block-contrib-ops",
+                    "--block-contrib-ops",
+                    "no",
                 ]
             )
             exported = onnx.load(str(output))

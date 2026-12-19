@@ -140,7 +140,7 @@ def build_block_checkpoint(
     dtype: torch.dtype = torch.float32,
     target_opset: Union[int, Dict[str, int]] = 18,
     quantization: Optional[str] = None,
-    contrib_ops: bool = True,
+    contrib_ops: Union[bool, str] = True,
     external_threshold: int = 1024,
     verbose: int = 0,
 ) -> onnx.ModelProto:
@@ -159,7 +159,8 @@ def build_block_checkpoint(
     :param dtype: dtype of the activations, cache and floating-point weights
     :param target_opset: target ONNX opset
     :param quantization: optional linear weight quantization
-    :param contrib_ops: uses ``com.microsoft.MatMulNBits`` for quantization if True
+    :param contrib_ops: True, False or ``"both"``, see
+        :func:`~yobx.torch.in_transformers.builders.build_block_model`
     :param external_threshold: minimum element count for external quantized initializers
     :param verbose: verbosity level
 
@@ -263,6 +264,7 @@ def build_block_checkpoint(
             block = builder_class(
                 builder,
                 model,
+                contrib_ops=contrib_ops,
                 weight_initializer=lambda name, tensor: loader.initializer(name, tensor, base),
             )
             proto = _build_block_artifact(

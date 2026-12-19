@@ -1,13 +1,8 @@
 import os
 import pickle
-from argparse import (
-    ArgumentParser,
-    ArgumentTypeError,
-    BooleanOptionalAction,
-    Namespace,
-    RawDescriptionHelpFormatter,
-)
-from typing import Any, List, Tuple, Union
+from collections import Counter
+from argparse import ArgumentParser, ArgumentTypeError, Namespace, RawDescriptionHelpFormatter
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import numpy
 
@@ -33,6 +28,14 @@ _TORCH_STRATEGIES = (
     "transformers",
     "block",
 )
+
+
+_CONTRIB_OPS: Dict[Optional[str], Union[bool, str]] = {
+    None: True,
+    "yes": True,
+    "no": False,
+    "both": "both",
+}
 
 
 def _parse_shape(value: str) -> Tuple[Union[int, str], ...]:
@@ -183,8 +186,13 @@ def get_parser_export() -> ArgumentParser:
     )
     transformers.add_argument(
         "--block-contrib-ops",
-        action=BooleanOptionalAction,
-        help="Uses com.microsoft.MatMulNBits when quantization is enabled (default: enabled).",
+        choices=["yes", "no", "both"],
+        help=(
+            "yes uses com.microsoft operators (GroupQueryAttention, RotaryEmbedding, "
+            "SkipSimplifiedLayerNormalization, MatMulNBits) run by onnxruntime, "
+            "no uses standard operators only, both saves the standard model with the "
+            "com.microsoft one as the rewriting named 'com.microsoft' (default: yes)."
+        ),
     )
     return parser
 
@@ -215,7 +223,7 @@ def _export_transformers(options: Namespace, parser: ArgumentParser) -> None:
         dtype=getattr(torch, dtypes[0]),
         target_opset=options.opset,
         quantization=options.block_quantization,
-        contrib_ops=options.block_contrib_ops is not False,
+        contrib_ops=_CONTRIB_OPS[options.block_contrib_ops],
         verbose=options.verbose,
     )
     if options.verbose:
@@ -236,11 +244,37 @@ def _load_serialized_model(filename: str, file_format: str) -> Any:
     return torch.load(filename, map_location="cpu", weights_only=False)
 
 
-def _cmd_export(argv: List[Any]) -> None:
-    from .ext_test_case import has_sklearn, has_torch
+def _print_node_type_distribution(filename: str) -> None:
+    """Prints the number of nodes per operator type of a saved ONNX model and its rewritings."""
+    from yobx._onnx_shim import onnx
+    from onnx_light.onnx_core.optimization import apply_rewritings_to_model
 
+    model = onnx.load(filename, load_external_data=False)
+    variants = [("", model)] + [
+        (f" with rewriting {name!r}", apply_rewritings_to_model(model, model.rewritings[name]))
+        for name in model.rewritings
+    ]
+    for label, variant in variants:
+        counts: Counter = Counter()
+        for nodes in [variant.graph.node, *(f.node for f in variant.functions)]:
+            for node in nodes:
+                counts[f"{node.domain}.{node.op_type}" if node.domain else node.op_type] += 1
+        print(f"Node type distribution{label} ({sum(counts.values())} nodes):")
+        for op_type, count in sorted(counts.items(), key=lambda item: (-item[1], item[0])):
+            print(f"  {op_type}: {count}")
+
+
+def _cmd_export(argv: List[Any]) -> None:
     parser = get_parser_export()
     options = parser.parse_args(argv[1:])
+    _export(options, parser)
+    if options.verbose:
+        _print_node_type_distribution(options.output)
+
+
+def _export(options: Namespace, parser: ArgumentParser) -> None:
+    from .ext_test_case import has_sklearn, has_torch
+
     if options.opset < 1:
         parser.error("--opset must be positive")
     for path in [options.input, *(options.example or [])]:

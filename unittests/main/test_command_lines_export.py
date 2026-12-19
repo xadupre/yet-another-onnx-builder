@@ -74,6 +74,26 @@ class TestCommandLineExport(ExtTestCase):
         )
 
     @requires_sklearn()
+    def test_verbose_prints_node_type_distribution(self):
+        from sklearn.linear_model import LinearRegression
+
+        X = numpy.random.default_rng(0).standard_normal((8, 3)).astype(numpy.float32)
+        model = LinearRegression().fit(X, X[:, 0])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "model.pkl"
+            output = Path(folder) / "model.onnx"
+            with path.open("wb") as stream:
+                pickle.dump(model, stream)
+            stdout = StringIO()
+            with redirect_stdout(stdout):
+                main(["export", str(path), "-o", str(output), "--shape", "batch,3", "-v", "1"])
+            proto = onnx.load(str(output))
+            text = stdout.getvalue()
+            self.assertIn(f"Node type distribution ({len(proto.graph.node)} nodes):", text)
+            for op_type in {node.op_type for node in proto.graph.node}:
+                self.assertIn(f"  {op_type}: ", text)
+
+    @requires_sklearn()
     @requires_onnxruntime()
     def test_sklearn_pickle_dynamic_input(self):
         import onnxruntime

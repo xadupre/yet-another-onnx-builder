@@ -9,7 +9,9 @@ implement the kernels the graph needs yet, so onnx-light runs it on CPU.
 replacing ``com.microsoft.MatMulNBits`` and run with onnx-light's own kernels.
 """
 
+import contextlib
 import copy
+import io
 import json
 import os
 import tempfile
@@ -22,6 +24,7 @@ from yobx.ext_test_case import (
     ExtTestCase,
     requires_cuda,
     requires_onnx_light,
+    requires_onnxruntime,
     requires_transformers,
 )
 
@@ -89,7 +92,7 @@ class TestBlockTinyLLM(ExtTestCase):
 
         return ReferenceEvaluator(proto)
 
-    def export(self, model, precision, provider, filename=None, contrib_ops=False):
+    def export(self, model, precision, provider, filename=None, contrib_ops=False, opset=None):
         """Exports *model* with the block strategy for *precision*."""
         from yobx.torch import ExportOptions, to_onnx
 
@@ -97,6 +100,7 @@ class TestBlockTinyLLM(ExtTestCase):
             dtype=precision, provider=provider, options=dict(contrib_ops=contrib_ops)
         )
         exported = copy.deepcopy(model).to(_export_dtype(precision, provider))
+        kwargs = {} if opset is None else {"target_opset": opset}
         return to_onnx(
             exported,
             export_options=ExportOptions(
@@ -105,6 +109,7 @@ class TestBlockTinyLLM(ExtTestCase):
                 block_contrib_ops=contrib_ops,
             ),
             filename=filename,
+            **kwargs,
         )
 
     def empty_cache(self, config, batch, dtype):
@@ -250,9 +255,9 @@ class TestBlockTinyLLM(ExtTestCase):
             checkpoint = Path(directory) / "checkpoint"
             model.save_pretrained(checkpoint)
             path = Path(directory) / "decoder.onnx"
-            build_block_checkpoint(checkpoint, path)
+            build_block_checkpoint(checkpoint, path, contrib_ops=False)
             for proto in (
-                build_block_model(model).get_proto(),
+                build_block_model(model, contrib_ops=False).get_proto(),
                 onnx.load(path, load_external_data=True),
             ):
                 logits, key, value = self.make_session(proto).run(None, feed)
@@ -304,9 +309,9 @@ class TestBlockTinyLLM(ExtTestCase):
             checkpoint = Path(directory) / "checkpoint"
             model.save_pretrained(checkpoint)
             path = Path(directory) / "decoder.onnx"
-            build_block_checkpoint(checkpoint, path)
+            build_block_checkpoint(checkpoint, path, contrib_ops=False)
             for proto in (
-                build_block_model(model).get_proto(),
+                build_block_model(model, contrib_ops=False).get_proto(),
                 onnx.load(path, load_external_data=True),
             ):
                 logits, *present = self.make_session(proto).run(None, feed)
@@ -318,6 +323,172 @@ class TestBlockTinyLLM(ExtTestCase):
                     np.testing.assert_allclose(
                         present[2 * i + 1], layer.values.numpy(), atol=1e-5, rtol=1e-4
                     )
+            for opset, expected_ops in ((22, {"Softmax", "Tile"}), (23, {"Attention"})):
+                with self.subTest(opset=opset):
+                    proto = build_block_model(
+                        model, target_opset=opset, contrib_ops=False
+                    ).get_proto()
+                    op_types = [node.op_type for node in proto.graph.node]
+                    self.assertTrue(expected_ops.issubset(op_types), op_types)
+                    if opset >= 23:
+                        self.assertEqual(op_types.count("Attention"), config.num_hidden_layers)
+                        self.assertNotIn("Softmax", op_types)
+                        self.assertNotIn("Tile", op_types)
+                    logits, *_ = self.make_session(proto).run(None, feed)
+                    np.testing.assert_allclose(
+                        logits, expected.logits.numpy(), atol=1e-5, rtol=1e-4
+                    )
+
+    def make_gqa_model(self, cls_name):
+        """Returns a small Qwen2 or Qwen3 model with grouped key/value heads."""
+        import torch
+        import transformers
+
+        config_cls = getattr(transformers, cls_name.replace("ForCausalLM", "Config"))
+        extra = {"head_dim": 16} if cls_name == "Qwen3ForCausalLM" else {}
+        config = config_cls(
+            vocab_size=64,
+            hidden_size=48,
+            intermediate_size=96,
+            num_hidden_layers=2,
+            num_attention_heads=6,
+            num_key_value_heads=2,
+            max_position_embeddings=32,
+            tie_word_embeddings=True,
+            **extra,
+        )
+        torch.manual_seed(0)
+        return getattr(transformers, cls_name)(config).eval()
+
+    def prefill_feed(self, config, dtype):
+        """Returns the inputs of a five-token prefill with an empty cache."""
+        head_dim = getattr(config, "head_dim", None) or (
+            config.hidden_size // config.num_attention_heads
+        )
+        feed = {
+            "input_ids": np.array([[1, 5, 9, 12, 7]], dtype=np.int64),
+            "attention_mask": np.ones((1, 5), dtype=np.int64),
+            "position_ids": np.arange(5, dtype=np.int64)[None],
+        }
+        for i in range(config.num_hidden_layers):
+            for kind in ("key", "value"):
+                feed[f"past_key_values.{i}.{kind}"] = np.zeros(
+                    (1, config.num_key_value_heads, 0, head_dim), dtype=dtype
+                )
+        return feed
+
+    @requires_onnxruntime()
+    def test_contrib_ops_block_matches_pytorch(self):
+        import onnxruntime
+        import torch
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        for cls_name in ("Qwen2ForCausalLM", "Qwen3ForCausalLM"):
+            model = self.make_gqa_model(cls_name)
+            input_ids = torch.tensor([[1, 5, 9, 12, 7]])
+            with torch.no_grad():
+                prefill = model(input_ids, use_cache=True)
+                decode = model(torch.tensor([[3]]), cache=prefill.past_key_values)
+            for dtype, atol in ((torch.float32, 1e-5), (torch.float16, 2e-3)):
+                with self.subTest(model=cls_name, dtype=dtype):
+                    exported = copy.deepcopy(model).to(dtype)
+                    proto = build_block_model(exported, target_opset=23).get_proto()
+                    self.assertEqual(
+                        {n.op_type for n in proto.graph.node if n.domain == "com.microsoft"},
+                        {
+                            "GroupQueryAttention",
+                            "RotaryEmbedding",
+                            "SkipSimplifiedLayerNormalization",
+                        },
+                    )
+                    session = onnxruntime.InferenceSession(
+                        proto.SerializeToString(), providers=["CPUExecutionProvider"]
+                    )
+                    np_dtype = np.float32 if dtype == torch.float32 else np.float16
+                    names = [o.name for o in session.get_outputs()]
+                    results = dict(
+                        zip(names, session.run(None, self.prefill_feed(model.config, np_dtype)))
+                    )
+                    feed = {
+                        "input_ids": np.array([[3]], dtype=np.int64),
+                        "attention_mask": np.ones((1, 6), dtype=np.int64),
+                        "position_ids": np.array([[5]], dtype=np.int64),
+                    }
+                    for name in names[1:]:
+                        feed[name.replace("present", "past_key_values")] = results[name]
+                    for got, expected in (
+                        (results["logits"], prefill.logits),
+                        (session.run(["logits"], feed)[0], decode.logits),
+                    ):
+                        np.testing.assert_allclose(
+                            got.astype(np.float32), expected.numpy(), atol=atol, rtol=1e-3
+                        )
+
+    @requires_onnxruntime()
+    def test_contrib_ops_both_stores_rewriting(self):
+        import onnxruntime
+        from onnx_light import onnx
+        from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+        from yobx._command_lines_export import _print_node_type_distribution
+        from yobx.torch.in_transformers.builders import (
+            CONTRIB_REWRITING,
+            build_block_checkpoint,
+            build_block_model,
+        )
+
+        model = self.make_gqa_model("Qwen2ForCausalLM")
+        feed = self.prefill_feed(model.config, np.float32)
+        with tempfile.TemporaryDirectory() as directory:
+            checkpoint = Path(directory) / "checkpoint"
+            model.save_pretrained(checkpoint)
+            for quantization in (None, "int4"):
+                with self.subTest(quantization=quantization):
+                    path = Path(directory) / f"decoder_{quantization}.onnx"
+                    build_block_checkpoint(
+                        checkpoint,
+                        path,
+                        target_opset=23,
+                        quantization=quantization,
+                        contrib_ops="both",
+                    )
+                    standard = onnx.load(path, load_external_data=True)
+                    self.assertNotIn("com.microsoft", {n.domain for n in standard.graph.node})
+                    contrib = apply_rewritings_to_model(
+                        standard, standard.rewritings[CONTRIB_REWRITING]
+                    )
+                    self.assertIn("GroupQueryAttention", {n.op_type for n in contrib.graph.node})
+                    # The standard model runs with onnx-light, the other one with onnxruntime.
+                    expected = self.make_session(standard).run(["logits"], feed)[0]
+                    got = onnxruntime.InferenceSession(
+                        contrib.SerializeToString(), providers=["CPUExecutionProvider"]
+                    ).run(["logits"], feed)[0]
+                    np.testing.assert_allclose(got, expected, atol=1e-4, rtol=1e-3)
+                    stdout = io.StringIO()
+                    with contextlib.redirect_stdout(stdout):
+                        _print_node_type_distribution(str(path))
+                    self.assertIn("with rewriting 'com.microsoft'", stdout.getvalue())
+                    self.assertIn("com.microsoft.GroupQueryAttention: 2", stdout.getvalue())
+            # Every edit replaces one recorded call, the last one removes unused nodes.
+            plan = (
+                build_block_model(
+                    model,
+                    target_opset=23,
+                    contrib_ops="both",
+                    large_model=True,
+                    external_threshold=16,
+                )
+                .get_proto(include_weights=False)
+                .rewritings[CONTRIB_REWRITING]
+            )
+            self.assertEqual(
+                [str(edit.pattern_name) for edit in plan.rewrites],
+                ["rms_norm"]
+                + ["attention", "residual_rms_norm", "residual_rms_norm"]
+                * model.config.num_hidden_layers
+                + ["remove_unused"],
+            )
+        with self.assertRaisesRegex(ValueError, "contrib_ops must be"):
+            build_block_model(model, contrib_ops="yes")
 
     def test_qwen2_block_rejects_sliding_window(self):
         from transformers import Qwen2Config, Qwen2ForCausalLM
@@ -729,7 +900,14 @@ class TestBlockTinyLLM(ExtTestCase):
                 do_sample=False,
                 pad_token_id=config.eos_token_id,
             )[0].tolist()
-        artifact = self.export(model, precision, provider)
+        artifact = self.export(
+            model,
+            precision,
+            provider,
+            # Attention (opset >= 23) computes the scores in float32 and does not
+            # reproduce eager bfloat16 rounding token for token.
+            opset=22 if precision == "bf16" else None,
+        )
         tokens = (
             self.make_session(artifact.get_proto())
             .generate(

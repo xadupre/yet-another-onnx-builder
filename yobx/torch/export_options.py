@@ -107,8 +107,12 @@ class ExportOptions:
         :func:`torch.onnx.export` with ``dynamo=True``
     :param block_quantization: with ``strategy='block'``, quantizes linear weights
         to ``'int2'``, ``'int4'`` or ``'int8'``; None keeps the original weights
-    :param block_contrib_ops: uses ``com.microsoft.MatMulNBits`` for quantized block
-        export; False uses a local function made of standard ONNX operators
+    :param block_contrib_ops: with ``strategy='block'``, True uses operators from
+        domain ``com.microsoft`` (onnxruntime) such as ``MatMulNBits`` for quantized
+        layers and ``GroupQueryAttention`` for Llama and Qwen decoders, False uses
+        standard ONNX operators only, ``'both'`` returns the standard model holding
+        the ``com.microsoft`` one as a named rewriting, see
+        :func:`yobx.torch.in_transformers.builders.build_block_model`
     :param block_component: with ``strategy='block'``, the graph to build for a model
         exported as several graphs, ``'encoder'`` or ``'decoder'`` for Whisper,
         ``'vision'`` or ``'decoder'`` for Gemma3
@@ -160,10 +164,12 @@ class ExportOptions:
         ] = None,
         converting_library: Union[str, "ConvertingLibrary"] = ConvertingLibrary.DEFAULT,
         block_quantization: Optional[str] = None,
-        block_contrib_ops: bool = True,
+        block_contrib_ops: Union[bool, str] = True,
         block_component: Optional[str] = None,
     ):
-        if strategy != "block" and (block_quantization is not None or not block_contrib_ops):
+        if strategy != "block" and (
+            block_quantization is not None or block_contrib_ops is not True
+        ):
             raise ValueError("Block quantization options require strategy='block'.")
         if strategy != "block" and block_component is not None:
             raise ValueError("block_component requires strategy='block'.")

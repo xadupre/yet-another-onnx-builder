@@ -273,13 +273,32 @@ checkpoint with :doc:`model_id`. This does not download the original weights:
 
 To quantize the linear weights while keeping float32 activations and KV cache,
 use ``--block-quantization`` with ``int2``, ``int4``, or ``int8``. Add
-``--no-block-contrib-ops`` to emit standard ONNX operators instead of
+``--block-contrib-ops no`` to emit standard ONNX operators instead of
 ``com.microsoft.MatMulNBits``. This explicit mode writes derived weights:
 packed weights cannot reference the original floating-point bytes.
 
+``--block-contrib-ops`` selects the operators of the decoder:
+
+* ``yes`` (default): operators from domain ``com.microsoft`` run by onnxruntime,
+  ``GroupQueryAttention``, ``RotaryEmbedding``, ``SkipSimplifiedLayerNormalization``
+  and ``MatMulNBits`` for quantized weights;
+* ``no``: standard ONNX operators only (``Attention`` for opset 23 or newer),
+  the model runs with onnx-light;
+* ``both``: one file holding the standard model and, as the rewriting named
+  ``com.microsoft``, the changes producing the ``com.microsoft`` model; the
+  standard model is not optimized.
+
+.. code-block:: python
+
+    from onnx_light import onnx
+    from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+
+    standard = onnx.load("decoder.onnx")
+    contrib = apply_rewritings_to_model(standard, standard.rewritings["com.microsoft"])
+
 .. code-block:: bash
 
-    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --no-block-contrib-ops -o decoder-int4.onnx
+    python -m yobx export ./checkpoint --format transformers --block-quantization int4 --block-contrib-ops no -o decoder-int4.onnx
 
 **Without a KV cache**: disable caching before exporting and supply an example
 of the token IDs. Save this as ``no_cache.py``:
