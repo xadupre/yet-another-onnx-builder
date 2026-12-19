@@ -1,0 +1,36 @@
+name: cq - pixi
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: prefix-dev/setup-pixi@d1af373bdf6d2a003fc7eb787cdc422fc85ab0aa # v0.11.4
+        with:
+          pixi-version: v0.87.0
+          environments: dev
+          locked: true
+      - name: Install package
+        run: pixi run --locked -e dev python -m pip install --no-build-isolation --no-deps .
+      - name: Run core tests
+        run: |
+          pixi run --locked -e dev python -m pytest --durations=10 \
+            --ignore=unittests/reference/test__inference_session_torch.py \
+            --ignore=unittests/reference/test_backend_torch_reference_evaluator.py \
+            --ignore=unittests/reference/test_torch_onnxruntime_evaluator.py \
+            --ignore=unittests/reference/test_torch_reference_evaluator.py \
+            --ignore=unittests/parity \
+            --ignore=unittests/sklearn \
+            --ignore=unittests/tensorflow \
+            --ignore=unittests/torch

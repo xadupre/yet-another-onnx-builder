@@ -289,3 +289,23 @@ One single package for one single repository, one possible source of issues, mak
 | [ModelBuilder](https://onnxruntime.ai/docs/genai/howto/build-model.html) | LLM inference (genai) | ModelBuilder produces models better optimized for `onnxruntime`, `yobx` supports more models but is less efficient for this specific scenario. |
 
 This package was initially starting using [Vibe Coding](https://en.wikipedia.org/wiki/Vibe_coding).
+
+## Developing with Pixi
+
+The [Pixi](https://pixi.sh/) workspace uses Python 3.13 and locks dependencies
+for Linux x86-64, macOS Apple Silicon (14 or newer), and Windows x86-64. The
+default environment includes runtime dependencies without optional converter
+backends. Select `dev` for development tools or `docs` for documentation tools.
+
+```bash
+pixi install --locked -e dev
+pixi run --locked -e dev python -m pip install --no-build-isolation --no-deps .
+pixi run --locked -e dev python -m pytest unittests/main/test_pixi_lock.py
+pixi install --locked -e docs
+```
+
+Run `pixi update --no-install` to refresh the lockfile. The weekly update
+workflow uses the same command and proposes lockfile changes in a pull request.
+The repository must allow GitHub Actions to create pull requests for that
+workflow to open one. It also dispatches the Pixi core workflow on the update
+branch whenever the pull request is created or updated.

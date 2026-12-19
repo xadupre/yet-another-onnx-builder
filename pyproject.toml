@@ -27,6 +27,7 @@ dev = [
     "py-cpuinfo",
     "pytest-coverage",
     "pytest-subtests",
+    "pyyaml",
     "ruff==0.17.6",
     "xlsxwriter",
 ]
