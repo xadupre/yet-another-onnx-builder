@@ -249,10 +249,10 @@ with ``.pipeline`` or ``.pipe-onnx``. The pipeline stores ``config.json`` and
 and padding tokens from the generation configuration, and copies both files
 next to the output unless they already exist. The export fails if an existing
 file differs. onnx-light runs the pipeline with ``LoadedRuntimePipeline``.
-:func:`yobx.container.load_pipeline_stage` loads the decoder with its external
-weights (xadupre/onnx-light#6244). Encoders, such as the Whisper encoder or the
-Gemma3 vision tower, remain separate ``.onnx`` files because a pipeline has no
-encoder stage yet (xadupre/onnx-light#6243).
+Use ``onnx_light.onnx.load(path, load_external_data=True)`` to load the
+pipeline and resolve external weights in all its stages. The Python block
+export of Whisper and Gemma3 includes their encoder or vision tower as the
+pipeline's ``encoder`` stage.
 
 Without quantization, the ONNX initializers reference byte ranges in the
 original Safetensors files without loading the weight tensors into memory.
@@ -296,16 +296,23 @@ packed weights cannot reference the original floating-point bytes.
 * ``no``: standard ONNX operators only (``Attention`` for opset 23 or newer),
   the model runs with onnx-light;
 * ``both``: one file holding the standard model and, as the rewriting named
-  ``com.microsoft``, the changes producing the ``com.microsoft`` model; the
-  standard model is not optimized.
+  ``com.microsoft``, the changes producing the ``com.microsoft`` model.
+  Optimization preserves the tensor boundaries needed by the rewriting.
+
+Use :func:`yobx.container.make_generation_evaluator` to select the decoder
+variant from the same file. The ``com.microsoft`` variant executes model steps
+with ONNX Runtime on CPU, so export it with an opset your ONNX Runtime supports
+(for example, ``--opset 23``).
 
 .. code-block:: python
 
     from onnx_light import onnx
-    from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+    from yobx.container import make_generation_evaluator
 
-    standard = onnx.load("decoder.pipeline").prefill
-    contrib = apply_rewritings_to_model(standard, standard.rewritings["com.microsoft"])
+    decoder = onnx.load("decoder.pipeline", load_external_data=True).prefill
+    standard = make_generation_evaluator(decoder)
+    contrib = make_generation_evaluator(decoder, rewriting="com.microsoft")
+    tokens = contrib.generate(feeds, max_new_tokens=8)  # feeds include an empty KV cache
 
 .. code-block:: bash
 

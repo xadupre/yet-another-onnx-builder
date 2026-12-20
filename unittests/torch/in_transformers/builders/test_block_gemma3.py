@@ -4,9 +4,12 @@ Checks the ``block`` strategy on a tiny random
 """
 
 import copy
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
+from onnx_light import onnx
 
 from yobx.ext_test_case import ExtTestCase, requires_onnx_light, requires_transformers
 
@@ -271,23 +274,30 @@ class TestBlockGemma3(ExtTestCase):
     def test_gemma3_onnx_light_generate(self):
         import torch
         from transformers import GenerationConfig
+        from yobx.torch import ExportOptions, to_onnx
 
         model = _make_model()
         size = model.config.vision_config.image_size
         pixels = np.random.default_rng(2).standard_normal((1, 3, size, size)).astype(np.float32)
-        (features,) = self.make_session(self.export(model, "vision")).run(
-            None, {"pixel_values": pixels}
-        )
-        decoder = self.export(model, "decoder")
         layers = model.config.text_config.num_hidden_layers
-        self.assertEqual(len(decoder.graph.persistent_bindings), 2 * layers)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gemma3.pipeline"
+            to_onnx(
+                model,
+                filename=path,
+                export_options=ExportOptions(strategy="block", block_contrib_ops=False),
+            )
+            pipeline = onnx.load(path)
+        self.assertTrue(pipeline.HasField("encoder"))
+        self.assertEqual(len(pipeline.prefill.graph.persistent_bindings), 2 * layers)
         prompt = _prompt()[:1]
-        tokens = self.make_session(decoder).generate(
+        tokens = self.make_session(pipeline.prefill).generate(
             {
                 "input_ids": prompt,
-                "image_features": features,
+                "pixel_values": pixels,
                 **self.empty_cache(model, 1, np.float32),
             },
+            encoder=self.make_session(pipeline.encoder),
             max_new_tokens=6,
         )
         with torch.no_grad():
@@ -306,12 +316,10 @@ class TestBlockGemma3(ExtTestCase):
             )
         np.testing.assert_array_equal(expected.numpy(), tokens)
 
-    def test_gemma3_requires_component(self):
+    def test_gemma3_rejects_unknown_component(self):
         from yobx.torch.in_transformers.builders import build_block_model
 
         model = _make_model()
-        with self.assertRaisesRegex(ValueError, "requires a component in"):
-            build_block_model(model)
         with self.assertRaisesRegex(ValueError, "requires a component in"):
             build_block_model(model, component="audio")
 

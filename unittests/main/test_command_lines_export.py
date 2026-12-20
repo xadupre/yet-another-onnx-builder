@@ -13,7 +13,6 @@ import numpy
 from onnx_light import onnx
 
 from yobx._command_lines_parser import get_main_parser, main
-from yobx.container import load_pipeline_stage
 from yobx.ext_test_case import (
     ExtTestCase,
     requires_onnx_light,
@@ -242,7 +241,7 @@ class TestCommandLineExport(ExtTestCase):
             self.assertFalse(output.exists())
             main(["export", *args])
             self.assertIn("config.json", os.listdir(folder))
-            proto = load_pipeline_stage(str(output))
+            proto = onnx.load(output, load_external_data=True).prefill
             checker.check_model(proto)
             self.assertIn("past_key_values.0.key", {value.name for value in proto.graph.input})
             self.assertIn("logits", {value.name for value in proto.graph.output})

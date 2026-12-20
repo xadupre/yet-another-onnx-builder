@@ -236,49 +236,42 @@ The builder methods having several versions are decorated with
 standard model is built, every outermost call to them is recorded with the
 tensors it consumes and returns; the alternative implementation is then called
 with the same arguments and replaces the nodes between these tensors, one edit
-per call. The standard model is not optimized in this mode because the
-optimizer could remove the recorded tensors.
+per call. The optimizer preserves the recorded tensors before the rewriting
+is built. :func:`yobx.container.make_generation_evaluator` selects a variant
+for cached generation.
 For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
 arguments are ``quantization`` and ``contrib_ops``.
 
 Whisper (:class:`transformers.WhisperForConditionalGeneration`) is exported as
-two graphs selected with ``block_component``. The encoder takes
+a pipeline with encoder and decoder stages. The encoder takes
 ``input_features`` with any number of frames up to 30 seconds, so streaming
 transcription can encode only the buffered audio, and returns ``encoder_hidden_states`` and the
 cross-attention keys and values ``cross_key_values.<layer>.key`` /
 ``cross_key_values.<layer>.value``. The decoder takes the same inputs as the
 Llama decoder plus these cross-attention tensors, which stay unchanged during
-generation:
+generation.
 
-.. code-block:: python
-
-    encoder, decoder = (
-        to_onnx(
-            model.eval(),
-            export_options=ExportOptions(strategy="block", block_component=component),
-        )
-        for component in ("encoder", "decoder")
-    )
-
-Gemma3 (:class:`transformers.Gemma3ForConditionalGeneration`) is exported as
-two graphs selected with ``block_component``. The vision graph takes
+Gemma3 (:class:`transformers.Gemma3ForConditionalGeneration`) is also exported as
+a pipeline. The encoder stage is the vision graph: it takes
 ``pixel_values`` and returns ``image_features``, the SigLIP image embeddings
 projected into the text embedding space. The decoder takes the same inputs as
 the Llama decoder plus ``image_features``: the embeddings of the image tokens are
 replaced by these rows and the tokens of the same image attend to each other
 bidirectionally. ``image_features`` stays unchanged during generation, every
-image of the prompt must be in the first call:
+image of the prompt must be in the first call. For either model, export the
+whole pipeline with:
 
 .. code-block:: python
 
-    vision, decoder = (
-        to_onnx(
-            model.eval(),
-            export_options=ExportOptions(strategy="block", block_component=component),
-        )
-        for component in ("vision", "decoder")
+    artifact = to_onnx(
+        model.eval(),
+        filename="model.pipeline",
+        export_options=ExportOptions(strategy="block", block_contrib_ops=False),
     )
+
+Use ``block_component`` to export just one stage: ``"encoder"`` or ``"decoder"``
+for Whisper, and ``"vision"`` or ``"decoder"`` for Gemma3.
 
 From a shell, export Tiny-LLM in float16 without quantization:
 

@@ -228,7 +228,7 @@ class VersionRecorder:
         if missing:
             raise RuntimeError(
                 f"Tensors recorded by versioned methods are missing from the model, "
-                f"optimization must be disabled: {missing[:10]}."
+                f"expected preserved rewriting boundaries: {missing[:10]}."
             )
 
     def make_rewriting(

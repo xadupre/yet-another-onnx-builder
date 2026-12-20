@@ -285,9 +285,11 @@ class ExtendedModelContainer:
             self.large_initializers[key] = value
             _set_external_data(tensor, key)
 
-    def save(self, file_path, all_tensors_to_one_file=True):
-        """Saves a native model and writes external weights alongside it."""
-        return self._save_external(os.fspath(file_path), all_tensors_to_one_file)
+    def save(self, file_path, all_tensors_to_one_file=True, *, write_model=True):
+        """Returns a model with saved external weights, optionally writing the model itself."""
+        return self._save_external(
+            os.fspath(file_path), all_tensors_to_one_file, write_model=write_model
+        )
 
     def save_streamed(self, file_path: str) -> onnx.ModelProto:
         """Saves a model using the caller-owned ``file_path + '.data'`` weight stream.
@@ -301,7 +303,9 @@ class ExtendedModelContainer:
             raise ValueError("The weight stream must be open on the model's companion data file.")
         return self._save_external(file_path, True, streamed=True)
 
-    def _save_external(self, file_path, all_tensors_to_one_file, *, streamed=False):
+    def _save_external(
+        self, file_path, all_tensors_to_one_file, *, streamed=False, write_model=True
+    ):
         """Writes external buffers without modifying the owned model."""
         self.check_large_initializers()
         copy = onnx.ModelProto()
@@ -350,10 +354,11 @@ class ExtendedModelContainer:
             self._stats["time_export_write_tensor_bytes"] += time.perf_counter() - begin
         if self.inline:
             copy = inline_local_functions(copy)
-        begin = time.perf_counter()
-        with open(file_path, "wb") as stream:
-            stream.write(copy.SerializeToString())
-        self._stats["time_export_write_model"] += time.perf_counter() - begin
+        if write_model:
+            begin = time.perf_counter()
+            with open(file_path, "wb") as stream:
+                stream.write(copy.SerializeToString())
+            self._stats["time_export_write_model"] += time.perf_counter() - begin
         return copy
 
     def get_model_with_data(self):
