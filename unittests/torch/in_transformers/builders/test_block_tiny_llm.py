@@ -29,7 +29,9 @@ from yobx.ext_test_case import (
     requires_transformers,
 )
 
-MODEL_NAME = "arnir0/Tiny-LLM"
+# Literal (Hub ID, architecture, coverage) tuples for the generated BlockBuilder docs.
+BLOCK_MODEL_TINY_LLM = ("arnir0/Tiny-LLM", "LlamaForCausalLM", "Offline configuration fixture")
+BLOCK_MODEL_QWEN3 = ("Qwen/Qwen3-0.6B", "Qwen3ForCausalLM", "Synthetic cached checkpoint export")
 
 # Same tolerances as mbext; the reference is always the float32 PyTorch model.
 ATOL = {"fp16": 3e-2, "bf16": 2e-2, "int8": 0.1, "int4": 0.35, "int2": 100.0}
@@ -54,7 +56,7 @@ def _make_config(num_hidden_layers=1):
     from transformers import LlamaConfig
 
     return LlamaConfig(
-        architectures=["LlamaForCausalLM"],
+        architectures=[BLOCK_MODEL_TINY_LLM[1]],
         bos_token_id=1,
         eos_token_id=2,
         hidden_act="silu",
@@ -86,6 +88,37 @@ def _export_dtype(precision, provider):
 @requires_onnx_light("0.2.14")
 class TestBlockTinyLLM(ExtTestCase):
     report_info = dict(library="torch-block", options="contrib_ops=False")
+
+    def test_block_builder_coverage_docs(self):
+        from yobx.helpers._check_runpython import extract_runpython_blocks
+        from yobx.torch.in_transformers.builders import BLOCK_BUILDERS, BLOCK_COMPONENT_BUILDERS
+
+        root = Path(__file__).resolve().parents[4]
+        page = root / "docs" / "coverage" / "torch" / "block_builder.rst"
+        blocks = extract_runpython_blocks(str(page))
+        self.assertEqual(len(blocks), 2)
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            exec(blocks[0]["code"], {"__WD__": str(page.parent)})
+        architectures = output.getvalue().splitlines()
+        self.assertEqual(
+            [row.split("``")[1] for row in architectures],
+            sorted(BLOCK_BUILDERS.keys() | BLOCK_COMPONENT_BUILDERS.keys()),
+        )
+        for row in architectures:
+            name = row.split("``")[1]
+            for component, cls in BLOCK_COMPONENT_BUILDERS.get(name, {}).items():
+                self.assertIn(f"``{component}`` (:class:`{cls.__name__}", row)
+
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            exec(blocks[1]["code"], {"__WD__": str(page.parent)})
+        for model_id, architecture, coverage in (BLOCK_MODEL_TINY_LLM, BLOCK_MODEL_QWEN3):
+            rows = [row for row in output.getvalue().splitlines() if f"`{model_id} <" in row]
+            self.assertEqual(len(rows), 1)
+            self.assertIn(f"https://huggingface.co/{model_id}", rows[0])
+            self.assertIn(f"(``{architecture}``): {coverage}", rows[0])
 
     def make_session(self, proto):
         """Returns an onnx-light evaluator."""
@@ -521,7 +554,7 @@ class TestBlockTinyLLM(ExtTestCase):
         from transformers import Qwen3Config, Qwen3ForCausalLM
 
         config = Qwen3Config(
-            architectures=["Qwen3ForCausalLM"],
+            architectures=[BLOCK_MODEL_QWEN3[1]],
             vocab_size=151936,
             hidden_size=1024,
             intermediate_size=3072,
@@ -548,7 +581,8 @@ class TestBlockTinyLLM(ExtTestCase):
         header_bytes = json.dumps(header).encode("utf-8")
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
-            repo = base / ".yobx-checkpoints" / "models--Qwen--Qwen3-0.6B"
+            model_id = BLOCK_MODEL_QWEN3[0]
+            repo = base / ".yobx-checkpoints" / f"models--{model_id.replace('/', '--')}"
             revision = "a" * 40
             snapshot = repo / "snapshots" / revision
             snapshot.mkdir(parents=True)
@@ -576,7 +610,7 @@ class TestBlockTinyLLM(ExtTestCase):
                     "-m",
                     "yobx",
                     "export",
-                    "Qwen/Qwen3-0.6B",
+                    model_id,
                     "--format",
                     "transformers",
                     "--dtype",
