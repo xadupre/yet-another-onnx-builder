@@ -9,7 +9,12 @@ from onnx_light import onnx
 from onnx_light.onnx import helper, numpy_helper
 from onnx_light.onnx.reference import ReferenceEvaluator
 
-from yobx.container import ExportArtifact, ExtendedModelContainer, make_large_tensor_proto
+from yobx.container import (
+    ExportArtifact,
+    ExtendedModelContainer,
+    GenerationPipeline,
+    make_large_tensor_proto,
+)
 from yobx.container.model_container import _get_all_tensors, uses_external_data
 
 
@@ -37,6 +42,67 @@ class TestNativeContainer(unittest.TestCase):
         )
         model.metadata_props.add(key="owner", value="native")
         return ExtendedModelContainer(model, {"#first": first, "#second": second}), first + second
+
+    def test_invalid_pipeline_does_not_overwrite_weights(self):
+        def make_stage(input_name, output_name, extra_inputs=()):
+            weight = numpy.array([1.0], dtype=numpy.float32)
+            tensor = make_large_tensor_proto("#weight", "weight", 1, [1])
+            inputs = [
+                helper.make_tensor_value_info(name, 1, [1])
+                for name in (input_name, *extra_inputs)
+            ]
+            graph = helper.make_graph(
+                [helper.make_node("Add", [input_name, "weight"], [output_name])],
+                "stage",
+                inputs,
+                [helper.make_tensor_value_info(output_name, 1, [1])],
+                [tensor],
+            )
+            model = helper.make_model(
+                graph, opset_imports=[helper.make_opsetid("", 18)], ir_version=8
+            )
+            return ExtendedModelContainer(model, {"#weight": weight}), weight
+
+        for together in (True, False):
+            for direct in (True, False):
+                with self.subTest(together=together, direct=direct):
+                    prefill, prefill_weight = make_stage("input_ids", "logits", ("hidden",))
+                    encoder, encoder_weight = make_stage("features", "hidden")
+                    pipeline = GenerationPipeline(
+                        encoder=ExportArtifact(proto=encoder.model_proto, container=encoder)
+                    )
+                    artifact = ExportArtifact(
+                        proto=prefill.model_proto, container=prefill, pipeline=pipeline
+                    )
+                    with tempfile.TemporaryDirectory() as directory:
+                        path = os.path.join(directory, "model.pipeline")
+
+                        def save(target):
+                            if direct:
+                                return pipeline.save(
+                                    prefill.get_model_with_data(), target, together
+                                )
+                            return artifact.save(target, together)
+
+                        save(path)
+                        files = {}
+                        for name in os.listdir(directory):
+                            with open(os.path.join(directory, name), "rb") as stream:
+                                files[name] = stream.read()
+                        self.assertGreater(len(files), 1)
+                        prefill_weight[:] = 2
+                        encoder_weight[:] = 3
+                        encoder.model_proto.graph.output[0].type.tensor_type.elem_type = (
+                            onnx.TensorProto.INT64
+                        )
+                        with self.assertRaisesRegex(ValueError, "encoder"):
+                            save(path)
+                        with self.assertRaisesRegex(ValueError, "encoder"):
+                            save(os.path.join(directory, "invalid.pipeline"))
+                        self.assertEqual(set(os.listdir(directory)), set(files))
+                        for name, content in files.items():
+                            with open(os.path.join(directory, name), "rb") as stream:
+                                self.assertEqual(stream.read(), content)
 
     def test_external_data_roundtrips(self):
         for together in (True, False):

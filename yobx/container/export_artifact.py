@@ -533,6 +533,8 @@ class ExportArtifact(ExportArtifactProtocol):
             # Fails before anything is written.
             check_pipeline_filename(file_path)
             self.pipeline.check_configs(os.path.dirname(os.path.abspath(file_path)))
+            if self.container is not None:
+                self.pipeline.validate(self.container.model_proto)
         if self.container is not None:
             result = self.container.save(
                 file_path,

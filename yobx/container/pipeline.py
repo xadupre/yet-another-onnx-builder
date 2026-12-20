@@ -137,6 +137,12 @@ class GenerationPipeline:
                 with open(path, "w", encoding="utf-8") as stream:
                     stream.write(content)
 
+    def validate(self, prefill: onnx.ModelProto) -> onnx.PipelineProto:
+        """Returns the validated pipeline without embedding external weights."""
+        pipeline = self.make_proto(prefill, include_weights=False)
+        verify_pipeline(pipeline)
+        return pipeline
+
     def save(
         self, prefill: onnx.ModelProto, file_path: str, all_tensors_to_one_file: bool = True
     ) -> onnx.PipelineProto:
@@ -148,14 +154,13 @@ class GenerationPipeline:
         check_pipeline_filename(file_path)
         folder = os.path.dirname(os.path.abspath(file_path))
         self.check_configs(folder)
-        pipeline = self.make_proto(prefill, include_weights=False)
+        pipeline = self.validate(prefill)
         if self.encoder is not None and self.encoder.container is not None:
             pipeline.encoder.CopyFrom(
                 self.encoder.container.save(
                     os.fspath(file_path) + ".encoder", all_tensors_to_one_file, write_model=False
                 )
             )
-        verify_pipeline(pipeline)
         onnx.save(pipeline, file_path)
         self.write_configs(folder)
         return pipeline
