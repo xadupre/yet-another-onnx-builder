@@ -9,7 +9,7 @@ from onnx_light import onnx
 from ..typing import GraphBuilderExtendedProtocol, ExportArtifactProtocol
 from .model_container import ExtendedModelContainer
 from .build_stats import BuildStats
-from .pipeline import GenerationPipeline, check_pipeline_filename, load_pipeline_stage
+from .pipeline import GenerationPipeline, check_pipeline_filename
 
 if TYPE_CHECKING:
     import torch
@@ -533,17 +533,21 @@ class ExportArtifact(ExportArtifactProtocol):
             # Fails before anything is written.
             check_pipeline_filename(file_path)
             self.pipeline.check_configs(os.path.dirname(os.path.abspath(file_path)))
+            if self.container is not None:
+                self.pipeline.validate(self.container.model_proto)
         if self.container is not None:
             result = self.container.save(
-                file_path, all_tensors_to_one_file=all_tensors_to_one_file
+                file_path,
+                all_tensors_to_one_file=all_tensors_to_one_file,
+                write_model=self.pipeline is None,
             )
             if self.pipeline is not None:
-                result = self.pipeline.save(result, file_path)
+                result = self.pipeline.save(result, file_path, all_tensors_to_one_file)
             self.filename = file_path
             self.save_report(file_path)
             return result
         if self.pipeline is not None and isinstance(self.proto, onnx.ModelProto):
-            result = self.pipeline.save(self.proto, file_path)
+            result = self.pipeline.save(self.proto, file_path, all_tensors_to_one_file)
             self.filename = file_path
             self.save_report(file_path)
             return result
@@ -597,7 +601,9 @@ class ExportArtifact(ExportArtifactProtocol):
         """
         if self.pipeline is None:
             raise ValueError("This artifact is not a generation model.")
-        return self.pipeline.make_proto(self.get_proto(include_weights=include_weights))
+        return self.pipeline.make_proto(
+            self.get_proto(include_weights=include_weights), include_weights=include_weights
+        )
 
     @classmethod
     def load(cls, file_path: str, load_large_initializers: bool = True) -> "ExportArtifact":
@@ -625,13 +631,17 @@ class ExportArtifact(ExportArtifactProtocol):
         # Load without external data first to inspect the proto.
         proto = onnx.load(file_path, load_external_data=False)
         if isinstance(proto, onnx.PipelineProto):
-            prefill = proto.prefill
             if load_large_initializers and any(
-                uses_external_data(t) for t in _get_all_tensors(prefill)
+                uses_external_data(t)
+                for stage in ("encoder", "prefill")
+                if proto.HasField(stage)
+                for t in _get_all_tensors(getattr(proto, stage))
             ):
-                prefill = load_pipeline_stage(file_path)
+                proto = onnx.load(file_path, load_external_data=True)
             return cls(
-                proto=prefill, filename=file_path, pipeline=GenerationPipeline.from_proto(proto)
+                proto=proto.prefill,
+                filename=file_path,
+                pipeline=GenerationPipeline.from_proto(proto),
             )
         has_external = any(uses_external_data(t) for t in _get_all_tensors(proto))
 

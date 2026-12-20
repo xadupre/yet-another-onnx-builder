@@ -3,7 +3,7 @@ Builds Transformer models block by block, without tracing, like
 mbext (``modelbuilder``) does. Each supported architecture is registered with a
 builder deriving from :class:`BlockBuilder`; it appends the model to an existing
 :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
-Models made of several graphs are exported one component at a time,
+Models made of several graphs are exported as a generation pipeline or one component at a time,
 ``"encoder"`` and ``"decoder"`` for Whisper, ``"vision"`` and ``"decoder"``
 for Gemma3.
 """
@@ -11,6 +11,7 @@ for Gemma3.
 from typing import Any, Dict, Optional, Type, Union
 
 import torch
+from onnx_light.onnx.compose import add_prefix
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExportArtifact, ExtendedModelContainer, make_generation_pipeline
@@ -112,8 +113,8 @@ def build_block_model(
         (onnxruntime operators such as ``MatMulNBits``, ``GroupQueryAttention``,
         ``RotaryEmbedding`` and ``SkipSimplifiedLayerNormalization``), False their
         standard version; ``"both"`` returns the standard model holding the
-        ``"com.microsoft"`` version as the rewriting named :data:`CONTRIB_REWRITING`,
-        optimization of the standard model preserves the tensors delimiting each call
+        ``"com.microsoft"`` version as the rewriting named :data:`CONTRIB_REWRITING`.
+        Optimization of the standard model preserves the tensors delimiting each call.
     :param optimize: optimizes the graph
     :param inline: inlines local functions
     :param large_model: writes large weights to temporary storage during graph construction
@@ -124,7 +125,8 @@ def build_block_model(
         with ``.pipeline`` or ``.pipe-onnx``, see :meth:`ExportArtifact.save
         <yobx.container.ExportArtifact.save>`
     :param component: ``"encoder"`` or ``"decoder"`` for Whisper, ``"vision"`` or
-        ``"decoder"`` for Gemma3, None for a decoder-only model
+        ``"decoder"`` for Gemma3, None for the full model, including an encoder
+        stage using standard ONNX operators
     :return: the exported model, past key/value inputs are bound to their present
         outputs with persistent bindings so that onnx-light's native
         ``ReferenceEvaluator.generate`` keeps the cache between steps;
@@ -132,6 +134,10 @@ def build_block_model(
         <yobx.container.ExportArtifact.pipeline>` describes the pipeline it is saved in,
         including the configuration of *model* in its metadata
     """
+    encoder_component = None
+    if component is None and (components := BLOCK_COMPONENT_BUILDERS.get(type(model).__name__)):
+        component = "decoder"
+        encoder_component = next(name for name in components if name != component)
     cls = get_block_builder_class(model, component)
     if large_model and (not isinstance(external_threshold, int) or external_threshold < 0):
         raise ValueError("The external-data threshold must be a nonnegative integer.")
@@ -152,6 +158,37 @@ def build_block_model(
         inline=inline,
         return_optimize_report=return_optimize_report,
     )
+    if encoder_component is not None:
+        assert artifact.pipeline is not None
+        encoder = build_block_model(
+            model,
+            OnnxLightGraphBuilder(
+                builder.opsets,
+                ir_version=builder.ir_version,
+                optimization_options=builder.optimization_options,
+                convert_options=builder.convert_options,
+                verbose=builder.verbose,
+            ),
+            component=encoder_component,
+            quantization=quantization,
+            block_size=block_size,
+            contrib_ops=False,
+            optimize=optimize,
+            inline=inline,
+            large_model=large_model,
+            external_threshold=external_threshold,
+        )
+        # Native generation shares a context across stages. Only the public
+        # feeds and encoder outputs may keep names shared with the decoder.
+        add_prefix(
+            encoder.get_proto(include_weights=False),
+            "encoder/",
+            rename_inputs=False,
+            rename_outputs=False,
+            rename_functions=False,
+            inplace=True,
+        )
+        artifact.pipeline.encoder = encoder
     if filename is not None:
         artifact.save(filename)
     return artifact
@@ -168,16 +205,11 @@ def _build_block_artifact(
 ) -> ExportArtifact:
     block_builder.build()
     recorder = block_builder.version_recorder
-    nodes = (
-        list(block_builder.builder.inner_builder.nodes)
-        if recorder is not None and not optimize
-        else []
-    )
     artifact = block_builder.builder.to_onnx(
         optimize=optimize,
         inline=inline,
         return_optimize_report=return_optimize_report,
-        keep_names=recorder.boundary_names() if optimize and recorder is not None else (),
+        keep_names=recorder.boundary_names() if recorder is not None else (),
     )
     proto = artifact.get_proto(include_weights=False)
     container = block_builder.weight_container
@@ -190,8 +222,6 @@ def _build_block_artifact(
         binding.input_name = input_name
         binding.output_name = output_name
     if recorder is not None:
-        if not optimize:
-            recorder.follow_identities(nodes, proto)
         proto.add_rewriting(
             CONTRIB_VERSION, recorder.make_rewriting(block_builder, proto, CONTRIB_VERSION)
         )

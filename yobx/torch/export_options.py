@@ -115,7 +115,7 @@ class ExportOptions:
         :func:`yobx.torch.in_transformers.builders.build_block_model`
     :param block_component: with ``strategy='block'``, the graph to build for a model
         exported as several graphs, ``'encoder'`` or ``'decoder'`` for Whisper,
-        ``'vision'`` or ``'decoder'`` for Gemma3
+        ``'vision'`` or ``'decoder'`` for Gemma3; None exports both stages in a pipeline
     """
 
     _allowed = {

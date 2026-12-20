@@ -10,9 +10,14 @@ original model stored in ``metadata_props``. onnx-light loads it with
 import dataclasses
 import json
 import os
-from typing import Dict, List, Optional
+from typing import TYPE_CHECKING, Dict, List, Optional
 
 from onnx_light import onnx
+from onnx_light.onnx_proto.verify import verify_pipeline
+
+if TYPE_CHECKING:
+    from onnx_light.onnx.reference import ReferenceEvaluator
+    from .export_artifact import ExportArtifact
 
 #: Extensions ``onnx_light.onnx.load`` reads as a :class:`onnx_light.onnx.PipelineProto`.
 PIPELINE_EXTENSIONS = (".pipeline", ".pipe-onnx")
@@ -66,6 +71,7 @@ class GenerationPipeline:
     :param pad_token_id: token appended to finished rows, None for the default
     :param name: pipeline name
     :param metadata: other ``metadata_props``, stored in the pipeline only
+    :param encoder: optional stage run once per generation request
     """
 
     configs: Dict[str, str] = dataclasses.field(default_factory=dict)
@@ -73,11 +79,16 @@ class GenerationPipeline:
     pad_token_id: Optional[int] = None
     name: str = ""
     metadata: Dict[str, str] = dataclasses.field(default_factory=dict)
+    encoder: Optional["ExportArtifact"] = None
 
-    def make_proto(self, prefill: onnx.ModelProto) -> onnx.PipelineProto:
+    def make_proto(
+        self, prefill: onnx.ModelProto, *, include_weights: bool = True
+    ) -> onnx.PipelineProto:
         """Returns the pipeline running *prefill* for every generation step."""
         inputs = {str(i.name) for i in prefill.graph.input}
         pipeline = onnx.PipelineProto(prefill=prefill, input_ids_name="input_ids")
+        if self.encoder is not None:
+            pipeline.encoder.CopyFrom(self.encoder.get_proto(include_weights=include_weights))
         if self.name:
             pipeline.name = self.name
         outputs = {str(o.name) for o in prefill.graph.output}
@@ -126,7 +137,15 @@ class GenerationPipeline:
                 with open(path, "w", encoding="utf-8") as stream:
                     stream.write(content)
 
-    def save(self, prefill: onnx.ModelProto, file_path: str) -> onnx.PipelineProto:
+    def validate(self, prefill: onnx.ModelProto) -> onnx.PipelineProto:
+        """Returns the validated pipeline without embedding external weights."""
+        pipeline = self.make_proto(prefill, include_weights=False)
+        verify_pipeline(pipeline)
+        return pipeline
+
+    def save(
+        self, prefill: onnx.ModelProto, file_path: str, all_tensors_to_one_file: bool = True
+    ) -> onnx.PipelineProto:
         """
         Saves the pipeline running *prefill* into *file_path* and copies the
         configuration files next to it unless they already exist.
@@ -135,7 +154,13 @@ class GenerationPipeline:
         check_pipeline_filename(file_path)
         folder = os.path.dirname(os.path.abspath(file_path))
         self.check_configs(folder)
-        pipeline = self.make_proto(prefill)
+        pipeline = self.validate(prefill)
+        if self.encoder is not None and self.encoder.container is not None:
+            pipeline.encoder.CopyFrom(
+                self.encoder.container.save(
+                    os.fspath(file_path) + ".encoder", all_tensors_to_one_file, write_model=False
+                )
+            )
         onnx.save(pipeline, file_path)
         self.write_configs(folder)
         return pipeline
@@ -146,9 +171,11 @@ class GenerationPipeline:
         Restores the description stored in *pipeline*.
 
         :raises ValueError: if :meth:`make_proto` cannot rebuild the same
-            pipeline, for example if it has other stages than ``prefill`` or
+            pipeline, for example if it has stages other than ``encoder`` and ``prefill`` or
             other tensor names
         """
+        from .export_artifact import ExportArtifact
+
         props = [(str(p.key), str(p.value)) for p in pipeline.metadata_props]
         result = cls(
             configs={k: v for k, v in props if k in CONFIG_FILES},
@@ -158,6 +185,9 @@ class GenerationPipeline:
             ),
             name=str(pipeline.name) if pipeline.HasField("name") else "",
             metadata={k: v for k, v in props if k not in CONFIG_FILES},
+            encoder=(
+                ExportArtifact(proto=pipeline.encoder) if pipeline.HasField("encoder") else None
+            ),
         )
         rebuilt = result.make_proto(pipeline.prefill)
         different = [
@@ -168,7 +198,8 @@ class GenerationPipeline:
         ]
         if different:
             raise ValueError(
-                f"Only a pipeline running its prefill stage with the default settings "
+                f"Only a pipeline running its prefill stage and optional encoder "
+                f"with the default settings "
                 f"is supported, these fields differ: {different}."
             )
         return result
@@ -203,25 +234,45 @@ def make_generation_pipeline(config, generation_config=None) -> GenerationPipeli
     )
 
 
-def load_pipeline_stage(file_path: str, stage: str = "prefill") -> onnx.ModelProto:
+def make_generation_evaluator(
+    model: onnx.ModelProto, *, rewriting: Optional[str] = None
+) -> "ReferenceEvaluator":
     """
-    Loads *stage* (``"embedding"``, ``"prefill"`` or ``"decode"``) of the pipeline saved
-    in *file_path* with its external weights, onnx-light cannot load them from the
-    pipeline itself (xadupre/onnx-light#6244).
-    """
-    import tempfile
+    Returns an evaluator for a loaded generation stage and an optional named rewriting.
 
-    pipeline = onnx.load(os.fspath(file_path), load_external_data=False)
-    if not isinstance(pipeline, onnx.PipelineProto):
-        raise TypeError(f"{os.fspath(file_path)!r} is not a PipelineProto.")
-    if not pipeline.HasField(stage):
-        raise ValueError(f"The pipeline has no stage {stage!r}.")
-    # External locations are relative to the pipeline directory.
-    folder = os.path.dirname(os.path.abspath(file_path))
-    handle, path = tempfile.mkstemp(suffix=".onnx", dir=folder)
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            stream.write(getattr(pipeline, stage).SerializeToString())
-        return onnx.load(path, load_external_data=True)
-    finally:
-        os.remove(path)
+    Standard models run in onnx-light. The ``"com.microsoft"`` variant uses ONNX
+    Runtime on CPU for the model step while onnx-light manages sampling and the
+    persistent key/value bindings.
+    """
+    from onnx_light.onnx.reference import ReferenceEvaluator
+
+    if rewriting != "com.microsoft" or rewriting not in model.rewritings:
+        return ReferenceEvaluator(model, rewriting=rewriting)
+
+    import onnxruntime
+    from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+
+    variant = apply_rewritings_to_model(model, model.rewritings[rewriting])
+    session = onnxruntime.InferenceSession(
+        variant.SerializeToString(), providers=["CPUExecutionProvider"]
+    )
+    inputs = [value.name for value in session.get_inputs()]
+    outputs = [value.name for value in session.get_outputs()]
+    domain = "yobx.generation"
+    graph = onnx.helper.make_graph(
+        [onnx.helper.make_node("RunStage", inputs, outputs, domain=domain)],
+        str(variant.graph.name),
+        [value for value in variant.graph.input if str(value.name) in inputs],
+        variant.graph.output,
+    )
+    graph.persistent_bindings.extend(variant.graph.persistent_bindings)
+    wrapper = onnx.helper.make_model(
+        graph, opset_imports=[*variant.opset_import, onnx.helper.make_opsetid(domain, 1)]
+    )
+    evaluator = ReferenceEvaluator(wrapper)
+
+    def run_stage(node, *values):
+        return tuple(session.run(None, dict(zip(inputs, values))))
+
+    evaluator.register_custom_kernel(domain, "RunStage", run_stage)
+    return evaluator

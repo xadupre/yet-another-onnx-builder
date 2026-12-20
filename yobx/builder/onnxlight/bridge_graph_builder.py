@@ -1547,10 +1547,12 @@ class OnnxLightGraphBuilder:
         function_options=None,
         mask_outputs=None,
         as_graph_proto=False,
-        *,
         keep_names: Iterable[str] = (),
     ):
-        """Exports an artifact, preserving any named tensor boundaries in *keep_names*."""
+        """Exports an artifact after optional native GraphGraph optimization.
+
+        ``keep_names`` preserves named tensor boundaries without adding graph outputs.
+        """
         keep_names = frozenset(keep_names)
         if large_model and as_graph_proto:
             raise NotImplementedError("Large-model containers require a ModelProto export.")

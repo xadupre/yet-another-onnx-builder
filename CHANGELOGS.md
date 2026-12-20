@@ -12,26 +12,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   the output must end with `.pipeline` or `.pipe-onnx`. The pipeline stores
   `config.json` and `generation_config.json` in `metadata_props`, its end-of-sequence
   and padding tokens, and both files are copied next to the output if missing.
-  New `yobx.container.GenerationPipeline` and `load_pipeline_stage`.
+  New `yobx.container.GenerationPipeline`; load all stage weights with native
+  `onnx_light.onnx.load(..., load_external_data=True)`.
 - `ExportOptions(strategy="block")` emits the ONNX `Attention` operator
   (grouped key/value heads, float32 softmax) when the opset is 23 or newer.
 - `yobx export -v 1` prints the number of nodes per operator type.
 - `block_contrib_ops` (CLI `--block-contrib-ops {yes,no,both}`) also emits
   `com.microsoft` `GroupQueryAttention`, `RotaryEmbedding` and
   `SkipSimplifiedLayerNormalization` for Llama and Qwen decoders; `"both"` saves
-  the unoptimized standard model with the `com.microsoft` model stored as a named
-  rewriting, built from the calls to the builder methods decorated with `versioned`.
+  the optimized standard model with the `com.microsoft` model stored as a named
+  rewriting, built from the preserved boundaries of calls to `versioned` methods.
+  `yobx.container.make_generation_evaluator` selects a variant for generation.
   The CLI option replaces `--no-block-contrib-ops` with `--block-contrib-ops no`.
 - `ExportOptions(strategy="block")` builds Transformers
-  `WhisperForConditionalGeneration` as an encoder graph and a decoder graph
-  selected with `block_component`; the encoder accepts audio shorter than
+  `WhisperForConditionalGeneration` as a pipeline with encoder and decoder stages
+  (export either stage with `block_component`); the encoder accepts audio shorter than
   30 seconds and also returns the cross-attention keys and values consumed by
   the decoder.
 - `ExportOptions(strategy="block")` and `export --format transformers` build
   Transformers `Qwen2ForCausalLM` checkpoints with full attention.
 - `ExportOptions(strategy="block")` builds Transformers
-  `Gemma3ForConditionalGeneration` as a vision graph and a decoder graph
-  selected with `block_component`; the vision graph returns the projected
+  `Gemma3ForConditionalGeneration` as a pipeline with vision and decoder stages
+  (export either stage with `block_component`); the vision graph returns the projected
   image embeddings that the decoder merges into the image tokens.
 
 ## [0.2.15] - 2026-12-18

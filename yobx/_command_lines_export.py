@@ -264,7 +264,7 @@ def _print_node_type_distribution(filename: str) -> None:
     if isinstance(proto, onnx.PipelineProto):
         stages = [
             (f" of stage {stage!r}", getattr(proto, stage))
-            for stage in ("embedding", "prefill", "decode")
+            for stage in ("encoder", "embedding", "prefill", "decode")
             if proto.HasField(stage)
         ]
     else:
