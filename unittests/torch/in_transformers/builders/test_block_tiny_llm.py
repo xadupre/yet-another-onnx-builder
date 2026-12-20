@@ -432,7 +432,13 @@ class TestBlockTinyLLM(ExtTestCase):
 
     @requires_onnxruntime()
     def test_contrib_ops_both_stores_rewriting(self):
+        for architecture in ("Qwen2ForCausalLM", "Qwen3ForCausalLM"):
+            with self.subTest(architecture=architecture):
+                self.check_contrib_ops_both_rewriting(architecture)
+
+    def check_contrib_ops_both_rewriting(self, architecture):
         import onnxruntime
+        import torch
         from onnx_light.onnx_core.optimization import apply_rewritings_to_model
         from yobx._command_lines_export import _print_node_type_distribution
         from yobx.torch.in_transformers.builders import (
@@ -441,8 +447,13 @@ class TestBlockTinyLLM(ExtTestCase):
             build_block_model,
         )
 
-        model = self.make_gqa_model("Qwen2ForCausalLM")
+        model = self.make_gqa_model(architecture)
         feed = self.prefill_feed(model.config, np.float32)
+        with torch.no_grad():
+            prefill = model(torch.from_numpy(feed["input_ids"]), use_cache=True)
+        expected = [prefill.logits.numpy()]
+        for layer in prefill.past_key_values.layers:
+            expected.extend([layer.keys.numpy(), layer.values.numpy()])
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint"
             model.save_pretrained(checkpoint)
@@ -463,28 +474,33 @@ class TestBlockTinyLLM(ExtTestCase):
                     )
                     self.assertIn("GroupQueryAttention", {n.op_type for n in contrib.graph.node})
                     # The standard model runs with onnx-light, the other one with onnxruntime.
-                    expected = self.make_session(standard).run(["logits"], feed)[0]
+                    standard_outputs = self.make_session(standard).run(None, feed)
                     got = onnxruntime.InferenceSession(
                         contrib.SerializeToString(), providers=["CPUExecutionProvider"]
-                    ).run(["logits"], feed)[0]
-                    np.testing.assert_allclose(got, expected, atol=1e-4, rtol=1e-3)
+                    ).run(None, feed)
+                    np.testing.assert_allclose(got[0], standard_outputs[0], atol=1e-4, rtol=1e-3)
+                    if quantization is None:
+                        for outputs in (standard_outputs, got):
+                            for actual, reference in zip(outputs, expected, strict=True):
+                                np.testing.assert_allclose(
+                                    actual, reference, atol=1e-5, rtol=1e-4
+                                )
                     stdout = io.StringIO()
                     with contextlib.redirect_stdout(stdout):
                         _print_node_type_distribution(str(path))
                     self.assertIn("with rewriting 'com.microsoft'", stdout.getvalue())
                     self.assertIn("com.microsoft.GroupQueryAttention: 2", stdout.getvalue())
             # Every edit replaces one recorded call, the last one removes unused nodes.
-            plan = (
-                build_block_model(
-                    model,
-                    target_opset=23,
-                    contrib_ops="both",
-                    large_model=True,
-                    external_threshold=16,
-                )
-                .get_proto(include_weights=False)
-                .rewritings[CONTRIB_REWRITING]
+            artifact = build_block_model(
+                model,
+                target_opset=23,
+                contrib_ops="both",
+                large_model=True,
+                external_threshold=16,
+                return_optimize_report=True,
             )
+            self.assertGreater(artifact.report.extra["rewrites"], 0)
+            plan = artifact.get_proto(include_weights=False).rewritings[CONTRIB_REWRITING]
             self.assertEqual(
                 [str(edit.pattern_name) for edit in plan.rewrites],
                 ["rms_norm"]

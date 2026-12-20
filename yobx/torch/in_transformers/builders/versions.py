@@ -216,19 +216,21 @@ class VersionRecorder:
             call.args = _rename_tensors(call.args, aliases)
             call.kwargs = _rename_tensors(call.kwargs, aliases)
 
+    def boundary_names(self) -> set[str]:
+        """Returns the tensor names consumed or returned by the recorded calls."""
+        return {name for call in self.calls for name in (*call.inputs, *call.outputs)}
+
     def check_outputs(self, model: ModelProto):
         """Raises an exception if a recorded tensor is missing from *model*."""
         known = {str(i.name) for i in model.graph.input}
         known |= {str(i.name) for i in model.graph.initializer}
         for node in model.graph.node:
             known |= {str(o) for o in node.output}
-        missing = sorted(
-            {n for call in self.calls for n in [*call.inputs, *call.outputs]} - known
-        )
+        missing = sorted(self.boundary_names() - known)
         if missing:
             raise RuntimeError(
-                f"Tensors recorded by versioned methods are missing from the model, "
-                f"optimization must be disabled: {missing[:10]}."
+                f"Tensors recorded by versioned methods are missing from the model: "
+                f"{missing[:10]}."
             )
 
     def make_rewriting(

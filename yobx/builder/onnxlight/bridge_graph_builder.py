@@ -248,7 +248,7 @@ def _remove_float_bounds_metadata(graph):
                 _remove_float_bounds_metadata(child)
 
 
-def _remove_output_identities(graph):
+def _remove_output_identities(graph, keep_names=()):
     """Removes terminal identities without changing exported output names."""
     output_names = {str(output.name) for output in graph.output}
     consumers = {}
@@ -267,6 +267,8 @@ def _remove_output_identities(graph):
             and len(node.output) == 1
             and str(node.output[0]) in output_names
             and str(node.input[0]) not in output_names
+            and str(node.input[0]) not in keep_names
+            and str(node.output[0]) not in keep_names
             and consumers.get(str(node.input[0]), 0) == 1
             and str(node.input[0]) in producers
             and str(producers[str(node.input[0])].op_type) != "Identity"
@@ -1415,7 +1417,7 @@ class OnnxLightGraphBuilder:
         """Returns the native builder's graph diagnostics."""
         return self._inner.to_string()
 
-    def _export_native(self, optimize, inline):
+    def _export_native(self, optimize, inline, keep_names=()):
         """Exports a native model and optional native rewrite statistics."""
         model = self._native_model()
         shapes = self.shapes_context
@@ -1462,12 +1464,15 @@ class OnnxLightGraphBuilder:
                 report=True,
                 folding_options=folding_options,
                 remove_unused=self.optimization_options.remove_unused,
+                keep_names=sorted(keep_names),
             )
-            if self.optimization_options.constant_folding:
-                builder.constant_fold(folding_options)
-            builder.remove_identity_nodes()
-            if self.optimization_options.remove_unused:
-                builder.remove_unused_nodes()
+            # These additional builder passes do not support protected names.
+            if not keep_names:
+                if self.optimization_options.constant_folding:
+                    builder.constant_fold(folding_options)
+                builder.remove_identity_nodes()
+                if self.optimization_options.remove_unused:
+                    builder.remove_unused_nodes()
         if builder is not self._inner:
             model = builder.to_onnx(ir_version=self.ir_version)
         elif optimize:
@@ -1506,7 +1511,7 @@ class OnnxLightGraphBuilder:
             inferred_shapes.apply_inferred_shapes_to_model(model)
         self._replace_model_annotations(model)
         _remove_float_bounds_metadata(model.graph)
-        _remove_output_identities(model.graph)
+        _remove_output_identities(model.graph, keep_names)
         _remove_execution_metadata(model.graph)
         for function in model.functions:
             _remove_execution_metadata(function)
@@ -1542,8 +1547,11 @@ class OnnxLightGraphBuilder:
         function_options=None,
         mask_outputs=None,
         as_graph_proto=False,
+        *,
+        keep_names: Iterable[str] = (),
     ):
-        """Exports an artifact after optional native GraphGraph optimization."""
+        """Exports an artifact, preserving any named tensor boundaries in *keep_names*."""
+        keep_names = frozenset(keep_names)
         if large_model and as_graph_proto:
             raise NotImplementedError("Large-model containers require a ModelProto export.")
         if function_options is not None and function_options.export_as_function:
@@ -1552,12 +1560,13 @@ class OnnxLightGraphBuilder:
                 or as_graph_proto
                 or return_optimize_report
                 or mask_outputs is not None
+                or keep_names
             ):
                 raise ValueError("Function export cannot be combined with model export options.")
             return self._function_artifact(function_options, optimize, inline)
         from ...container import ExportArtifact, ExportReport, ExtendedModelContainer
 
-        native_model, rewrites, native_report = self._export_native(optimize, inline)
+        native_model, rewrites, native_report = self._export_native(optimize, inline, keep_names)
         if mask_outputs is not None:
             outputs = list(native_model.graph.output)
             if len(mask_outputs) != len(outputs):

@@ -236,8 +236,8 @@ The builder methods having several versions are decorated with
 standard model is built, every outermost call to them is recorded with the
 tensors it consumes and returns; the alternative implementation is then called
 with the same arguments and replaces the nodes between these tensors, one edit
-per call. The standard model is not optimized in this mode because the
-optimizer could remove the recorded tensors.
+per call. When optimization is enabled, the standard model is optimized before
+replay, with the recorded tensors preserved as boundaries.
 For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
 arguments are ``quantization`` and ``contrib_ops``.

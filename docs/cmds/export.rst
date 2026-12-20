@@ -296,8 +296,9 @@ packed weights cannot reference the original floating-point bytes.
 * ``no``: standard ONNX operators only (``Attention`` for opset 23 or newer),
   the model runs with onnx-light;
 * ``both``: one file holding the standard model and, as the rewriting named
-  ``com.microsoft``, the changes producing the ``com.microsoft`` model; the
-  standard model is not optimized.
+  ``com.microsoft``, the changes producing the ``com.microsoft`` model.
+  Optimization of the standard model preserves the tensor boundaries needed
+  by the rewriting.
 
 .. code-block:: python
 
