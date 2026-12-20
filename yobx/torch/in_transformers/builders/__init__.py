@@ -113,7 +113,8 @@ def build_block_model(
         (onnxruntime operators such as ``MatMulNBits``, ``GroupQueryAttention``,
         ``RotaryEmbedding`` and ``SkipSimplifiedLayerNormalization``), False their
         standard version; ``"both"`` returns the standard model holding the
-        ``"com.microsoft"`` version as the rewriting named :data:`CONTRIB_REWRITING`
+        ``"com.microsoft"`` version as the rewriting named :data:`CONTRIB_REWRITING`.
+        Optimization of the standard model preserves the tensors delimiting each call.
     :param optimize: optimizes the graph
     :param inline: inlines local functions
     :param large_model: writes large weights to temporary storage during graph construction
@@ -204,16 +205,11 @@ def _build_block_artifact(
 ) -> ExportArtifact:
     block_builder.build()
     recorder = block_builder.version_recorder
-    keep_names = (
-        sorted({name for call in recorder.calls for name in (*call.inputs, *call.outputs)})
-        if recorder is not None
-        else ()
-    )
     artifact = block_builder.builder.to_onnx(
         optimize=optimize,
         inline=inline,
         return_optimize_report=return_optimize_report,
-        keep_names=keep_names,
+        keep_names=recorder.boundary_names() if recorder is not None else (),
     )
     proto = artifact.get_proto(include_weights=False)
     container = block_builder.weight_container

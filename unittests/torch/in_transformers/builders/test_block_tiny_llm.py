@@ -493,7 +493,13 @@ class TestBlockTinyLLM(ExtTestCase):
 
     @requires_onnxruntime()
     def test_contrib_ops_both_stores_rewriting(self):
+        for architecture in ("Qwen2ForCausalLM", "Qwen3ForCausalLM"):
+            with self.subTest(architecture=architecture):
+                self.check_contrib_ops_both_rewriting(architecture)
+
+    def check_contrib_ops_both_rewriting(self, architecture):
         import onnxruntime
+        import torch
         from onnx_light.onnx_core.optimization import apply_rewritings_to_model
         from yobx._command_lines_export import _print_node_type_distribution
         from yobx.container import make_generation_evaluator
@@ -503,8 +509,13 @@ class TestBlockTinyLLM(ExtTestCase):
             build_block_model,
         )
 
-        model = self.make_gqa_model("Qwen2ForCausalLM")
+        model = self.make_gqa_model(architecture)
         feed = self.prefill_feed(model.config, np.float32)
+        with torch.no_grad():
+            prefill = model(torch.from_numpy(feed["input_ids"]), use_cache=True)
+        expected = [prefill.logits.numpy()]
+        for layer in prefill.past_key_values.layers:
+            expected.extend([layer.keys.numpy(), layer.values.numpy()])
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint"
             model.save_pretrained(checkpoint)
@@ -525,11 +536,17 @@ class TestBlockTinyLLM(ExtTestCase):
                     )
                     self.assertIn("GroupQueryAttention", {n.op_type for n in contrib.graph.node})
                     # The standard model runs with onnx-light, the other one with onnxruntime.
-                    expected = self.make_session(standard).run(["logits"], feed)[0]
+                    standard_outputs = self.make_session(standard).run(None, feed)
                     got = onnxruntime.InferenceSession(
                         contrib.SerializeToString(), providers=["CPUExecutionProvider"]
-                    ).run(["logits"], feed)[0]
-                    np.testing.assert_allclose(got, expected, atol=1e-4, rtol=1e-3)
+                    ).run(None, feed)
+                    np.testing.assert_allclose(got[0], standard_outputs[0], atol=1e-4, rtol=1e-3)
+                    if quantization is None:
+                        for outputs in (standard_outputs, got):
+                            for actual, reference in zip(outputs, expected, strict=True):
+                                np.testing.assert_allclose(
+                                    actual, reference, atol=1e-5, rtol=1e-4
+                                )
                     tokens = make_generation_evaluator(standard).generate(feed, max_new_tokens=3)
                     rewritten = make_generation_evaluator(standard, rewriting=CONTRIB_REWRITING)
                     np.testing.assert_array_equal(
@@ -1342,24 +1359,15 @@ class TestBlockTinyLLM(ExtTestCase):
         self.assertEqual(call.inputs, ["x"])
         self.assertEqual(call.outputs, ["y"])
 
-    def test_follow_identities_renames_call_arguments(self):
-        from onnx_light.onnx import helper
-        from yobx.torch.in_transformers.builders.versions import VersionedCall, VersionRecorder
+    def test_unoptimized_block_stores_rewriting(self):
+        from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+        from yobx.torch.in_transformers.builders import CONTRIB_REWRITING, build_block_model
 
-        recorder = VersionRecorder(["com.microsoft"])
-        recorder.calls.append(
-            VersionedCall(None, ("a_tmp", ["a_tmp", 1]), {"k": ("a_tmp",)}, ["a_tmp"], ["b"])
-        )
-        nodes = [
-            helper.make_node("Relu", ["x"], ["a_tmp"]),
-            helper.make_node("Identity", ["a_tmp"], ["exported_a"]),
-        ]
-        graph = helper.make_graph([helper.make_node("Relu", ["x"], ["exported_a"])], "g", [], [])
-        recorder.follow_identities(nodes, helper.make_model(graph))
-        call = recorder.calls[0]
-        self.assertEqual(call.args, ("exported_a", ["exported_a", 1]))
-        self.assertEqual(call.kwargs, {"k": ("exported_a",)})
-        self.assertEqual(call.inputs, ["exported_a"])
+        model = self.make_gqa_model("Qwen2ForCausalLM")
+        artifact = build_block_model(model, target_opset=23, contrib_ops="both", optimize=False)
+        standard = artifact.get_proto()
+        contrib = apply_rewritings_to_model(standard, standard.rewritings[CONTRIB_REWRITING])
+        self.assertIn("GroupQueryAttention", {node.op_type for node in contrib.graph.node})
 
     @requires_cuda()
     def test_contrib_ops_block_cuda_model(self):

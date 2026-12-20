@@ -228,6 +228,23 @@ class TestOnnxLightGraphBuilder(unittest.TestCase):
                         op_types, ["Identity"] if remove_unused else ["Abs", "Identity"]
                     )
 
+    def test_optimize_keeps_named_boundaries(self):
+        builder = self.make_builder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2, 3))
+        builder.op.Identity("X", outputs=["unused_relay"])
+        builder.op.Abs("X", outputs=["relay"])
+        builder.op.Identity("relay", outputs=["Y"])
+        builder.op.Neg("X", outputs=["unused"])
+        builder.make_tensor_output("Y")
+
+        model = builder.to_onnx(keep_names={"relay", "unused_relay"}).get_proto()
+        self.assertEqual([o.name for o in model.graph.output], ["Y"])
+        self.assertEqual(
+            {name for node in model.graph.node for name in node.output},
+            {"relay", "unused_relay", "Y"},
+        )
+        checker.check_model(model)
+
     def test_converter_metadata_and_scalar_initializers(self):
         builder = self.make_builder(18)
         builder.make_tensor_input("X", onnx.TensorProto.FLOAT, ("batch", 4), device=-1)

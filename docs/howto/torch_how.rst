@@ -236,8 +236,9 @@ The builder methods having several versions are decorated with
 standard model is built, every outermost call to them is recorded with the
 tensors it consumes and returns; the alternative implementation is then called
 with the same arguments and replaces the nodes between these tensors, one edit
-per call. The optimizer preserves the recorded tensors before the rewriting
-is built. :func:`yobx.container.make_generation_evaluator` selects a variant
+per call. When optimization is enabled, the standard model is optimized before
+replay, with the recorded tensors preserved as boundaries.
+:func:`yobx.container.make_generation_evaluator` selects a variant
 for cached generation.
 For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding

@@ -161,26 +161,6 @@ def _tensor_names(value: Any) -> Iterator[str]:
             yield from _tensor_names(getattr(value, field.name))
 
 
-def _rename_tensors(value: Any, aliases: Dict[str, str]) -> Any:
-    """Returns *value* with the strings renamed by *aliases*, see :func:`_tensor_names`."""
-    if isinstance(value, str):
-        return aliases.get(value, value)
-    if isinstance(value, tuple):
-        return tuple(_rename_tensors(item, aliases) for item in value)
-    if isinstance(value, list):
-        return [_rename_tensors(item, aliases) for item in value]
-    if isinstance(value, dict):
-        return {key: _rename_tensors(item, aliases) for key, item in value.items()}
-    if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        changes = {
-            field.name: _rename_tensors(getattr(value, field.name), aliases)
-            for field in dataclasses.fields(value)
-            if field.init
-        }
-        return dataclasses.replace(value, **changes)
-    return value
-
-
 class VersionRecorder:
     """
     Memorizes the calls to :class:`VersionedMethod` while the standard model
@@ -194,27 +174,9 @@ class VersionRecorder:
         self.calls: List[VersionedCall] = []
         self.depth = 0
 
-    def follow_identities(self, nodes: List[NodeProto], model: ModelProto):
-        """
-        Renames the recorded tensors removed by the export of the standard model,
-        an ``Identity`` node producing a graph output is replaced by renaming its input.
-
-        :param nodes: nodes of the builder before the export
-        :param model: exported model
-        """
-        known = {str(o) for node in model.graph.node for o in node.output}
-        aliases = {
-            str(node.input[0]): str(node.output[0])
-            for node in nodes
-            if node.op_type == "Identity"
-            and str(node.input[0]) not in known
-            and str(node.output[0]) in known
-        }
-        for call in self.calls:
-            call.inputs = [aliases.get(n, n) for n in call.inputs]
-            call.outputs = [aliases.get(n, n) for n in call.outputs]
-            call.args = _rename_tensors(call.args, aliases)
-            call.kwargs = _rename_tensors(call.kwargs, aliases)
+    def boundary_names(self) -> set[str]:
+        """Returns the tensor names consumed or returned by the recorded calls."""
+        return {name for call in self.calls for name in (*call.inputs, *call.outputs)}
 
     def check_outputs(self, model: ModelProto):
         """Raises an exception if a recorded tensor is missing from *model*."""
@@ -222,13 +184,11 @@ class VersionRecorder:
         known |= {str(i.name) for i in model.graph.initializer}
         for node in model.graph.node:
             known |= {str(o) for o in node.output}
-        missing = sorted(
-            {n for call in self.calls for n in [*call.inputs, *call.outputs]} - known
-        )
+        missing = sorted(self.boundary_names() - known)
         if missing:
             raise RuntimeError(
-                f"Tensors recorded by versioned methods are missing from the model, "
-                f"expected preserved rewriting boundaries: {missing[:10]}."
+                f"Rewriting boundaries recorded by versioned methods are missing "
+                f"from the model: {missing[:10]}."
             )
 
     def make_rewriting(

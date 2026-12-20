@@ -297,7 +297,8 @@ packed weights cannot reference the original floating-point bytes.
   the model runs with onnx-light;
 * ``both``: one file holding the standard model and, as the rewriting named
   ``com.microsoft``, the changes producing the ``com.microsoft`` model.
-  Optimization preserves the tensor boundaries needed by the rewriting.
+  Optimization of the standard model preserves the tensor boundaries needed
+  by the rewriting.
 
 Use :func:`yobx.container.make_generation_evaluator` to select the decoder
 variant from the same file. The ``com.microsoft`` variant executes model steps

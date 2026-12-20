@@ -162,11 +162,12 @@ class BlockBuilder:
     def initializer(self, name: str, value: torch.Tensor) -> str:
         """
         Adds a weight as an initializer and returns its name. While another
-        version is built (:attr:`replaying`), it returns the initializer created
-        with the same *name* for the standard version so that all versions share it.
+        version is built (:attr:`replaying`), it reuses the tensor created for the
+        standard version if optimization kept it.
         """
-        if self.replaying and name in self._initializers:
-            return self._initializers[name]
+        if self.replaying and (existing := self._initializers.get(name)) is not None:
+            if self.builder.has_name(existing):
+                return existing
         result = self._make_initializer(name, value)
         if not self.replaying:
             self._initializers[name] = result

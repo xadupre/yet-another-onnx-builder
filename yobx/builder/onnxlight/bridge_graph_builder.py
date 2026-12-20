@@ -1464,8 +1464,9 @@ class OnnxLightGraphBuilder:
                 report=True,
                 folding_options=folding_options,
                 remove_unused=self.optimization_options.remove_unused,
-                keep_names=keep_names,
+                keep_names=sorted(keep_names),
             )
+            # These additional builder passes do not support protected names.
             if not keep_names:
                 if self.optimization_options.constant_folding:
                     builder.constant_fold(folding_options)
@@ -1546,12 +1547,13 @@ class OnnxLightGraphBuilder:
         function_options=None,
         mask_outputs=None,
         as_graph_proto=False,
-        keep_names=(),
+        keep_names: Iterable[str] = (),
     ):
         """Exports an artifact after optional native GraphGraph optimization.
 
         ``keep_names`` preserves named tensor boundaries without adding graph outputs.
         """
+        keep_names = frozenset(keep_names)
         if large_model and as_graph_proto:
             raise NotImplementedError("Large-model containers require a ModelProto export.")
         if function_options is not None and function_options.export_as_function:
@@ -1560,6 +1562,7 @@ class OnnxLightGraphBuilder:
                 or as_graph_proto
                 or return_optimize_report
                 or mask_outputs is not None
+                or keep_names
             ):
                 raise ValueError("Function export cannot be combined with model export options.")
             return self._function_artifact(function_options, optimize, inline)
