@@ -4,9 +4,12 @@ Checks the ``block`` strategy on a tiny random
 """
 
 import copy
+import tempfile
 import unittest
+from pathlib import Path
 
 import numpy as np
+from onnx_light import onnx
 
 from yobx.ext_test_case import ExtTestCase, requires_onnx_light, requires_transformers
 
@@ -202,8 +205,11 @@ class TestBlockWhisper(ExtTestCase):
 
     def test_whisper_onnx_light_generate(self):
         import torch
+        from onnx_light.onnx_py._onnxpykernels import runtime
         from transformers import GenerationConfig
         from transformers.generation import GenerationMixin
+        from yobx.container import ExportArtifact
+        from yobx.torch.in_transformers.builders import build_block_model
 
         model = _make_model()
         config = model.config
@@ -212,18 +218,48 @@ class TestBlockWhisper(ExtTestCase):
             .standard_normal((1, config.num_mel_bins, 2 * config.max_source_positions))
             .astype(np.float32)
         )
-        encoded = self.run_encoder(model, features)
-        decoder = self.export(model, "decoder")
-        self.assertEqual(len(decoder.graph.persistent_bindings), 2 * config.decoder_layers)
         prompt = np.array([[1, 3, 4]], dtype=np.int64)
-        tokens = self.make_session(decoder).generate(
-            {
-                "input_ids": prompt,
-                **self.empty_cache(model, 1, np.float32),
-                **{k: v for k, v in encoded.items() if k.startswith("cross_key_values")},
-            },
-            max_new_tokens=6,
-        )
+        feeds = {
+            "input_ids": prompt,
+            "input_features": features,
+            **self.empty_cache(model, 1, np.float32),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "whisper.pipeline"
+            build_block_model(
+                model, contrib_ops=False, large_model=True, external_threshold=16, filename=path
+            )
+            unloaded = ExportArtifact.load(path, load_large_initializers=False).get_pipeline(
+                include_weights=False
+            )
+            for stage in (unloaded.encoder, unloaded.prefill):
+                self.assertTrue(any(t.external_data for t in stage.graph.initializer))
+            pipeline = ExportArtifact.load(path).get_pipeline()
+            self.assertTrue(pipeline.HasField("encoder"))
+            self.assertEqual(
+                len(pipeline.prefill.graph.persistent_bindings), 2 * config.decoder_layers
+            )
+            self.assertEqual(
+                {p.name for p in path.parent.iterdir() if p.suffix == ".onnx"}, set()
+            )
+            for stage in (pipeline.encoder, pipeline.prefill):
+                self.assertFalse(any(t.external_data for t in stage.graph.initializer))
+            context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(18)))
+            options = runtime.GenerationOptions()
+            options.max_new_tokens = 6
+            options.eos_token_ids = []
+            tokens = np.from_dlpack(
+                runtime.LoadedRuntimePipeline(str(path), context).generate(
+                    context, feeds, options
+                )
+            )
+            artifact = build_block_model(model, contrib_ops=False)
+            encoder = artifact.pipeline.encoder.get_proto()
+            encoder.graph.output[1].type.tensor_type.elem_type = onnx.TensorProto.INT64
+            invalid = Path(folder) / "invalid.pipeline"
+            with self.assertRaisesRegex(ValueError, "encoder"):
+                artifact.save(invalid)
+            self.assertFalse(invalid.exists())
         with torch.no_grad():
             expected = GenerationMixin.generate(
                 model,
@@ -290,12 +326,10 @@ class TestBlockWhisper(ExtTestCase):
             ).logits
         np.testing.assert_allclose(expected.numpy(), logits, atol=1e-4, rtol=1e-3)
 
-    def test_whisper_requires_component(self):
+    def test_whisper_rejects_unknown_component(self):
         from yobx.torch.in_transformers.builders import build_block_model
 
         model = _make_model()
-        with self.assertRaisesRegex(ValueError, "requires a component in"):
-            build_block_model(model)
         with self.assertRaisesRegex(ValueError, "requires a component in"):
             build_block_model(model, component="audio")
 

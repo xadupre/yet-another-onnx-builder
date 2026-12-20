@@ -1,8 +1,7 @@
 """
 Mirrors ``mbext/tests/fast/test_random_tiny_llm.py`` for the ``block`` strategy.
 
-The ONNX model is always evaluated with onnx-light (discrepancies and
-``generate``), never with onnxruntime. ``provider`` is the device holding the
+The standard ONNX model is evaluated with onnx-light. ``provider`` is the device holding the
 PyTorch model, its weights and the reference outputs; onnx-light-cuda does not
 implement the kernels the graph needs yet, so onnx-light runs it on CPU.
 ``onnx_light_cpu`` is never used: quantized models call the local function
@@ -19,8 +18,8 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+from onnx_light import onnx
 
-from yobx.container import load_pipeline_stage
 from yobx.ext_test_case import (
     ExtTestCase,
     requires_cuda,
@@ -160,7 +159,6 @@ class TestBlockTinyLLM(ExtTestCase):
 
     def test_block_checkpoint_reuses_safetensors_files(self):
         import torch
-        from onnx_light import onnx
         from onnx_light.onnx import checker, numpy_helper
         from safetensors.torch import load_file
         from transformers import LlamaConfig, LlamaForCausalLM
@@ -217,7 +215,7 @@ class TestBlockTinyLLM(ExtTestCase):
                     if t.data_location == onnx.TensorProto.EXTERNAL
                 ]
                 self.assertTrue(external)
-                loaded = load_pipeline_stage(path)
+                loaded = onnx.load(path, load_external_data=True).prefill
                 checker.check_model(loaded)
                 if quantization is None:
                     self.assertFalse(os.path.exists(path + ".data"))
@@ -298,7 +296,7 @@ class TestBlockTinyLLM(ExtTestCase):
             build_block_checkpoint(checkpoint, path, contrib_ops=False)
             for proto in (
                 build_block_model(model, contrib_ops=False).get_proto(),
-                load_pipeline_stage(path),
+                onnx.load(path, load_external_data=True).prefill,
             ):
                 logits, key, value = self.make_session(proto).run(None, feed)
                 np.testing.assert_allclose(logits, expected.logits.numpy(), atol=1e-5, rtol=1e-4)
@@ -351,7 +349,7 @@ class TestBlockTinyLLM(ExtTestCase):
             build_block_checkpoint(checkpoint, path, contrib_ops=False)
             for proto in (
                 build_block_model(model, contrib_ops=False).get_proto(),
-                load_pipeline_stage(path),
+                onnx.load(path, load_external_data=True).prefill,
             ):
                 logits, *present = self.make_session(proto).run(None, feed)
                 np.testing.assert_allclose(logits, expected.logits.numpy(), atol=1e-5, rtol=1e-4)
@@ -398,6 +396,36 @@ class TestBlockTinyLLM(ExtTestCase):
         )
         torch.manual_seed(0)
         return getattr(transformers, cls_name)(config).eval()
+
+    def test_qwen2_tiled_attention_fusion_and_diff(self):
+        from onnx_light.onnx_core.optimization import (
+            apply_rewritings_to_model,
+            diff_models,
+            optimize_model,
+        )
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = self.make_gqa_model("Qwen2ForCausalLM")
+        # Build the opset-22 decomposition, then let the optimizer fuse it at
+        # opset 23 rather than testing the block builder's direct Attention path.
+        tiled = build_block_model(
+            model, target_opset=22, contrib_ops=False, optimize=False
+        ).get_proto()
+        next(opset for opset in tiled.opset_import if not opset.domain).version = 23
+        self.assertIn("Tile", {node.op_type for node in tiled.graph.node})
+        fused = optimize_model(tiled)
+        ops = [node.op_type for node in fused.graph.node]
+        self.assertEqual(ops.count("Attention"), model.config.num_hidden_layers)
+        self.assertNotIn("Tile", ops)
+        self.assertNotIn("Softmax", ops)
+        self.assertGreater(len(tiled.graph.value_info), 0)
+        self.assertGreater(len(fused.graph.value_info), 0)
+        replayed = apply_rewritings_to_model(tiled, diff_models(tiled, fused))
+        feed = self.prefill_feed(model.config, np.float32)
+        expected = self.make_session(tiled).run(None, feed)
+        for proto in (fused, replayed):
+            for got, want in zip(self.make_session(proto).run(None, feed), expected, strict=True):
+                np.testing.assert_allclose(got, want, atol=1e-5, rtol=1e-4)
 
     def prefill_feed(self, config, dtype):
         """Returns the inputs of a five-token prefill with an empty cache."""
@@ -468,6 +496,7 @@ class TestBlockTinyLLM(ExtTestCase):
         import onnxruntime
         from onnx_light.onnx_core.optimization import apply_rewritings_to_model
         from yobx._command_lines_export import _print_node_type_distribution
+        from yobx.container import make_generation_evaluator
         from yobx.torch.in_transformers.builders import (
             CONTRIB_REWRITING,
             build_block_checkpoint,
@@ -489,7 +518,7 @@ class TestBlockTinyLLM(ExtTestCase):
                         quantization=quantization,
                         contrib_ops="both",
                     )
-                    standard = load_pipeline_stage(path)
+                    standard = onnx.load(path, load_external_data=True).prefill
                     self.assertNotIn("com.microsoft", {n.domain for n in standard.graph.node})
                     contrib = apply_rewritings_to_model(
                         standard, standard.rewritings[CONTRIB_REWRITING]
@@ -501,23 +530,27 @@ class TestBlockTinyLLM(ExtTestCase):
                         contrib.SerializeToString(), providers=["CPUExecutionProvider"]
                     ).run(["logits"], feed)[0]
                     np.testing.assert_allclose(got, expected, atol=1e-4, rtol=1e-3)
+                    tokens = make_generation_evaluator(standard).generate(feed, max_new_tokens=3)
+                    rewritten = make_generation_evaluator(standard, rewriting=CONTRIB_REWRITING)
+                    np.testing.assert_array_equal(
+                        rewritten.generate(feed, max_new_tokens=3), tokens
+                    )
                     stdout = io.StringIO()
                     with contextlib.redirect_stdout(stdout):
                         _print_node_type_distribution(str(path))
                     self.assertIn("with rewriting 'com.microsoft'", stdout.getvalue())
                     self.assertIn("com.microsoft.GroupQueryAttention: 2", stdout.getvalue())
             # Every edit replaces one recorded call, the last one removes unused nodes.
-            plan = (
-                build_block_model(
-                    model,
-                    target_opset=23,
-                    contrib_ops="both",
-                    large_model=True,
-                    external_threshold=16,
-                )
-                .get_proto(include_weights=False)
-                .rewritings[CONTRIB_REWRITING]
+            artifact = build_block_model(
+                model,
+                target_opset=23,
+                contrib_ops="both",
+                large_model=True,
+                external_threshold=16,
+                return_optimize_report=True,
             )
+            self.assertGreater(artifact.report.extra["rewrites"], 0)
+            plan = artifact.get_proto(include_weights=False).rewritings[CONTRIB_REWRITING]
             self.assertEqual(
                 [str(edit.pattern_name) for edit in plan.rewrites],
                 ["rms_norm"]
@@ -550,7 +583,6 @@ class TestBlockTinyLLM(ExtTestCase):
         import subprocess
         import sys
         import torch
-        from onnx_light import onnx
         from transformers import Qwen3Config, Qwen3ForCausalLM
 
         config = Qwen3Config(
@@ -765,7 +797,6 @@ class TestBlockTinyLLM(ExtTestCase):
 
     def test_external_weights_during_block_export(self):
         import torch
-        from onnx_light import onnx
         from transformers import LlamaConfig, LlamaForCausalLM
         from yobx.torch import ExportOptions, to_onnx
 
@@ -817,7 +848,10 @@ class TestBlockTinyLLM(ExtTestCase):
                     onnx.load(path, load_external_data=False).prefill.graph.persistent_bindings
                 )
                 self.assertTrue(os.path.isfile(os.path.join(folder, "config.json")))
-                for proto in (artifact.get_proto(), load_pipeline_stage(path)):
+                for proto in (
+                    artifact.get_proto(),
+                    onnx.load(path, load_external_data=True).prefill,
+                ):
                     actual = self.make_session(proto).run(None, feed)
                     self.assertEqual(len(expected), len(actual))
                     for a, b in zip(expected, actual):
@@ -985,7 +1019,6 @@ class TestBlockTinyLLM(ExtTestCase):
     def test_tiny_llm_fp32_cpu_onnx_light_generate(self):
         """Saves the model with external weights, reloads it and generates with a padded batch."""
         import torch
-        from onnx_light import onnx
         from onnx_light.onnx_py._onnxpykernels import runtime
         from transformers import AutoModelForCausalLM
 
@@ -1002,7 +1035,7 @@ class TestBlockTinyLLM(ExtTestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "model.pipeline")
             self.export(model, "fp32", "cpu", filename=path)
-            proto = load_pipeline_stage(path)
+            proto = onnx.load(path, load_external_data=True).prefill
             pipeline = onnx.load(path, load_external_data=False)
             self.assertEqual(list(pipeline.eos_token_ids), [config.eos_token_id])
             opset = {o.domain: o.version for o in pipeline.prefill.opset_import}[""]
