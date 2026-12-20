@@ -145,9 +145,9 @@ class SklearnOnnxLightGraphBuilder(OnnxLightGraphBuilder):
             _label_nodes(artifact.proto.node, self._initializer_sources, self._root_converter)
         return artifact
 
-    def _export_native(self, optimize, inline):
+    def _export_native(self, optimize, inline, keep_names=()):
         original_model = self._native_model()
-        model, rewrites, report = super()._export_native(optimize, inline)
+        model, rewrites, report = super()._export_native(optimize, inline, keep_names=keep_names)
         if self._root_converter is None:
             return model, rewrites, report
 

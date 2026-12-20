@@ -1,6 +1,7 @@
 import unittest
 
 import numpy as np
+from onnx_light import onnx
 from sklearn.tree import DecisionTreeRegressor
 
 from yobx.sklearn import ConvertOptions, SklearnOnnxLightGraphBuilder, to_onnx
@@ -14,6 +15,19 @@ class TestSklearnOnnxLightGraphBuilder(unittest.TestCase):
         self.assertNotEqual(
             builder.unique_function_name("function"), builder.unique_function_name("function")
         )
+
+    def test_native_export_preserves_named_boundary(self):
+        builder = SklearnOnnxLightGraphBuilder(18)
+        builder.make_tensor_input("X", onnx.TensorProto.FLOAT, (2,))
+        with builder.converter_scope(self.test_native_export_preserves_named_boundary, self):
+            builder.op.Relu("X", outputs=["boundary"])
+            builder.op.Identity("boundary", outputs=["Y"])
+        builder.make_tensor_output("Y")
+
+        model = builder.to_onnx(optimize=True, keep_names=("boundary",)).proto
+        self.assertEqual(["Y"], [str(output.name) for output in model.graph.output])
+        boundary = next(node for node in model.graph.node if "boundary" in node.output)
+        self.assertIn("converter", [str(prop.key) for prop in boundary.metadata_props])
 
     def test_function_child_preserves_conversion_options(self):
         x = np.arange(20, dtype=np.float32).reshape(10, 2)
