@@ -55,12 +55,16 @@ through multiple exporters and reports which ones succeed.
 are covered by the op-db export tests, distinguishing between ops with a
 working converter, known failures, and ops missing a converter.
 
+:ref:`l-block-builder-coverage` lists the registered Transformers architectures,
+their graph components, and the Hugging Face model IDs covered by block export tests.
+
 .. toctree::
    :maxdepth: 1
    :hidden:
 
    sklearn/supported_converters
    sql/coverage
+   torch/block_builder
    torch/case_coverage
    torch/op_coverage
    torch/supported_aten_functions
