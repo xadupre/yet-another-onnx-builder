@@ -29,8 +29,8 @@ class TestNativeWheelSelection(unittest.TestCase):
     def test_default_version(self):
         """Keeps the wheel installer aligned with the minimum supported release."""
         requirement = self.read_requirement()
-        self.assertEqual(str(requirement), "onnx-light>=0.2.15")
-        self.assertEqual(self.release_version(requirement), "0.2.15")
+        self.assertEqual(str(requirement), "onnx-light>=0.2.16")
+        self.assertEqual(self.release_version(requirement), "0.2.16")
         with tempfile.TemporaryDirectory() as directory:
             project_path = pathlib.Path(directory) / "pyproject.toml"
             for constraint in (">=1.2.3", "==2.3.4", ">=3.4.5,<4"):
@@ -73,7 +73,7 @@ class TestNativeWheelSelection(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             metadata = pathlib.Path(directory) / "onnx_light-1.0.dist-info"
             metadata.mkdir()
-            for version, succeeds in (("0.2.14", False), ("0.2.15", True), ("0.2.16", True)):
+            for version, succeeds in (("0.2.15", False), ("0.2.16", True), ("0.2.17", True)):
                 with self.subTest(version=version):
                     (metadata / "METADATA").write_text(
                         f"Metadata-Version: 2.1\nName: onnx-light\nVersion: {version}\n",

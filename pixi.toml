@@ -23,13 +23,13 @@ setuptools = ">=84.2.1"
 
 # onnx-light publishes the full native wheels on GitHub Releases, not PyPI.
 [target.linux-64.pypi-dependencies]
-onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=0af75f2d1ef2d9af3aa6db8fb55be11b077f217f3a908b9630f586e92ec26e9d" }
+onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=488dde7764a46bca1a55ff23dfb3e924b0fd21d7e6d6b9ec97a92065e20e1c73" }
 
 [target.osx-arm64.pypi-dependencies]
-onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-macosx_13_0_universal2.whl#sha256=aa2ab287659c052bc54305e8d7274c41eb7c2876e6fcd7db2474ca5d47840cc3" }
+onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-macosx_13_0_universal2.whl#sha256=cea8d8d1dd5c1c107376f7f5cd4e57136152393dab4b3e5ab0f584f1d4da9aa1" }
 
 [target.win-64.pypi-dependencies]
-onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-win_amd64.whl#sha256=9b6ca68040f0caf2369b6b2c233d18147f374fa2ff8cca109bed6a5fef460a02" }
+onnx-light = { url = "https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-win_amd64.whl#sha256=8ee936dee9e7a0f0e93404b23f6af47ae356455259d0d62332cc1f9b59c7f252" }
 
 [feature.dev.pypi-dependencies]
 black = "==26.10.1"
