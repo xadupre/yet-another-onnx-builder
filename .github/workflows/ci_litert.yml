@@ -53,6 +53,9 @@ jobs:
       - name: Run targeted litert tests
         run: pytest --durations=10 unittests/litert
 
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+
   litert_tests:
     name: litert (ubuntu-latest, py3.12)
     needs: litert_targeted_tests
@@ -96,3 +99,6 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: coverage.xml
           flags: litert
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}

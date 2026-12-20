@@ -117,6 +117,9 @@ jobs:
         run: |
           pytest --durations=10 unittests/builder/${{ needs.detect_builder_subfolder.outputs.subfolder }}
 
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+
   no_torch_tests:
     name: core (${{ matrix.os }}, py${{ matrix.python-version }})
     needs: core_targeted_tests
@@ -175,3 +178,8 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           flags: tensorflow
+
+      - uses: ./.github/actions/upload-test-report
+        if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+        with:
+          suffix: -${{ matrix.os }}-py${{ matrix.python-version }}

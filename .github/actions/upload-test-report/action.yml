@@ -1,0 +1,14 @@
+name: Upload CSV test report
+description: Uploads the pytest precision report when it exists.
+inputs:
+  suffix:
+    description: Optional suffix identifying a matrix job variant.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/upload-artifact@v7
+      with:
+        name: precision-report-${{ github.workflow }}-${{ github.job }}${{ inputs.suffix }}-attempt-${{ github.run_attempt }}
+        path: precision_report.csv
+        if-no-files-found: ignore

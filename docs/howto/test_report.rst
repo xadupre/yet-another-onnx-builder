@@ -41,6 +41,10 @@ a new path to start a new report, including when switching from an older
 report without the ``block-contrib-ops`` column. Use a ``.md`` filename to
 write a Markdown table instead of CSV.
 
+When a GitHub Actions pytest job generates ``precision_report.csv``, download
+it from the workflow run's **Artifacts** section. Reports are uploaded even
+when tests fail; jobs that do not generate a report have no report artifact.
+
 .. code-block:: bash
 
     # default file precision_report.csv
