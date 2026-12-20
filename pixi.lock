@@ -47,7 +47,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/pip-26.3.1-pyh145f28c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.13-9_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=0af75f2d1ef2d9af3aa6db8fb55be11b077f217f3a908b9630f586e92ec26e9d
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=488dde7764a46bca1a55ff23dfb3e924b0fd21d7e6d6b9ec97a92065e20e1c73
       - pypi: https://files.pythonhosted.org/packages/40/d6/68dd5a83914bbcaf32b3165993f7955979916708cb0156d1e28231e18803/numpy-2.5.5-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/41/48/6450ed9243315322bbc19ac57b9b70d66a20bf1d38d124c96bc4bf6af9ea/scipy-1.18.1-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
       - pypi: https://files.pythonhosted.org/packages/75/4d/b7a3fe939b2401acba4492e7b19881c001cc3de7a2e500147cb7832b880c/protobuf-7.37.1-cp310-abi3-manylinux2014_x86_64.whl
@@ -76,7 +76,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.13.18-h7ab1b9b_101_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/readline-8.3-hf868849_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-macosx_13_0_universal2.whl#sha256=aa2ab287659c052bc54305e8d7274c41eb7c2876e6fcd7db2474ca5d47840cc3
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-macosx_13_0_universal2.whl#sha256=cea8d8d1dd5c1c107376f7f5cd4e57136152393dab4b3e5ab0f584f1d4da9aa1
       - pypi: https://files.pythonhosted.org/packages/03/bd/a1a721ab8da5632c811caf56b7735646a440eddbbf6e57817ae1a900c9c9/numpy-2.5.5-cp313-cp313-macosx_14_0_arm64.whl
       - pypi: https://files.pythonhosted.org/packages/38/64/e435533e50e407cd7f8cb9570f824c3e0e40463715cc6f4bfccf81632107/ml_dtypes-0.7.0-cp313-cp313-macosx_10_13_universal2.whl
       - pypi: https://files.pythonhosted.org/packages/9a/d7/21d890274f75ea37a8209d5519e72da3da90302e3b9fb8397a0918386a62/scipy-1.18.1-cp313-cp313-macosx_14_0_arm64.whl
@@ -107,7 +107,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/vc-14.5-h17caf24_46.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.52.37029-h0e191be_46.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_46.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-win_amd64.whl#sha256=9b6ca68040f0caf2369b6b2c233d18147f374fa2ff8cca109bed6a5fef460a02
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-win_amd64.whl#sha256=8ee936dee9e7a0f0e93404b23f6af47ae356455259d0d62332cc1f9b59c7f252
       - pypi: https://files.pythonhosted.org/packages/05/57/f26eb770c89dd56fe29d6f4458c1c8e496afde034fe74fda403183f11dbc/ml_dtypes-0.7.0-cp313-cp313-win_amd64.whl
       - pypi: https://files.pythonhosted.org/packages/42/58/ad17a11e101083565f338e9d21aa31bff4a10a81cbfec25f3dc6153bee11/protobuf-7.37.1-cp310-abi3-win_amd64.whl
       - pypi: https://files.pythonhosted.org/packages/45/74/bb9161943fb65caf24e4bb04c788f5c7815e6cb78ac595e7f46781033c82/numpy-2.5.5-cp313-cp313-win_amd64.whl
@@ -148,7 +148,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/pip-26.3.1-pyh145f28c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.13-9_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=0af75f2d1ef2d9af3aa6db8fb55be11b077f217f3a908b9630f586e92ec26e9d
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=488dde7764a46bca1a55ff23dfb3e924b0fd21d7e6d6b9ec97a92065e20e1c73
       - pypi: https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/23/64/bba465299b37448b4c1b84c7a04178399ac22d47b3dc5db1874fe55a2bd3/pytest_subtests-0.15.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/2f/a9/52b89563d154433d79b51ed1eb4842bf7334cb2696891a7fe135618853d7/python_dateutil-4.0.0-py3-none-any.whl
@@ -207,7 +207,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.13.18-h7ab1b9b_101_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/readline-8.3-hf868849_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-macosx_13_0_universal2.whl#sha256=aa2ab287659c052bc54305e8d7274c41eb7c2876e6fcd7db2474ca5d47840cc3
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-macosx_13_0_universal2.whl#sha256=cea8d8d1dd5c1c107376f7f5cd4e57136152393dab4b3e5ab0f584f1d4da9aa1
       - pypi: https://files.pythonhosted.org/packages/03/bd/a1a721ab8da5632c811caf56b7735646a440eddbbf6e57817ae1a900c9c9/numpy-2.5.5-cp313-cp313-macosx_14_0_arm64.whl
       - pypi: https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/23/64/bba465299b37448b4c1b84c7a04178399ac22d47b3dc5db1874fe55a2bd3/pytest_subtests-0.15.0-py3-none-any.whl
@@ -268,7 +268,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/vc-14.5-h17caf24_46.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.52.37029-h0e191be_46.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_46.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-win_amd64.whl#sha256=9b6ca68040f0caf2369b6b2c233d18147f374fa2ff8cca109bed6a5fef460a02
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-win_amd64.whl#sha256=8ee936dee9e7a0f0e93404b23f6af47ae356455259d0d62332cc1f9b59c7f252
       - pypi: https://files.pythonhosted.org/packages/03/5e/5d53fea63184b75c8feac06df4c6ac13b63df5210fbcd1dbc73a99e4e726/pyyaml-6.0.5-cp313-cp313-win_amd64.whl
       - pypi: https://files.pythonhosted.org/packages/05/57/f26eb770c89dd56fe29d6f4458c1c8e496afde034fe74fda403183f11dbc/ml_dtypes-0.7.0-cp313-cp313-win_amd64.whl
       - pypi: https://files.pythonhosted.org/packages/0a/66/9a06c2227fedfd4919f0eaaa8b94377d9730882a7e4f95823c9a331ab5e1/tzdata-2026.6-py2.py3-none-any.whl
@@ -340,7 +340,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/noarch/pip-26.3.1-pyh145f28c_0.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/python_abi-3.13-9_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=0af75f2d1ef2d9af3aa6db8fb55be11b077f217f3a908b9630f586e92ec26e9d
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=488dde7764a46bca1a55ff23dfb3e924b0fd21d7e6d6b9ec97a92065e20e1c73
       - pypi: https://files.pythonhosted.org/packages/00/d7/b6073ea61281ced62d52fdaef8ca68351cc08802a2f1dea72148f72c5318/onnx_ir-1.2.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/01/f9/575c8d760eae1fc99651b7cc5efd96ad5379ca4d6b53750b0fb4fe983f34/imagesize-2.0.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/04/54/6f679c435d28e0a568d8e8a7c0a93a09010818634c3c3907fc98d8983770/roman_numerals-4.1.0-py3-none-any.whl
@@ -444,7 +444,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/python-3.13.18-h7ab1b9b_101_cp313.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/readline-8.3-hf868849_2.conda
       - conda: https://conda.anaconda.org/conda-forge/osx-arm64/tk-8.6.13-hbeba79b_4.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-macosx_13_0_universal2.whl#sha256=aa2ab287659c052bc54305e8d7274c41eb7c2876e6fcd7db2474ca5d47840cc3
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-macosx_13_0_universal2.whl#sha256=cea8d8d1dd5c1c107376f7f5cd4e57136152393dab4b3e5ab0f584f1d4da9aa1
       - pypi: https://files.pythonhosted.org/packages/00/d7/b6073ea61281ced62d52fdaef8ca68351cc08802a2f1dea72148f72c5318/onnx_ir-1.2.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/01/f9/575c8d760eae1fc99651b7cc5efd96ad5379ca4d6b53750b0fb4fe983f34/imagesize-2.0.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/03/bd/a1a721ab8da5632c811caf56b7735646a440eddbbf6e57817ae1a900c9c9/numpy-2.5.5-cp313-cp313-macosx_14_0_arm64.whl
@@ -550,7 +550,7 @@ environments:
       - conda: https://conda.anaconda.org/conda-forge/win-64/vc-14.5-h17caf24_46.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/vc14_runtime-14.52.37029-h0e191be_46.conda
       - conda: https://conda.anaconda.org/conda-forge/win-64/vcomp14-14.52.37029-h54d7a3b_46.conda
-      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-win_amd64.whl#sha256=9b6ca68040f0caf2369b6b2c233d18147f374fa2ff8cca109bed6a5fef460a02
+      - pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-win_amd64.whl#sha256=8ee936dee9e7a0f0e93404b23f6af47ae356455259d0d62332cc1f9b59c7f252
       - pypi: https://files.pythonhosted.org/packages/00/d7/b6073ea61281ced62d52fdaef8ca68351cc08802a2f1dea72148f72c5318/onnx_ir-1.2.0-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/01/f9/575c8d760eae1fc99651b7cc5efd96ad5379ca4d6b53750b0fb4fe983f34/imagesize-2.0.1-py3-none-any.whl
       - pypi: https://files.pythonhosted.org/packages/03/5e/5d53fea63184b75c8feac06df4c6ac13b63df5210fbcd1dbc73a99e4e726/pyyaml-6.0.5-cp313-cp313-win_amd64.whl
@@ -1397,9 +1397,9 @@ packages:
     - vcomp14 >=14.52.37029
   size: 167036
   timestamp: 1796652449493
-- pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-macosx_13_0_universal2.whl#sha256=aa2ab287659c052bc54305e8d7274c41eb7c2876e6fcd7db2474ca5d47840cc3
+- pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-macosx_13_0_universal2.whl#sha256=cea8d8d1dd5c1c107376f7f5cd4e57136152393dab4b3e5ab0f584f1d4da9aa1
   name: onnx-light
-  version: 0.2.15
+  version: 0.2.16
   requires_dist:
   - numpy>=2.2
   - ml-dtypes>=0.5.0
@@ -1435,9 +1435,9 @@ packages:
   - sphinx-runpython ; extra == 'docs'
   - sphinxcontrib-mermaid ; extra == 'docs'
   requires_python: '>=3.12'
-- pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=0af75f2d1ef2d9af3aa6db8fb55be11b077f217f3a908b9630f586e92ec26e9d
+- pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl#sha256=488dde7764a46bca1a55ff23dfb3e924b0fd21d7e6d6b9ec97a92065e20e1c73
   name: onnx-light
-  version: 0.2.15
+  version: 0.2.16
   requires_dist:
   - numpy>=2.2
   - ml-dtypes>=0.5.0
@@ -1473,9 +1473,9 @@ packages:
   - sphinx-runpython ; extra == 'docs'
   - sphinxcontrib-mermaid ; extra == 'docs'
   requires_python: '>=3.12'
-- pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.15/onnx_light-0.2.15-cp313-cp313-win_amd64.whl#sha256=9b6ca68040f0caf2369b6b2c233d18147f374fa2ff8cca109bed6a5fef460a02
+- pypi: direct+https://github.com/xadupre/onnx-light/releases/download/0.2.16/onnx_light-0.2.16-cp313-cp313-win_amd64.whl#sha256=8ee936dee9e7a0f0e93404b23f6af47ae356455259d0d62332cc1f9b59c7f252
   name: onnx-light
-  version: 0.2.15
+  version: 0.2.16
   requires_dist:
   - numpy>=2.2
   - ml-dtypes>=0.5.0
