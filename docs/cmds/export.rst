@@ -295,10 +295,12 @@ packed weights cannot reference the original floating-point bytes.
   and ``MatMulNBits`` for quantized weights;
 * ``no``: standard ONNX operators only (``Attention`` for opset 23 or newer),
   the model runs with onnx-light;
-* ``both``: one file holding the standard model and, as the rewriting named
-  ``com.microsoft``, the changes producing the ``com.microsoft`` model.
+* ``both``: the pipeline's ``prefill`` stage holds the standard model and,
+  as the rewriting named ``com.microsoft``, the changes producing the
+  ``com.microsoft`` model.
   Optimization of the standard model preserves the tensor boundaries needed
-  by the rewriting.
+  by the rewriting. See :ref:`l-block-rewritings` for the design and a
+  complete export-to-generation example.
 
 Use :func:`yobx.container.make_generation_evaluator` to select the decoder
 variant from the same file. The ``com.microsoft`` variant executes model steps
