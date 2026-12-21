@@ -20,6 +20,7 @@ on basic examples.
    patches_idea
    patches_list
    input_observer
+   block_rewritings
 
 .. note::
     :func:`yobx.torch.interpreter.to_onnx` is **not** :func:`torch.onnx.export`.

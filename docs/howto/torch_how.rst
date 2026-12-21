@@ -172,9 +172,14 @@ full attention, default RoPE and SiLU.
     artifact = to_onnx(model.eval(), export_options=ExportOptions(strategy="block"))
     artifact.save("decoder.pipeline")
 
-A decoder is saved as an onnx-light ``PipelineProto`` (extension ``.pipeline``
-or ``.pipe-onnx``) holding ``config.json`` and ``generation_config.json`` in its
-metadata; both files are also copied next to it unless they already exist.
+.. _l-block-pipeline-config:
+
+The onnx-light ``PipelineProto`` (``.pipeline`` or ``.pipe-onnx``) stores
+``config.json`` and, if available, ``generation_config.json`` in
+``metadata_props``. The latter supplies the EOS and padding token IDs.
+Export writes missing copies beside the pipeline and raises ``ValueError``
+on conflicting JSON (ignoring ``transformers_version``), without overwriting
+existing files.
 
 Pass ``large_model=True`` to write weights to temporary disk storage as the
 graph is built and stream them into ``decoder.pipeline.data`` when saving. This
@@ -227,19 +232,14 @@ for Llama and Qwen decoders, ``GroupQueryAttention``, ``RotaryEmbedding`` and
 like onnxruntime-genai assumes. ``block_contrib_ops=False`` emits standard
 operators only, a local function replaces ``MatMulNBits`` and keeps
 dequantization scales in float32 to preserve small weights.
-``block_contrib_ops="both"`` returns the standard model and stores the changes
-producing the ``com.microsoft`` model as the rewriting named ``"com.microsoft"``
-(:data:`~yobx.torch.in_transformers.builders.CONTRIB_REWRITING`), which
-:func:`onnx_light.onnx_core.optimization.apply_rewritings_to_model` applies.
-The builder methods having several versions are decorated with
-:func:`~yobx.torch.in_transformers.builders.versions.versioned`. While the
-standard model is built, every outermost call to them is recorded with the
-tensors it consumes and returns; the alternative implementation is then called
-with the same arguments and replaces the nodes between these tensors, one edit
-per call. When optimization is enabled, the standard model is optimized before
-replay, with the recorded tensors preserved as boundaries.
+``block_contrib_ops="both"`` keeps the standard model and stores the changes
+producing the ``com.microsoft`` model as a rewriting in the pipeline's
+``prefill`` stage. The rewriting is named ``"com.microsoft"``
+(:data:`~yobx.torch.in_transformers.builders.CONTRIB_REWRITING`) and can be
+applied with :func:`onnx_light.onnx_core.optimization.apply_rewritings_to_model`.
 :func:`yobx.container.make_generation_evaluator` selects a variant
-for cached generation.
+for cached generation. See :ref:`l-block-rewritings` for the two-pass
+algorithm and an end-to-end generation example.
 For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
 arguments are ``quantization`` and ``contrib_ops``.
