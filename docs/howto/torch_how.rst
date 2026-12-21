@@ -174,15 +174,12 @@ full attention, default RoPE and SiLU.
 
 .. _l-block-pipeline-config:
 
-A decoder is saved as an onnx-light ``PipelineProto`` (extension ``.pipeline``
-or ``.pipe-onnx``). Its ``metadata_props`` store the JSON text under the keys
-``config.json`` and, when available, ``generation_config.json``. The latter
-also supplies the pipeline's end-of-sequence and padding token IDs.
-On save, missing configuration files are written next to the pipeline.
-Existing files are left untouched if their JSON matches (ignoring the
-``transformers_version`` field); a conflicting file raises ``ValueError``
-instead of being overwritten. Save to a different directory if it already
-contains another model's configuration.
+The onnx-light ``PipelineProto`` (``.pipeline`` or ``.pipe-onnx``) stores
+``config.json`` and, if available, ``generation_config.json`` in
+``metadata_props``. The latter supplies the EOS and padding token IDs.
+Export writes missing copies beside the pipeline and raises ``ValueError``
+on conflicting JSON (ignoring ``transformers_version``), without overwriting
+existing files.
 
 Pass ``large_model=True`` to write weights to temporary disk storage as the
 graph is built and stream them into ``decoder.pipeline.data`` when saving. This
