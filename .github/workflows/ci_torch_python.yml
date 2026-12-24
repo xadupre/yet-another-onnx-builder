@@ -116,7 +116,15 @@ jobs:
 
       - name: Run tests
         run: |
-          pytest -v --durations=10 --ignore=unittests/parity --ignore=unittests/sklearn --ignore=unittests/sql --ignore=unittests/tensorflow --ignore=unittests/torch/coverage
+          pytest -v --durations=10 ${{ (matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13') && '--cov=yobx --cov-report=xml' || '' }} --ignore=unittests/parity --ignore=unittests/sklearn --ignore=unittests/sql --ignore=unittests/tensorflow --ignore=unittests/torch/coverage
+
+      - name: Upload coverage to Codecov
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: torch
 
       - uses: ./.github/actions/upload-test-report
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}

@@ -2,3 +2,10 @@ coverage:
   status:
     project: off
     patch: off
+
+# Every CI workflow uploads a partial report under its own flag; Codecov merges
+# them per commit. Carryforward keeps a flag's last report when a job is skipped
+# or cancelled so the aggregated total does not drop.
+flag_management:
+  default_rules:
+    carryforward: true

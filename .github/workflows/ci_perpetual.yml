@@ -41,4 +41,12 @@ jobs:
       - name: Run perpetual sklearn tests
         run: |
           PYTHONWARNINGS="ignore::FutureWarning,ignore::RuntimeWarning" \
-            python -m unittest discover -s unittests/sklearn/_perpetual
+            python -m coverage run --source=yobx -m unittest discover -s unittests/sklearn/_perpetual
+          python -m coverage xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: perpetual

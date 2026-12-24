@@ -58,6 +58,7 @@ jobs:
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
           flags: op-db
 
       - uses: ./.github/actions/upload-test-report
