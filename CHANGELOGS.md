@@ -38,6 +38,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `Gemma3ForConditionalGeneration` as a pipeline with vision and decoder stages
   (export either stage with `block_component`); the vision graph returns the projected
   image embeddings that the decoder merges into the image tokens.
+- Added support for exporting `sktime` `MLPRegressor` models to ONNX.
+- Added locked Pixi environments, a core CI workflow and weekly dependency updates.
+- CI uploads the pytest CSV reports as optional artifacts and aggregates the coverage
+  of all CI jobs.
+- The precision tables report the operator mode (standard or `com.microsoft`) of block
+  exports.
+- Added generated documentation of the BlockBuilder architectures and model ids, and of
+  the block exporter rewritings and generation pipelines.
 
 ## [0.2.15] - 2026-12-18
 
