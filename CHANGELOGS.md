@@ -7,6 +7,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - Bumped the release version to `0.2.16`.
 - Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
+- Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
+  int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`
+  (run it with `--help` for the options).
 - Breaking: decoders built with `ExportOptions(strategy="block")` and
   `export --format transformers` are saved as an onnx-light `PipelineProto`,
   the output must end with `.pipeline` or `.pipe-onnx`. The pipeline stores
