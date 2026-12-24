@@ -36,14 +36,15 @@ class Qwen3_5BlockBuilder(BlockBuilder):
     output gate, ``sigmoid(gate)`` or ``gate * sigmoid(gate)`` if the configuration
     sets ``output_gate_type="swish"`` (Qwen3.8), Transformers always applies the
     sigmoid. Linear-attention layers are Gated DeltaNet blocks, a causal depthwise
-    convolution followed by the gated delta rule recurrence, computed token by token
-    with a ``Scan`` operator in float32.
+    convolution followed by the gated delta rule recurrence. From opset 27, they use
+    the ``CausalConvWithState`` and ``LinearAttention`` operators (``v_num_heads``
+    from opset 29), before, a ``Conv`` and a ``Scan`` over the tokens in float32.
 
     The cache keeps the ``past_key_values.<i>.key`` / ``past_key_values.<i>.value``
     names of :class:`BlockBuilder`. For a linear-attention layer, ``key`` holds the
-    convolution state ``(batch, 1, conv_kernel - 1, conv_dim)`` in the model dtype
-    and ``value`` the transposed float32 recurrent state
-    ``(batch, linear_num_value_heads, linear_value_head_dim, linear_key_head_dim)``.
+    convolution state ``(batch, conv_dim, conv_kernel - 1, 1)`` in the model dtype
+    and ``value`` the float32 recurrent state
+    ``(batch, linear_num_value_heads, linear_key_head_dim, linear_value_head_dim)``.
     Both may be empty along axis 2 before the first step, the model starts from zero
     states then. Only quantized linear projections have a ``"com.microsoft"`` version.
     """
@@ -220,37 +221,39 @@ class Qwen3_5BlockBuilder(BlockBuilder):
     ) -> Tuple[str, str]:
         """
         Appends the causal depthwise convolution followed by SiLU on
-        ``(batch, seq, channels)``, *past* is the ``(batch, 1, kernel - 1 or 0, channels)``
-        state, the convolution is computed in float32.
+        ``(batch, seq, channels)``, *past* is the ``(batch, channels, kernel - 1 or 0, 1)``
+        state. It is a ``CausalConvWithState`` node from opset 27, a ``Conv`` computed
+        in float32 before.
 
         Returns:
             The activations and the present state.
         """
         g = self.builder
-        state = g.op.Squeeze(past, np.array([1], dtype=np.int64))
+        state = g.op.Squeeze(past, np.array([3], dtype=np.int64))
         missing = g.op.Sub(
-            np.array([kernel - 1], dtype=np.int64), g.op.Shape(state, start=1, end=2)
+            np.array([kernel - 1], dtype=np.int64), g.op.Shape(state, start=2, end=3)
         )
         zero = np.array([0], dtype=np.int64)
-        state = g.op.Pad(state, g.op.Concat(zero, missing, zero, zero, zero, zero, axis=0))
-        full = g.op.Concat(state, x, axis=1)
-        present = cast(
-            str,
-            g.op.Unsqueeze(
-                self._slice(full, -(kernel - 1), _INT64_MAX, 1), np.array([1], dtype=np.int64)
-            ),
-        )
+        state = g.op.Pad(state, g.op.Concat(zero, zero, zero, zero, zero, missing, axis=0))
+        sequence = g.op.Transpose(x, perm=[0, 2, 1])
         conv_weight = self.initializer(f"{name}.conv1d.weight", weight)
-        if self.dtype != TensorProto.FLOAT:
-            conv_weight = g.op.Cast(conv_weight, to=TensorProto.FLOAT)
-        conv = g.op.Conv(
-            self._to_float(g.op.Transpose(full, perm=[0, 2, 1])),
-            conv_weight,
-            group=channels,
-            kernel_shape=[kernel],
+        if g.main_opset >= 27:
+            conv, present = g.op.CausalConvWithState(
+                sequence, conv_weight, "", state, activation="silu", outputs=2
+            )
+        else:
+            full = g.op.Concat(state, sequence, axis=2)
+            present = self._slice(full, -(kernel - 1), _INT64_MAX, 2)
+            if self.dtype != TensorProto.FLOAT:
+                conv_weight = g.op.Cast(conv_weight, to=TensorProto.FLOAT)
+            conv = g.op.Conv(
+                self._to_float(full), conv_weight, group=channels, kernel_shape=[kernel]
+            )
+            conv = self._from_float(g.op.Mul(conv, g.op.Sigmoid(conv)))
+        return (
+            cast(str, g.op.Transpose(conv, perm=[0, 2, 1])),
+            cast(str, g.op.Unsqueeze(present, np.array([3], dtype=np.int64))),
         )
-        conv = g.op.Mul(conv, g.op.Sigmoid(conv))
-        return self._from_float(g.op.Transpose(conv, perm=[0, 2, 1])), present
 
     def _delta_rule_body(self, name: str) -> object:
         """
@@ -290,6 +293,108 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             ],
         )
 
+    def _l2norm_heads(self, states: str, n_heads: int, head_dim: int) -> str:
+        """
+        Returns the float32 ``(batch, seq, n_heads, dim)`` heads of the packed *states*
+        divided by their L2 norm.
+        """
+        g = self.builder
+        states = g.op.Reshape(
+            self._to_float(states), np.array([0, 0, n_heads, head_dim], dtype=np.int64)
+        )
+        square = g.op.ReduceSum(
+            g.op.Mul(states, states), np.array([-1], dtype=np.int64), keepdims=1
+        )
+        return cast(
+            str, g.op.Div(states, g.op.Sqrt(g.op.Add(square, np.array(1e-6, dtype=np.float32))))
+        )
+
+    def _repeat_heads(
+        self, states: str, heads: int, head_dim: int, repeat: int, packed: bool = False
+    ) -> str:
+        """
+        Repeats every head of ``(batch, seq, heads, dim)`` *repeat* times, adjacently.
+        The result is ``(batch, seq, heads * repeat * dim)`` if *packed* is true.
+        """
+        g = self.builder
+        if repeat > 1:
+            states = g.op.Expand(
+                g.op.Unsqueeze(states, np.array([3], dtype=np.int64)),
+                np.array([1, 1, 1, repeat, 1], dtype=np.int64),
+            )
+        if packed:
+            shape = np.array([0, 0, heads * repeat * head_dim], dtype=np.int64)
+        elif repeat > 1:
+            shape = np.array([0, 0, heads * repeat, head_dim], dtype=np.int64)
+        else:
+            return states
+        return cast(str, g.op.Reshape(states, shape))
+
+    def _scan_delta_rule(
+        self,
+        query: str,
+        key: str,
+        value: str,
+        decay: str,
+        beta: str,
+        state: str,
+        dims: Tuple[int, int, int],
+        name: str,
+    ) -> Tuple[str, str]:
+        """
+        Appends the gated delta rule as a ``Scan`` over the tokens, used before opset 27.
+        Query, key and value are float32 ``(batch, seq, heads, dim)``, decay and beta
+        ``(batch, seq, heads)``, the state ``(batch, heads, key_dim, value_dim)``.
+
+        Returns:
+            The float32 ``(batch, seq, heads, value_dim)`` output and the present state.
+        """
+        g = self.builder
+        value_heads, key_dim, value_dim = dims
+
+        # Scan iterates over the first axis: (seq, batch, heads, 1, dim).
+        def scanned(states: str) -> str:
+            return cast(
+                str,
+                g.op.Unsqueeze(
+                    g.op.Transpose(states, perm=[1, 0, 2, 3]), np.array([3], dtype=np.int64)
+                ),
+            )
+
+        def scanned_gate(gate: str) -> str:
+            return cast(
+                str,
+                g.op.Unsqueeze(
+                    g.op.Transpose(gate, perm=[1, 0, 2]), np.array([3, 4], dtype=np.int64)
+                ),
+            )
+
+        recurrent_present = g.unique_name(f"{name}.recurrent_state")
+        outputs = g.unique_name(f"{name}.delta_rule")
+        g.make_node(
+            "Scan",
+            [
+                state,
+                scanned(query),
+                scanned(key),
+                scanned(value),
+                scanned_gate(decay),
+                scanned_gate(beta),
+            ],
+            [recurrent_present, outputs],
+            body=self._delta_rule_body(name),
+            num_scan_inputs=5,
+            name=f"{name}.scan",
+        )
+        g.set_type(recurrent_present, TensorProto.FLOAT)
+        g.set_shape(recurrent_present, ("batch", value_heads, key_dim, value_dim))
+        g.set_type(outputs, TensorProto.FLOAT)
+        g.set_shape(outputs, ("sequence", "batch", value_heads, 1, value_dim))
+        core = g.op.Transpose(
+            g.op.Squeeze(outputs, np.array([3], dtype=np.int64)), perm=[1, 0, 2, 3]
+        )
+        return cast(str, core), recurrent_present
+
     def gated_delta_net(
         self, x: str, attn: Qwen3_5GatedDeltaNet, past: Tuple[str, str], name: str
     ) -> Tuple[str, Tuple[str, str]]:
@@ -298,6 +403,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
 
         :param x: normalized hidden states ``(batch, seq, hidden)``
         :param past: convolution and recurrent states
+
         Returns:
             The projected output and the present convolution and recurrent states.
         """
@@ -328,97 +434,59 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         if self.dtype != TensorProto.FLOAT:
             dt_bias = g.op.Cast(dt_bias, to=TensorProto.FLOAT)
             a_log = g.op.Cast(a_log, to=TensorProto.FLOAT)
-        # decay = exp(-exp(A_log) * softplus(a + dt_bias)), float32 (batch, seq, value_heads)
-        decay = g.op.Exp(g.op.Mul(g.op.Neg(g.op.Exp(a_log)), g.op.Softplus(g.op.Add(a, dt_bias))))
-
-        repeat = value_heads // key_heads
-
-        def heads(start: int, end: int, n_heads: int, dim: int) -> str:
-            states = g.op.Reshape(
-                self._slice(mixed, start, end, -1), np.array([0, 0, n_heads, dim], np.int64)
-            )
-            if n_heads != value_heads:
-                states = g.op.Reshape(
-                    g.op.Expand(
-                        g.op.Unsqueeze(states, np.array([3], dtype=np.int64)),
-                        np.array([1, 1, 1, repeat, 1], dtype=np.int64),
-                    ),
-                    np.array([0, 0, value_heads, dim], dtype=np.int64),
-                )
-            return self._to_float(states)
-
-        def l2norm(states: str) -> str:
-            square = g.op.ReduceSum(
-                g.op.Mul(states, states), np.array([-1], dtype=np.int64), keepdims=1
-            )
-            return cast(
-                str,
-                g.op.Div(states, g.op.Sqrt(g.op.Add(square, np.array(1e-6, dtype=np.float32)))),
-            )
-
-        query = g.op.Mul(
-            l2norm(heads(0, key_heads * key_dim, key_heads, key_dim)),
-            np.array(key_dim**-0.5, dtype=np.float32),
+        # Log-space decay -exp(A_log) * softplus(a + dt_bias), float32 (batch, seq, value_heads).
+        log_decay = g.op.Mul(g.op.Neg(g.op.Exp(a_log)), g.op.Softplus(g.op.Add(a, dt_bias)))
+        query = self._l2norm_heads(
+            self._slice(mixed, 0, key_heads * key_dim, -1), key_heads, key_dim
         )
-        key = l2norm(heads(key_heads * key_dim, 2 * key_heads * key_dim, key_heads, key_dim))
-        value = heads(2 * key_heads * key_dim, _INT64_MAX, value_heads, value_dim)
-
-        # Scan iterates over the first axis: (seq, batch, value_heads, 1, dim).
-        def scanned(states: str) -> str:
-            return cast(
-                str,
-                g.op.Unsqueeze(
-                    g.op.Transpose(states, perm=[1, 0, 2, 3]), np.array([3], dtype=np.int64)
-                ),
-            )
-
-        def scanned_gate(gate: str) -> str:
-            return cast(
-                str,
-                g.op.Unsqueeze(
-                    g.op.Transpose(gate, perm=[1, 0, 2]), np.array([3, 4], dtype=np.int64)
-                ),
-            )
-
-        # The cache stores the transposed state (batch, value_heads, value_dim, key_dim).
-        # Both transposes also give the present state its own buffer, onnx-light rejects
-        # a Scan state directly bound to a persistent output during generation.
+        key = self._l2norm_heads(
+            self._slice(mixed, key_heads * key_dim, 2 * key_heads * key_dim, -1),
+            key_heads,
+            key_dim,
+        )
+        # Packed float32 values (batch, seq, value_heads * value_dim).
+        value = self._to_float(self._slice(mixed, 2 * key_heads * key_dim, _INT64_MAX, -1))
         state = past[1]
-        missing = g.op.Sub(
-            np.array([value_dim], dtype=np.int64), g.op.Shape(state, start=2, end=3)
-        )
+        missing = g.op.Sub(np.array([key_dim], dtype=np.int64), g.op.Shape(state, start=2, end=3))
         zeros = np.array([0, 0, 0, 0, 0, 0], dtype=np.int64)
         state = g.op.Pad(
             state, g.op.Concat(zeros, missing, np.array([0], dtype=np.int64), axis=0)
         )
-        state = g.op.Transpose(state, perm=[0, 1, 3, 2])
-        recurrent_present = g.unique_name(f"{name}.recurrent_state")
-        outputs = g.unique_name(f"{name}.delta_rule")
-        g.make_node(
-            "Scan",
-            [
+        # LinearAttention shares query/key heads between value heads from opset 29.
+        repeat = 1 if g.main_opset >= 29 else value_heads // key_heads
+        fused = g.main_opset >= 27
+        query = self._repeat_heads(query, key_heads, key_dim, repeat, packed=fused)
+        key = self._repeat_heads(key, key_heads, key_dim, repeat, packed=fused)
+        if fused:
+            kwargs = {"v_num_heads": value_heads} if g.main_opset >= 29 else {}
+            heads = key_heads * repeat
+            core, recurrent_present = g.op.LinearAttention(
+                query,
+                key,
+                value,
                 state,
-                scanned(query),
-                scanned(key),
-                scanned(value),
-                scanned_gate(decay),
-                scanned_gate(self._to_float(beta)),
-            ],
-            [recurrent_present, outputs],
-            body=self._delta_rule_body(name),
-            num_scan_inputs=5,
-            name=f"{name}.scan",
-        )
-        g.set_type(recurrent_present, TensorProto.FLOAT)
-        g.set_shape(recurrent_present, ("batch", value_heads, key_dim, value_dim))
-        recurrent_present = g.op.Transpose(recurrent_present, perm=[0, 1, 3, 2])
-        g.set_type(outputs, TensorProto.FLOAT)
-        g.set_shape(outputs, ("sequence", "batch", value_heads, 1, value_dim))
-        core = self._from_float(
-            g.op.Transpose(
-                g.op.Squeeze(outputs, np.array([3], dtype=np.int64)), perm=[1, 0, 2, 3]
+                log_decay,
+                self._to_float(beta),
+                update_rule="gated_delta",
+                scale=float(key_dim**-0.5),
+                q_num_heads=heads,
+                kv_num_heads=heads,
+                outputs=2,
+                **kwargs,
             )
-        )
+            core = g.op.Reshape(core, np.array([0, 0, value_heads, value_dim], dtype=np.int64))
+        else:
+            core, recurrent_present = self._scan_delta_rule(
+                g.op.Mul(query, np.array(key_dim**-0.5, dtype=np.float32)),
+                key,
+                g.op.Reshape(value, np.array([0, 0, value_heads, value_dim], dtype=np.int64)),
+                g.op.Exp(log_decay),
+                self._to_float(beta),
+                state,
+                (value_heads, key_dim, value_dim),
+                name,
+            )
+        core = self._from_float(core)
 
         # Gated RMS normalization: weight * norm(core) * silu(z) per value head.
         z = self._to_float(g.op.Reshape(z, np.array([0, 0, value_heads, value_dim], np.int64)))
@@ -462,9 +530,9 @@ class Qwen3_5BlockBuilder(BlockBuilder):
                 attn = layer.linear_attn
                 shapes.append(
                     (
-                        ("batch", 1, "past_conv_state", attn.conv_dim),
+                        ("batch", attn.conv_dim, "past_conv_state", 1),
                         self.dtype,
-                        ("batch", attn.num_v_heads, "past_recurrent_state", attn.head_k_dim),
+                        ("batch", attn.num_v_heads, "past_recurrent_state", attn.head_v_dim),
                         TensorProto.FLOAT,
                     )
                 )
@@ -545,7 +613,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
                     layers[i].linear_attn.conv_kernel_size - 1,
                     key_shape[3],
                 )
-                value_shape = (*value_shape[:2], layers[i].linear_attn.head_v_dim, value_shape[3])
+                value_shape = (*value_shape[:2], layers[i].linear_attn.head_k_dim, value_shape[3])
             else:
                 key_shape = value_shape = (*key_shape[:2], "total_sequence", key_shape[3])
             for past_name, tensor, kind, shape, dtype in zip(

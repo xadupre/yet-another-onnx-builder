@@ -113,11 +113,14 @@ class TestBlockQwen3_5(ExtTestCase):
                 use_cache=True,
             )
         self.assertIs(get_block_builder_class(model), Qwen3_5BlockBuilder)
-        for opset in (18, 24):
+        for opset, fused in ((18, False), (24, False), (27, True), (29, True)):
             with self.subTest(opset=opset):
                 artifact = build_block_model(model, contrib_ops=False, target_opset=opset)
                 proto = artifact.get_proto()
-                self.assertIn("Scan", {node.op_type for node in proto.graph.node})
+                op_types = {node.op_type for node in proto.graph.node}
+                self.assertEqual("LinearAttention" in op_types, fused)
+                self.assertEqual("CausalConvWithState" in op_types, fused)
+                self.assertEqual("Scan" in op_types, not fused)
                 self.assertEqual(len(proto.graph.persistent_bindings), 8)
                 feeds = {
                     "input_ids": prompt.numpy(),
@@ -133,8 +136,8 @@ class TestBlockQwen3_5(ExtTestCase):
                     atol=1e-4,
                     rtol=1e-4,
                 )
-                self.assertEqual(outputs["present.0.key"].shape, (2, 1, 3, 96))
-                self.assertEqual(outputs["present.0.value"].shape, (2, 4, 8, 16))
+                self.assertEqual(outputs["present.0.key"].shape, (2, 96, 3, 1))
+                self.assertEqual(outputs["present.0.value"].shape, (2, 4, 16, 8))
                 self.assertEqual(outputs["present.3.key"].shape, (2, 2, 6, 32))
                 feeds = {
                     "input_ids": next_token.numpy(),
@@ -161,18 +164,21 @@ class TestBlockQwen3_5(ExtTestCase):
         prompt = torch.tensor([[1, 5, 9, 3, 7, 2]])
         with torch.no_grad():
             expected = model(prompt).logits.numpy()
-        proto = build_block_model(
-            copy.deepcopy(model).to(torch.float16), contrib_ops=False
-        ).get_proto()
-        feeds = {
-            "input_ids": prompt.numpy(),
-            "attention_mask": np.ones((1, 6), dtype=np.int64),
-            "position_ids": np.arange(6, dtype=np.int64)[None],
-            **self.empty_cache(proto, 1),
-        }
-        logits = self.run_model(proto, feeds)["logits"]
-        self.assertEqual(logits.dtype, np.float16)
-        np.testing.assert_allclose(logits.astype(np.float32), expected, atol=3e-2, rtol=0)
+        model16 = copy.deepcopy(model).to(torch.float16)
+        for opset in (18, 29):
+            with self.subTest(opset=opset):
+                proto = build_block_model(
+                    model16, contrib_ops=False, target_opset=opset
+                ).get_proto()
+                feeds = {
+                    "input_ids": prompt.numpy(),
+                    "attention_mask": np.ones((1, 6), dtype=np.int64),
+                    "position_ids": np.arange(6, dtype=np.int64)[None],
+                    **self.empty_cache(proto, 1),
+                }
+                logits = self.run_model(proto, feeds)["logits"]
+                self.assertEqual(logits.dtype, np.float16)
+                np.testing.assert_allclose(logits.astype(np.float32), expected, atol=3e-2, rtol=0)
 
     def test_swish_output_gate(self):
         """
@@ -260,21 +266,26 @@ class TestBlockQwen3_5(ExtTestCase):
         model = _randomize(Qwen3_5ForCausalLM(_make_text_config()).eval())
         prompt = torch.tensor([[5, 4, 5, 6], [0, 0, 7, 8]])
         mask = prompt.ne(0).to(torch.int64)
+        expected = model.generate(
+            prompt, attention_mask=mask, do_sample=False, max_new_tokens=5, pad_token_id=0
+        )
+        # The Scan path (opset < 27) cannot generate yet, xadupre/onnx-light#6356.
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "model.pipeline")
             to_onnx(
                 model,
                 export_options=ExportOptions(strategy="block", block_contrib_ops=False),
                 filename=path,
+                target_opset=29,
             )
             proto = onnx.load(path, load_external_data=True).prefill
+            self.assertIn("LinearAttention", {node.op_type for node in proto.graph.node})
             feeds = {
                 "input_ids": prompt.numpy(),
                 "attention_mask": mask.numpy(),
                 **self.empty_cache(proto, 2),
             }
-            opset = {o.domain: o.version for o in proto.opset_import}[""]
-            context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(opset)))
+            context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(29)))
             options = runtime.GenerationOptions()
             options.max_new_tokens = 5
             options.eos_token_ids = []
@@ -282,9 +293,6 @@ class TestBlockQwen3_5(ExtTestCase):
                 runtime.LoadedRuntimePipeline(path, context).generate(context, feeds, options)
             )
         tokens = ReferenceEvaluator(proto).generate(feeds, max_new_tokens=5)
-        expected = model.generate(
-            prompt, attention_mask=mask, do_sample=False, max_new_tokens=5, pad_token_id=0
-        )
         np.testing.assert_array_equal(expected.numpy(), tokens)
         np.testing.assert_array_equal(expected.numpy(), pipeline_tokens)
 
