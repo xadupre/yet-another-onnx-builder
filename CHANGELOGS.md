@@ -3,9 +3,9 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.2.16] - Unreleased
+## [0.3.0] - Unreleased
 
-- Bumped the release version to `0.2.16`.
+- Bumped the release version to `0.3.0`.
 - Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
 - Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
   int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`
@@ -38,6 +38,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `Gemma3ForConditionalGeneration` as a pipeline with vision and decoder stages
   (export either stage with `block_component`); the vision graph returns the projected
   image embeddings that the decoder merges into the image tokens.
+- Added support for exporting `sktime` `MLPRegressor` models to ONNX.
+- Added locked Pixi environments, a core CI workflow and weekly dependency updates.
+- CI uploads the pytest CSV reports as optional artifacts and aggregates the coverage
+  of all CI jobs.
+- The precision tables report the operator mode (standard or `com.microsoft`) of block
+  exports.
+- Added generated documentation of the BlockBuilder architectures and model ids, and of
+  the block exporter rewritings and generation pipelines.
 
 ## [0.2.15] - 2026-12-18
 
