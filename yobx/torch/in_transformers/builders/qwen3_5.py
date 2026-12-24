@@ -225,7 +225,9 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         """
         g = self.builder
         query_gate = self.linear(x, attn.q_proj, f"{name}.q_proj")
-        query_gate = g.op.Reshape(query_gate, np.array([0, 0, heads, 2 * head_dim], np.int64))
+        query_gate = cast(
+            str, g.op.Reshape(query_gate, np.array([0, 0, heads, 2 * head_dim], np.int64))
+        )
         query = self._slice(query_gate, 0, head_dim, -1)
         gate = g.op.Reshape(
             self._slice(query_gate, head_dim, 2 * head_dim, -1),
@@ -260,7 +262,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         activation = g.op.Sigmoid(gate)
         if self.output_gate_type == "swish":
             activation = g.op.Mul(gate, activation)
-        output = g.op.Mul(output, activation)
+        output = cast(str, g.op.Mul(output, activation))
         return self.linear(output, attn.o_proj, f"{name}.o_proj"), present
 
     @versioned
@@ -294,8 +296,8 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             The ``(batch, seq, heads * head_dim)`` output and the present key and value.
         """
         g = self.builder
-        query = g.op.Transpose(query, perm=[0, 2, 1, 3])
-        key = g.op.Transpose(key, perm=[0, 2, 1, 3])
+        query = cast(str, g.op.Transpose(query, perm=[0, 2, 1, 3]))
+        key = cast(str, g.op.Transpose(key, perm=[0, 2, 1, 3]))
         value = self.split_heads(value, kv_heads, head_dim)
         query = self._partial_rope(query, cos, sin, rotary_dim, f"{name}.q")
         key = self._partial_rope(key, cos, sin, rotary_dim, f"{name}.k")
@@ -348,7 +350,12 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             self._contrib_node(
                 "RotaryEmbedding",
                 [
-                    g.op.Reshape(states, np.array([0, 0, n_heads * head_dim], dtype=np.int64)),
+                    cast(
+                        str,
+                        g.op.Reshape(
+                            states, np.array([0, 0, n_heads * head_dim], dtype=np.int64)
+                        ),
+                    ),
                     rotary.position_ids,
                     *caches,
                 ],
@@ -413,14 +420,14 @@ class Qwen3_5BlockBuilder(BlockBuilder):
                 sequence, conv_weight, "", state, activation="silu", outputs=2
             )
         else:
-            full = g.op.Concat(state, sequence, axis=2)
+            full = cast(str, g.op.Concat(state, sequence, axis=2))
             present = self._slice(full, -(kernel - 1), _INT64_MAX, 2)
             if self.dtype != TensorProto.FLOAT:
                 conv_weight = g.op.Cast(conv_weight, to=TensorProto.FLOAT)
             conv = g.op.Conv(
                 self._to_float(full), conv_weight, group=channels, kernel_shape=[kernel]
             )
-            conv = self._from_float(g.op.Mul(conv, g.op.Sigmoid(conv)))
+            conv = self._from_float(cast(str, g.op.Mul(conv, g.op.Sigmoid(conv))))
         return (
             cast(str, g.op.Transpose(conv, perm=[0, 2, 1])),
             cast(str, g.op.Unsqueeze(present, np.array([3], dtype=np.int64))),
@@ -502,8 +509,11 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         divided by their L2 norm.
         """
         g = self.builder
-        states = g.op.Reshape(
-            self._to_float(states), np.array([0, 0, n_heads, head_dim], dtype=np.int64)
+        states = cast(
+            str,
+            g.op.Reshape(
+                self._to_float(states), np.array([0, 0, n_heads, head_dim], dtype=np.int64)
+            ),
         )
         square = g.op.ReduceSum(
             g.op.Mul(states, states), np.array([-1], dtype=np.int64), keepdims=1
@@ -521,9 +531,12 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         """
         g = self.builder
         if repeat > 1:
-            states = g.op.Expand(
-                g.op.Unsqueeze(states, np.array([3], dtype=np.int64)),
-                np.array([1, 1, 1, repeat, 1], dtype=np.int64),
+            states = cast(
+                str,
+                g.op.Expand(
+                    g.op.Unsqueeze(states, np.array([3], dtype=np.int64)),
+                    np.array([1, 1, 1, repeat, 1], dtype=np.int64),
+                ),
             )
         if packed:
             shape = np.array([0, 0, heads * repeat * head_dim], dtype=np.int64)
@@ -618,7 +631,10 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             np.array([_INT64_MAX], dtype=np.int64),
             np.array([1], dtype=np.int64),
         )
-        x = g.op.Mul(x, g.op.Unsqueeze(g.op.Cast(mask, to=self.dtype), np.array([2], np.int64)))
+        x = cast(
+            str,
+            g.op.Mul(x, g.op.Unsqueeze(g.op.Cast(mask, to=self.dtype), np.array([2], np.int64))),
+        )
         mixed, conv_present = self.causal_conv(
             self.linear(x, attn.in_proj_qkv, f"{name}.in_proj_qkv"),
             past[0],
@@ -669,7 +685,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         g = self.builder
         key_heads, value_heads = attn.num_k_heads, attn.num_v_heads
         key_dim, value_dim = attn.head_k_dim, attn.head_v_dim
-        beta = g.op.Sigmoid(b)
+        beta = cast(str, g.op.Sigmoid(b))
         a = self._to_float(a)
         dt_bias = self.initializer(f"{name}.dt_bias", attn.dt_bias)
         a_log = self.initializer(f"{name}.A_log", attn.A_log)
@@ -713,29 +729,39 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             core = g.op.Reshape(core, np.array([0, 0, value_heads, value_dim], dtype=np.int64))
         else:
             core, recurrent_present = self._scan_delta_rule(
-                g.op.Mul(query, np.array(key_dim**-0.5, dtype=np.float32)),
+                cast(str, g.op.Mul(query, np.array(key_dim**-0.5, dtype=np.float32))),
                 key,
-                g.op.Reshape(value, np.array([0, 0, value_heads, value_dim], dtype=np.int64)),
-                g.op.Exp(log_decay),
+                cast(
+                    str,
+                    g.op.Reshape(value, np.array([0, 0, value_heads, value_dim], dtype=np.int64)),
+                ),
+                cast(str, g.op.Exp(log_decay)),
                 self._to_float(beta),
                 state,
                 (value_heads, key_dim, value_dim),
                 name,
             )
-        core = self._from_float(core)
+        core = self._from_float(cast(str, core))
 
         # Gated RMS normalization: weight * norm(core) * silu(z) per value head.
-        z = self._to_float(g.op.Reshape(z, np.array([0, 0, value_heads, value_dim], np.int64)))
+        z = self._to_float(
+            cast(str, g.op.Reshape(z, np.array([0, 0, value_heads, value_dim], np.int64)))
+        )
         core32 = self._to_float(core)
         variance = g.op.ReduceMean(g.op.Mul(core32, core32), np.array([-1], dtype=np.int64))
-        norm = g.op.Div(
-            core32,
-            g.op.Sqrt(g.op.Add(variance, np.array(attn.norm.variance_epsilon, np.float32))),
+        norm = cast(
+            str,
+            g.op.Div(
+                core32,
+                g.op.Sqrt(g.op.Add(variance, np.array(attn.norm.variance_epsilon, np.float32))),
+            ),
         )
         norm = g.op.Mul(
             self._from_float(norm), self.initializer(f"{name}.norm.weight", attn.norm.weight)
         )
-        gated = self._from_float(g.op.Mul(self._to_float(norm), g.op.Mul(z, g.op.Sigmoid(z))))
+        gated = self._from_float(
+            cast(str, g.op.Mul(self._to_float(cast(str, norm)), g.op.Mul(z, g.op.Sigmoid(z))))
+        )
         gated = g.op.Reshape(gated, np.array([0, 0, value_heads * value_dim], dtype=np.int64))
         return cast(str, gated), recurrent_present
 
