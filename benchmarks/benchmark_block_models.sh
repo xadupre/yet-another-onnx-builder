@@ -8,7 +8,7 @@ usage: benchmarks/benchmark_block_models.sh [-h] [-o OUTPUT_DIR] [-v VERBOSE]
                                             [-m MODEL_ID]... [-n NEW_TOKENS]
                                             [-d DTYPE] [-p PROVIDER]
                                             [-l NUM_LAYERS] [-R REPEAT]
-                                            [-r MODULE]...
+                                            [-r MODULE]... [-D]
 
 Benchmarks the models supported by the yobx BlockBuilder with
 "python -m onnx_light benchmark":
@@ -54,10 +54,13 @@ options:
   -r, --register MODULE[:FUNCTION]
                         passed to the benchmark --register, repeat for
                         several modules
+  -D, --dry-run         prints the commands as a shell script instead of
+                        running them; nothing is checked, created or run
 
 example:
   benchmarks/benchmark_block_models.sh -o ~/bench -m Qwen/Qwen3-0.6B -v 1
   benchmarks/benchmark_block_models.sh -d float16 -p cuda -l 4
+  benchmarks/benchmark_block_models.sh -D -m Qwen/Qwen3-0.6B > commands.sh
 
 supported model IDs (architectures handled by the yobx checkpoint export;
 the first three are the default list):
@@ -84,6 +87,7 @@ PROVIDER=cpu
 LAYERS=""
 REPEAT=""
 REGISTER=()
+DRY_RUN=0
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -97,6 +101,7 @@ while [ $# -gt 0 ]; do
     -l|--num-hidden-layers) LAYERS=$2; shift 2 ;;
     -R|--repeat) REPEAT=$2; shift 2 ;;
     -r|--register) REGISTER+=(--register "$2"); shift 2 ;;
+    -D|--dry-run) DRY_RUN=1; shift ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
@@ -111,6 +116,7 @@ case $PROVIDER in
   *) echo "unsupported provider: $PROVIDER" >&2; exit 2 ;;
 esac
 for D in $DEVICES; do
+  [ "$DRY_RUN" -eq 1 ] && break
   if ! python -c "import onnx_light_$D" 2>/dev/null; then
     echo "error: provider '$PROVIDER' requires the package onnx_light_$D, which cannot be imported." >&2
     exit 1
@@ -124,9 +130,16 @@ else
   TAG="$DTYPE"
 fi
 
-mkdir -p "$OUTPUT/results"
-cd "$OUTPUT"
-exec > >(tee -a benchmark.log) 2>&1
+if [ "$DRY_RUN" -eq 1 ]; then
+  echo "#!/usr/bin/env bash"
+  echo "set -euo pipefail"
+  printf 'mkdir -p %q\n' "$OUTPUT/results"
+  printf 'cd %q\n' "$OUTPUT"
+else
+  mkdir -p "$OUTPUT/results"
+  cd "$OUTPUT"
+  exec > >(tee -a benchmark.log) 2>&1
+fi
 
 if [ "$VERBOSE" -gt 0 ]; then
   BENCH_VERBOSE="-$(printf 'v%.0s' $(seq "$VERBOSE"))"
@@ -136,10 +149,28 @@ fi
 
 step() {
   echo
-  echo "==== [$(date '+%F %T')] $*"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "# ==== $*"
+  else
+    echo "==== [$(date '+%F %T')] $*"
+  fi
+}
+
+# quoted ARGS...: prints ARGS as a shell command line.
+quoted() {
+  local sep=""
+  for a in "$@"; do
+    printf '%s%q' "$sep" "$a"
+    sep=" "
+  done
+  echo
 }
 
 run() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    quoted "$@"
+    return
+  fi
   echo "+ $*"
   local start=$SECONDS
   "$@"
@@ -190,7 +221,10 @@ for M in $MODELS; do
   N=$(basename "$M")
   CHECKPOINT="$N-checkpoint${LAYERS:+-l$LAYERS}"
   step "$M download checkpoint"
-  if [ ! -d "$CHECKPOINT" ]; then
+  if [ "$DRY_RUN" -eq 1 ]; then
+    printf '[ -d %q ] || ' "$CHECKPOINT"
+    run python -m yobx model-id -m "$M" -o "$CHECKPOINT" ${LAYERS:+--num-hidden-layers "$LAYERS"}
+  elif [ ! -d "$CHECKPOINT" ]; then
     run python -m yobx model-id -m "$M" -o "$CHECKPOINT" ${LAYERS:+--num-hidden-layers "$LAYERS"}
   fi
   for Q in int4 int8; do
@@ -211,7 +245,7 @@ for M in $MODELS; do
 done
 
 step "summary"
-python -c "
+run python -c "
 import glob
 import pandas
 files = sorted(glob.glob('results/*.csv'))
