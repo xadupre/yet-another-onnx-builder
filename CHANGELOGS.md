@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [0.2.16] - Unreleased
 
 - Bumped the release version to `0.2.16`.
+- `ExportOptions(strategy="block")` and `build_block_checkpoint` export the text
+  decoder of `Qwen3_5ForCausalLM` and `Qwen3_5ForConditionalGeneration` (Qwen3.5,
+  Qwen3.6 and Qwen3.8 dense checkpoints such as `Qwen/Qwen3.5-27B`) with the new
+  `Qwen3_5BlockBuilder`: Gated DeltaNet layers use a depthwise `Conv` and a `Scan`
+  over the tokens, full-attention layers apply the output gate (`output_gate_type`
+  `sigmoid` or `swish`). Linear-attention layers keep their convolution and recurrent
+  states in `past_key_values.<i>.key` and `past_key_values.<i>.value`.
 - Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
 - Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
   int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`

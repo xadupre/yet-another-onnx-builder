@@ -17,6 +17,8 @@ from transformers import (
     GenerationConfig,
     LlamaConfig,
     Qwen2Config,
+    Qwen3_5Config,
+    Qwen3_5TextConfig,
     Qwen3Config,
 )
 from transformers.utils import (
@@ -80,8 +82,14 @@ class _CheckpointWeights:
         self.headers: Dict[Path, Tuple[int, Dict[str, Any]]] = {}
         self.names: Dict[int, str] = {}
         for name, parameter in model.named_parameters(remove_duplicate=False):
-            if name in files:
-                self.names.setdefault(id(parameter), name)
+            # Multimodal checkpoints store the text decoder under model.language_model.
+            keys = [name]
+            if name.startswith("model."):
+                keys.append(f"model.language_model.{name[6:]}")
+            for key in keys:
+                if key in files:
+                    self.names.setdefault(id(parameter), key)
+                    break
         missing = [
             name for name, param in model.named_parameters() if id(param) not in self.names
         ]
@@ -155,8 +163,11 @@ def build_block_checkpoint(
     verbose: int = 0,
 ) -> onnx.PipelineProto:
     """
-    Exports a Llama, Qwen2 or Qwen3 checkpoint to an ONNX pipeline referencing its
-    Safetensors weights.
+    Exports a Llama, Qwen2, Qwen3 or Qwen3.5 checkpoint to an ONNX pipeline referencing
+    its Safetensors weights.
+
+    Only the text decoder of a ``Qwen3_5ForConditionalGeneration`` checkpoint is
+    exported, the vision tower and the multi-token prediction head are ignored.
 
     Without quantization, the original shards must be under the ONNX directory.
     Hub IDs download to a cache under that directory if the usual cache is outside it.
@@ -222,14 +233,19 @@ def build_block_checkpoint(
         architecture = "Qwen2ForCausalLM"
     elif isinstance(config, Qwen3Config):
         architecture = "Qwen3ForCausalLM"
+    elif isinstance(config, Qwen3_5Config):
+        architecture = "Qwen3_5ForConditionalGeneration"
+    elif isinstance(config, Qwen3_5TextConfig):
+        architecture = "Qwen3_5ForCausalLM"
     else:
         architecture = None
     if architecture is None or (
         config.architectures and architecture not in config.architectures
     ):
         raise NotImplementedError(
-            "Block checkpoint export requires a LlamaForCausalLM, Qwen2ForCausalLM or "
-            "Qwen3ForCausalLM checkpoint."
+            "Block checkpoint export requires a LlamaForCausalLM, Qwen2ForCausalLM, "
+            "Qwen3ForCausalLM, Qwen3_5ForCausalLM or Qwen3_5ForConditionalGeneration "
+            "checkpoint."
         )
     if getattr(config, "quantization_config", None) is not None:
         raise NotImplementedError(
@@ -274,7 +290,7 @@ def build_block_checkpoint(
         with torch.device("meta"):
             model = AutoModelForCausalLM.from_config(config, dtype=dtype).eval()
         with torch.device("cpu"):
-            model.model.rotary_emb = type(model.model.rotary_emb)(config)
+            model.model.rotary_emb = type(model.model.rotary_emb)(model.config)
         loader = _CheckpointWeights(model, files)
     else:
         if verbose:
