@@ -13,7 +13,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `LinearAttention` from opset 27 (`v_num_heads` from opset 29), a depthwise `Conv`
   and a `Scan` over the tokens before, full-attention layers apply the output gate (`output_gate_type`
   `sigmoid` or `swish`). Linear-attention layers keep their convolution and recurrent
-  states in `past_key_values.<i>.key` and `past_key_values.<i>.value`.
+  states in `past_key_values.<i>.key` and `past_key_values.<i>.value`. With
+  `contrib_ops=True` (default, opset >= 23) or `"both"`, the model uses the onnxruntime
+  `com.microsoft` operators `LinearAttention`, `LinearAttentionGate`,
+  `CausalConvWithState`, `GatedRMSNorm`, `GroupQueryAttention`, `RotaryEmbedding` and
+  `SkipSimplifiedLayerNormalization`.
 - Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
 - Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
   int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`

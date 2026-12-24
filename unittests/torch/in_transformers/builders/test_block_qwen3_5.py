@@ -12,7 +12,12 @@ from pathlib import Path
 import numpy as np
 from onnx_light import onnx
 
-from yobx.ext_test_case import ExtTestCase, requires_onnx_light, requires_transformers
+from yobx.ext_test_case import (
+    ExtTestCase,
+    requires_onnx_light,
+    requires_onnxruntime,
+    requires_transformers,
+)
 
 # Literal (Hub ID, architecture, coverage) tuple for the generated BlockBuilder docs.
 BLOCK_MODEL_QWEN3_5 = (
@@ -154,6 +159,95 @@ class TestBlockQwen3_5(ExtTestCase):
                     atol=1e-4,
                     rtol=1e-4,
                 )
+
+    def run_ort(self, proto, feeds):
+        import onnxruntime
+
+        session = onnxruntime.InferenceSession(
+            proto.SerializeToString(), providers=["CPUExecutionProvider"]
+        )
+        names = [o.name for o in session.get_outputs()]
+        return dict(zip(names, session.run(None, feeds)))
+
+    @requires_onnxruntime()
+    def test_contrib_ops_match_pytorch(self):
+        import torch
+        from transformers import Qwen3_5ForCausalLM
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = _randomize(Qwen3_5ForCausalLM(_make_text_config()).eval())
+        # GroupQueryAttention does not support left padding.
+        prompt = torch.tensor([[1, 5, 9, 3, 7, 2]])
+        with torch.no_grad():
+            expected = model(prompt, use_cache=True)
+            expected_next = model(torch.tensor([[4]]), cache=expected.cache, use_cache=True)
+        for dtype, atol in ((torch.float32, 1e-4), (torch.float16, 3e-2)):
+            with self.subTest(dtype=dtype):
+                proto = build_block_model(
+                    copy.deepcopy(model).to(dtype), target_opset=23
+                ).get_proto()
+                self.assertEqual(
+                    {n.op_type for n in proto.graph.node if n.domain == "com.microsoft"},
+                    {
+                        "CausalConvWithState",
+                        "GatedRMSNorm",
+                        "GroupQueryAttention",
+                        "LinearAttention",
+                        "LinearAttentionGate",
+                        "RotaryEmbedding",
+                        "SkipSimplifiedLayerNormalization",
+                    },
+                )
+                feeds = {
+                    "input_ids": prompt.numpy(),
+                    "attention_mask": np.ones((1, 6), dtype=np.int64),
+                    "position_ids": np.arange(6, dtype=np.int64)[None],
+                    **self.empty_cache(proto, 1),
+                }
+                outputs = self.run_ort(proto, feeds)
+                np.testing.assert_allclose(
+                    outputs["logits"].astype(np.float32),
+                    expected.logits.numpy(),
+                    atol=atol,
+                    rtol=1e-3,
+                )
+                feeds = {
+                    "input_ids": np.array([[4]], dtype=np.int64),
+                    "attention_mask": np.ones((1, 7), dtype=np.int64),
+                    "position_ids": np.array([[6]], dtype=np.int64),
+                    **{
+                        binding.input_name: outputs[binding.output_name]
+                        for binding in proto.graph.persistent_bindings
+                    },
+                }
+                np.testing.assert_allclose(
+                    self.run_ort(proto, feeds)["logits"].astype(np.float32),
+                    expected_next.logits.numpy(),
+                    atol=atol,
+                    rtol=1e-3,
+                )
+
+    @requires_onnxruntime()
+    def test_contrib_ops_both_rewriting(self):
+        from transformers import Qwen3_5ForCausalLM
+        from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+        from yobx.torch.in_transformers.builders import CONTRIB_REWRITING, build_block_model
+
+        model = _randomize(Qwen3_5ForCausalLM(_make_text_config()).eval())
+        standard = build_block_model(model, target_opset=23, contrib_ops="both").get_proto()
+        self.assertNotIn("com.microsoft", {n.domain for n in standard.graph.node})
+        contrib = apply_rewritings_to_model(standard, standard.rewritings[CONTRIB_REWRITING])
+        self.assertIn("LinearAttention", {n.op_type for n in contrib.graph.node})
+        feeds = {
+            "input_ids": np.array([[1, 5, 9, 3, 7, 2]], dtype=np.int64),
+            "attention_mask": np.ones((1, 6), dtype=np.int64),
+            "position_ids": np.arange(6, dtype=np.int64)[None],
+            **self.empty_cache(standard, 1),
+        }
+        expected = self.run_model(standard, feeds)
+        got = self.run_ort(contrib, feeds)
+        for name, value in expected.items():
+            np.testing.assert_allclose(got[name], value, atol=1e-4, rtol=1e-3, err_msg=name)
 
     def test_float16_matches_pytorch(self):
         import torch

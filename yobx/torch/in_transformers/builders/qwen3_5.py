@@ -19,7 +19,8 @@ from transformers.models.qwen3_5.modeling_qwen3_5 import (
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExtendedModelContainer
 from ..classes.llama_attention import _apply_rope, _repeat_kv
-from .base import BlockBuilder
+from .base import CONTRIB_VERSION, BlockBuilder, RotaryContext
+from .versions import versioned
 
 _INT64_MAX = np.iinfo(np.int64).max
 
@@ -46,8 +47,16 @@ class Qwen3_5BlockBuilder(BlockBuilder):
     and ``value`` the float32 recurrent state
     ``(batch, linear_num_value_heads, linear_key_head_dim, linear_value_head_dim)``.
     Both may be empty along axis 2 before the first step, the model starts from zero
-    states then. Only quantized linear projections have a ``"com.microsoft"`` version.
+    states then.
+
+    The ``"com.microsoft"`` version (onnxruntime) uses ``SkipSimplifiedLayerNormalization``,
+    ``RotaryEmbedding`` and ``GroupQueryAttention`` (key/value cache without left
+    padding) for the full-attention layers, ``CausalConvWithState``,
+    ``LinearAttentionGate``, ``LinearAttention`` and ``GatedRMSNorm`` for the
+    linear-attention layers, with the same cache layout.
     """
+
+    supports_contrib_fusions = True
 
     def __init__(
         self,
@@ -94,6 +103,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             return self.model.model.language_model
         return self.model.model
 
+    @versioned
     def zero_centered_rms_norm(self, x: str, weight: torch.Tensor, eps: float, name: str) -> str:
         """
         Appends the RMS normalization of Qwen3.5, ``x / rms(x) * (1 + weight)``,
@@ -110,6 +120,51 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         return cast(
             str, g.op.Cast(norm, to=self.dtype) if self.dtype != TensorProto.FLOAT else norm
         )
+
+    @zero_centered_rms_norm.version(
+        CONTRIB_VERSION, available=lambda self, *args, **kwargs: self.builder.main_opset >= 23
+    )
+    def _zero_centered_rms_norm_contrib(
+        self, x: str, weight: torch.Tensor, eps: float, name: str
+    ) -> str:
+        return cast(
+            str,
+            self.builder.op.RMSNormalization(
+                x, self._weight_plus_one(weight, name), epsilon=eps, stash_type=1
+            ),
+        )
+
+    def _weight_plus_one(self, weight: torch.Tensor, name: str) -> str:
+        """Returns the initializer ``1 + weight``, the scale of a standard RMS normalization."""
+        value = self.weight_value(weight).detach().float() + 1
+        return self.initializer(f"{name}.weight_plus_one", value.to(self.torch_dtype))
+
+    @versioned
+    def residual_zero_centered_rms_norm(
+        self, x: str, residual: str, weight: torch.Tensor, eps: float, name: str
+    ) -> Tuple[str, str]:
+        """Returns ``x + residual`` and its :meth:`zero_centered_rms_norm`."""
+        total = cast(str, self.builder.op.Add(x, residual))
+        return total, self.zero_centered_rms_norm(total, weight, eps, name)
+
+    @residual_zero_centered_rms_norm.version(CONTRIB_VERSION)
+    def _residual_zero_centered_rms_norm_contrib(
+        self, x: str, residual: str, weight: torch.Tensor, eps: float, name: str
+    ) -> Tuple[str, str]:
+        g = self.builder
+        shape = g.get_shape(x)
+        outputs = [g.unique_name("skip_norm"), "", "", g.unique_name("skip_sum")]
+        g.make_node(
+            "SkipSimplifiedLayerNormalization",
+            [x, residual, self._weight_plus_one(weight, name)],
+            outputs=outputs,
+            domain="com.microsoft",
+            epsilon=eps,
+        )
+        for output in (outputs[0], outputs[3]):
+            g.set_type(output, self.dtype)
+            g.set_shape(output, shape)
+        return outputs[3], outputs[0]
 
     def _slice(self, x: str, start: int, end: int, axis: int) -> str:
         return cast(
@@ -155,12 +210,15 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         mask: str,
         past: Tuple[str, str],
         name: str,
+        rotary: Optional[RotaryContext] = None,
     ) -> Tuple[str, Tuple[str, str]]:
         """
         Appends a full-attention layer: the query projection also returns the
         output gate, queries and keys are normalized per head before the partial
         rotary embedding, the attention output is multiplied by ``sigmoid(gate)``,
         or ``gate * sigmoid(gate)`` if :attr:`output_gate_type` is ``"swish"``.
+
+        :param rotary: positions and frequencies needed by the ``"com.microsoft"`` version
 
         Returns:
             The projected output and the present key and value.
@@ -183,19 +241,68 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         key = self.zero_centered_rms_norm(
             key, attn.k_norm.weight, attn.k_norm.eps, f"{name}.k_norm"
         )
+        output, present = self.partial_rotary_attention(
+            query,
+            key,
+            self.linear(x, attn.v_proj, f"{name}.v_proj"),
+            heads,
+            kv_heads,
+            head_dim,
+            rotary_dim,
+            attn.scaling,
+            cos,
+            sin,
+            mask,
+            past,
+            name,
+            rotary=rotary,
+        )
+        activation = g.op.Sigmoid(gate)
+        if self.output_gate_type == "swish":
+            activation = g.op.Mul(gate, activation)
+        output = g.op.Mul(output, activation)
+        return self.linear(output, attn.o_proj, f"{name}.o_proj"), present
+
+    @versioned
+    def partial_rotary_attention(
+        self,
+        query: str,
+        key: str,
+        value: str,
+        heads: int,
+        kv_heads: int,
+        head_dim: int,
+        rotary_dim: int,
+        scaling: float,
+        cos: str,
+        sin: str,
+        mask: str,
+        past: Tuple[str, str],
+        name: str,
+        *,
+        rotary: Optional[RotaryContext] = None,
+    ) -> Tuple[str, Tuple[str, str]]:
+        """
+        Appends the self-attention of normalized ``(batch, seq, heads, head_dim)``
+        queries and keys, rotated on their first *rotary_dim* channels, and projected
+        ``(batch, seq, kv_heads * head_dim)`` values with a key/value cache.
+        The ``"com.microsoft"`` version uses ``RotaryEmbedding`` and
+        ``GroupQueryAttention``, it requires *rotary* and, like onnxruntime-genai,
+        a key/value cache without left padding.
+
+        Returns:
+            The ``(batch, seq, heads * head_dim)`` output and the present key and value.
+        """
+        g = self.builder
         query = g.op.Transpose(query, perm=[0, 2, 1, 3])
         key = g.op.Transpose(key, perm=[0, 2, 1, 3])
-        value = self.split_heads(
-            self.linear(x, attn.v_proj, f"{name}.v_proj"), kv_heads, head_dim
-        )
+        value = self.split_heads(value, kv_heads, head_dim)
         query = self._partial_rope(query, cos, sin, rotary_dim, f"{name}.q")
         key = self._partial_rope(key, cos, sin, rotary_dim, f"{name}.k")
         key = cast(str, g.op.Concat(past[0], key, axis=2))
         value = cast(str, g.op.Concat(past[1], value, axis=2))
         if g.main_opset >= 23:
-            output = self.scaled_dot_product_attention(
-                query, key, value, mask, attn.scaling, name
-            )
+            output = self.scaled_dot_product_attention(query, key, value, mask, scaling, name)
         else:
             groups = heads // kv_heads
             output = self.scaled_dot_product_attention(
@@ -203,20 +310,89 @@ class Qwen3_5BlockBuilder(BlockBuilder):
                 _repeat_kv(g, key, groups, kv_heads, head_dim, name),
                 _repeat_kv(g, value, groups, kv_heads, head_dim, name),
                 mask,
-                attn.scaling,
+                scaling,
                 name,
             )
         output = g.op.Reshape(
             g.op.Transpose(output, perm=[0, 2, 1, 3]),
             np.array([0, 0, heads * head_dim], dtype=np.int64),
         )
-        activation = g.op.Sigmoid(gate)
-        if self.output_gate_type == "swish":
-            activation = g.op.Mul(gate, activation)
-        output = g.op.Mul(output, activation)
-        return self.linear(output, attn.o_proj, f"{name}.o_proj"), (key, value)
+        return cast(str, output), (key, value)
 
-    def _causal_conv(
+    @partial_rotary_attention.version(
+        CONTRIB_VERSION, available=lambda self, *args, rotary=None, **kwargs: rotary is not None
+    )
+    def _partial_rotary_attention_contrib(
+        self,
+        query: str,
+        key: str,
+        value: str,
+        heads: int,
+        kv_heads: int,
+        head_dim: int,
+        rotary_dim: int,
+        scaling: float,
+        cos: str,
+        sin: str,
+        mask: str,
+        past: Tuple[str, str],
+        name: str,
+        *,
+        rotary: Optional[RotaryContext] = None,
+    ) -> Tuple[str, Tuple[str, str]]:
+        assert rotary is not None
+        g = self.builder
+        batch_seq = g.get_shape(value)[:-1]
+        caches = self.shared("rotary_caches", lambda: self._rotary_caches(rotary))
+        query, key = (
+            self._contrib_node(
+                "RotaryEmbedding",
+                [
+                    g.op.Reshape(states, np.array([0, 0, n_heads * head_dim], dtype=np.int64)),
+                    rotary.position_ids,
+                    *caches,
+                ],
+                (*batch_seq, n_heads * head_dim),
+                interleaved=0,
+                num_heads=n_heads,
+                rotary_embedding_dim=rotary_dim,
+            )
+            for states, n_heads in ((query, heads), (key, kv_heads))
+        )
+        lengths = self.shared("sequence_lengths", lambda: self._sequence_lengths(rotary))
+        outputs = g.make_node(
+            "GroupQueryAttention",
+            [query, key, value, past[0], past[1], *lengths],
+            outputs=3,
+            domain="com.microsoft",
+            num_heads=heads,
+            kv_num_heads=kv_heads,
+            scale=scaling,
+        )
+        output, present_key, present_value = cast(Tuple[str, str, str], outputs)
+        g.set_type(output, self.dtype)
+        g.set_shape(output, (*batch_seq, heads * head_dim))
+        past_shape = g.get_shape(past[0])
+        total_shape = (*past_shape[:2], f"{past_shape[2]}+{batch_seq[1]}", past_shape[3])
+        for present in (present_key, present_value):
+            g.set_type(present, self.dtype)
+            g.set_shape(present, total_shape)
+        return output, (present_key, present_value)
+
+    def _conv_state(self, past: str, kernel: int) -> str:
+        """Returns the ``(batch, channels, kernel - 1)`` state, zeros if *past* is empty."""
+        g = self.builder
+        state = g.op.Squeeze(past, np.array([3], dtype=np.int64))
+        missing = g.op.Sub(
+            np.array([kernel - 1], dtype=np.int64), g.op.Shape(state, start=2, end=3)
+        )
+        zero = np.array([0], dtype=np.int64)
+        return cast(
+            str, g.op.Pad(state, g.op.Concat(zero, zero, zero, zero, zero, missing, axis=0))
+        )
+
+    @versioned
+    def causal_conv(
         self, x: str, past: str, weight: torch.Tensor, kernel: int, channels: int, name: str
     ) -> Tuple[str, str]:
         """
@@ -229,12 +405,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             The activations and the present state.
         """
         g = self.builder
-        state = g.op.Squeeze(past, np.array([3], dtype=np.int64))
-        missing = g.op.Sub(
-            np.array([kernel - 1], dtype=np.int64), g.op.Shape(state, start=2, end=3)
-        )
-        zero = np.array([0], dtype=np.int64)
-        state = g.op.Pad(state, g.op.Concat(zero, zero, zero, zero, zero, missing, axis=0))
+        state = self._conv_state(past, kernel)
         sequence = g.op.Transpose(x, perm=[0, 2, 1])
         conv_weight = self.initializer(f"{name}.conv1d.weight", weight)
         if g.main_opset >= 27:
@@ -252,6 +423,38 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             conv = self._from_float(g.op.Mul(conv, g.op.Sigmoid(conv)))
         return (
             cast(str, g.op.Transpose(conv, perm=[0, 2, 1])),
+            cast(str, g.op.Unsqueeze(present, np.array([3], dtype=np.int64))),
+        )
+
+    @causal_conv.version(CONTRIB_VERSION)
+    def _causal_conv_contrib(
+        self, x: str, past: str, weight: torch.Tensor, kernel: int, channels: int, name: str
+    ) -> Tuple[str, str]:
+        g = self.builder
+        # The channels-last layout avoids transposing the activations, only the state.
+        state = g.op.Transpose(self._to_float(self._conv_state(past, kernel)), perm=[0, 2, 1])
+        outputs = g.make_node(
+            "CausalConvWithState",
+            [
+                self._to_float(x),
+                self._to_float(self.initializer(f"{name}.conv1d.weight", weight)),
+                "",
+                state,
+            ],
+            outputs=2,
+            domain="com.microsoft",
+            activation="silu",
+            channels_last=1,
+        )
+        conv, present = cast(Tuple[str, str], outputs)
+        shape = g.get_shape(x)
+        g.set_type(conv, TensorProto.FLOAT)
+        g.set_shape(conv, shape)
+        g.set_type(present, TensorProto.FLOAT)
+        g.set_shape(present, (shape[0], kernel - 1, channels))
+        present = g.op.Transpose(self._from_float(present), perm=[0, 2, 1])
+        return (
+            self._from_float(conv),
             cast(str, g.op.Unsqueeze(present, np.array([3], dtype=np.int64))),
         )
 
@@ -408,8 +611,6 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             The projected output and the present convolution and recurrent states.
         """
         g = self.builder
-        key_heads, value_heads = attn.num_k_heads, attn.num_v_heads
-        key_dim, value_dim = attn.head_k_dim, attn.head_v_dim
         # Padded tokens must not reach the recurrent state.
         mask = g.op.Slice(
             "attention_mask",
@@ -418,7 +619,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             np.array([1], dtype=np.int64),
         )
         x = g.op.Mul(x, g.op.Unsqueeze(g.op.Cast(mask, to=self.dtype), np.array([2], np.int64)))
-        mixed, conv_present = self._causal_conv(
+        mixed, conv_present = self.causal_conv(
             self.linear(x, attn.in_proj_qkv, f"{name}.in_proj_qkv"),
             past[0],
             attn.conv1d.weight,
@@ -427,8 +628,49 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             name,
         )
         z = self.linear(x, attn.in_proj_z, f"{name}.in_proj_z")
-        beta = g.op.Sigmoid(self.linear(x, attn.in_proj_b, f"{name}.in_proj_b"))
-        a = self._to_float(self.linear(x, attn.in_proj_a, f"{name}.in_proj_a"))
+        a = self.linear(x, attn.in_proj_a, f"{name}.in_proj_a")
+        b = self.linear(x, attn.in_proj_b, f"{name}.in_proj_b")
+        state = past[1]
+        missing = g.op.Sub(
+            np.array([attn.head_k_dim], dtype=np.int64), g.op.Shape(state, start=2, end=3)
+        )
+        zeros = np.array([0, 0, 0, 0, 0, 0], dtype=np.int64)
+        state = g.op.Pad(
+            state, g.op.Concat(zeros, missing, np.array([0], dtype=np.int64), axis=0)
+        )
+        gated, recurrent_present = self.gated_delta_rule(mixed, a, b, z, state, attn, name)
+        output = self.linear(gated, attn.out_proj, f"{name}.out_proj")
+        return output, (conv_present, recurrent_present)
+
+    @versioned
+    def gated_delta_rule(
+        self,
+        mixed: str,
+        a: str,
+        b: str,
+        z: str,
+        state: str,
+        attn: Qwen3_5GatedDeltaNet,
+        name: str,
+    ) -> Tuple[str, str]:
+        """
+        Appends the gated delta rule and the gated RMS normalization of a Gated
+        DeltaNet layer.
+
+        :param mixed: convolved queries, keys and values ``(batch, seq, conv_dim)``
+        :param a: decay projection ``(batch, seq, value_heads)``
+        :param b: update-rate projection ``(batch, seq, value_heads)``
+        :param z: output gate projection ``(batch, seq, value_heads * value_dim)``
+        :param state: float32 recurrent state ``(batch, value_heads, key_dim, value_dim)``
+
+        Returns:
+            The ``(batch, seq, value_heads * value_dim)`` output and the present state.
+        """
+        g = self.builder
+        key_heads, value_heads = attn.num_k_heads, attn.num_v_heads
+        key_dim, value_dim = attn.head_k_dim, attn.head_v_dim
+        beta = g.op.Sigmoid(b)
+        a = self._to_float(a)
         dt_bias = self.initializer(f"{name}.dt_bias", attn.dt_bias)
         a_log = self.initializer(f"{name}.A_log", attn.A_log)
         if self.dtype != TensorProto.FLOAT:
@@ -446,12 +688,6 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         )
         # Packed float32 values (batch, seq, value_heads * value_dim).
         value = self._to_float(self._slice(mixed, 2 * key_heads * key_dim, _INT64_MAX, -1))
-        state = past[1]
-        missing = g.op.Sub(np.array([key_dim], dtype=np.int64), g.op.Shape(state, start=2, end=3))
-        zeros = np.array([0, 0, 0, 0, 0, 0], dtype=np.int64)
-        state = g.op.Pad(
-            state, g.op.Concat(zeros, missing, np.array([0], dtype=np.int64), axis=0)
-        )
         # LinearAttention shares query/key heads between value heads from opset 29.
         repeat = 1 if g.main_opset >= 29 else value_heads // key_heads
         fused = g.main_opset >= 27
@@ -501,8 +737,84 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         )
         gated = self._from_float(g.op.Mul(self._to_float(norm), g.op.Mul(z, g.op.Sigmoid(z))))
         gated = g.op.Reshape(gated, np.array([0, 0, value_heads * value_dim], dtype=np.int64))
-        output = self.linear(gated, attn.out_proj, f"{name}.out_proj")
-        return output, (conv_present, recurrent_present)
+        return cast(str, gated), recurrent_present
+
+    @gated_delta_rule.version(CONTRIB_VERSION)
+    def _gated_delta_rule_contrib(
+        self,
+        mixed: str,
+        a: str,
+        b: str,
+        z: str,
+        state: str,
+        attn: Qwen3_5GatedDeltaNet,
+        name: str,
+    ) -> Tuple[str, str]:
+        g = self.builder
+        key_heads, value_heads = attn.num_k_heads, attn.num_v_heads
+        key_dim, value_dim = attn.head_k_dim, attn.head_v_dim
+        batch_seq = g.get_shape(mixed)[:-1]
+        # onnxruntime implements LinearAttention and CausalConvWithState for float32 only.
+        a_log = self._to_float(self.initializer(f"{name}.A_log", attn.A_log))
+        outputs = g.make_node(
+            "LinearAttentionGate",
+            [
+                self._to_float(a),
+                self._to_float(self.initializer(f"{name}.dt_bias", attn.dt_bias)),
+                g.op.Neg(g.op.Exp(a_log)),
+                self._to_float(b),
+            ],
+            outputs=2,
+            domain="com.microsoft",
+        )
+        decay, beta = cast(Tuple[str, str], outputs)
+        for gate in (decay, beta):
+            g.set_type(gate, TensorProto.FLOAT)
+            g.set_shape(gate, (*batch_seq, value_heads))
+        packed = np.array([0, 0, key_heads * key_dim], dtype=np.int64)
+        query = g.op.Reshape(
+            self._l2norm_heads(
+                self._slice(mixed, 0, key_heads * key_dim, -1), key_heads, key_dim
+            ),
+            packed,
+        )
+        key = g.op.Reshape(
+            self._l2norm_heads(
+                self._slice(mixed, key_heads * key_dim, 2 * key_heads * key_dim, -1),
+                key_heads,
+                key_dim,
+            ),
+            packed,
+        )
+        value = self._to_float(self._slice(mixed, 2 * key_heads * key_dim, _INT64_MAX, -1))
+        # Inverse GQA: value head h reads the query and key head h // (value_heads / key_heads).
+        outputs = g.make_node(
+            "LinearAttention",
+            [query, key, value, state, decay, beta],
+            outputs=2,
+            domain="com.microsoft",
+            update_rule="gated_delta",
+            scale=float(key_dim**-0.5),
+            q_num_heads=key_heads,
+            kv_num_heads=value_heads,
+        )
+        core, present = cast(Tuple[str, str], outputs)
+        g.set_type(core, TensorProto.FLOAT)
+        g.set_shape(core, (*batch_seq, value_heads * value_dim))
+        g.set_type(present, TensorProto.FLOAT)
+        g.set_shape(present, (batch_seq[0], value_heads, key_dim, value_dim))
+        gated = self._contrib_node(
+            "GatedRMSNorm",
+            [
+                self._from_float(core),
+                self.initializer(f"{name}.norm.weight", attn.norm.weight),
+                z,
+            ],
+            (*batch_seq, value_heads * value_dim),
+            activation="silu",
+            epsilon=float(attn.norm.variance_epsilon),
+        )
+        return gated, present
 
     def make_hybrid_inputs(self) -> List[Tuple[str, str]]:
         """Declares the token inputs and every layer cache, returns the cache inputs."""
@@ -562,11 +874,18 @@ class Qwen3_5BlockBuilder(BlockBuilder):
                 "position_ids", rotary.inv_freq, rotary.attention_scaling
             )
             mask = self.causal_mask(past[full[0]][0], "attention_mask")
+        context = RotaryContext(
+            "position_ids",
+            "attention_mask",
+            rotary.inv_freq,
+            rotary.attention_scaling,
+            config.max_position_embeddings,
+        )
+        norm = layers[0].input_layernorm
+        h = self.zero_centered_rms_norm(x, norm.weight, norm.eps, "layers.0.input_layernorm")
         present = []
         for i, (layer, layer_past) in enumerate(zip(layers, past)):
             name = f"layers.{i}"
-            norm = layer.input_layernorm
-            h = self.zero_centered_rms_norm(x, norm.weight, norm.eps, f"{name}.input_layernorm")
             if layer.block_type == "linear_attention":
                 h, layer_present = self.gated_delta_net(
                     h, layer.linear_attn, layer_past, f"{name}.linear_attn"
@@ -585,17 +904,21 @@ class Qwen3_5BlockBuilder(BlockBuilder):
                     mask,
                     layer_past,
                     f"{name}.attn",
+                    rotary=context,
                 )
-            x = cast(str, g.op.Add(x, h))
             norm = layer.post_attention_layernorm
-            h = self.zero_centered_rms_norm(
-                x, norm.weight, norm.eps, f"{name}.post_attention_layernorm"
+            x, h = self.residual_zero_centered_rms_norm(
+                x, h, norm.weight, norm.eps, f"{name}.post_attention_layernorm"
             )
             mlp = layer.mlp
             h = self.swiglu_mlp(h, mlp.gate_proj, mlp.up_proj, mlp.down_proj, f"{name}.mlp")
-            x = cast(str, g.op.Add(x, h))
+            if i + 1 < len(layers):
+                norm, norm_name = layers[i + 1].input_layernorm, f"layers.{i + 1}.input_layernorm"
+            else:
+                norm, norm_name = text.norm, "norm"
+            x, h = self.residual_zero_centered_rms_norm(x, h, norm.weight, norm.eps, norm_name)
             present.append(layer_present)
-        x = self.zero_centered_rms_norm(x, text.norm.weight, text.norm.eps, "norm")
+        x = h
         lm_head = cast(torch.nn.Linear, self.model.lm_head)
         if self.quantization is None and lm_head.weight is text.embed_tokens.weight:
             logits = cast(str, g.op.MatMul(x, g.op.Transpose(embedding, perm=[1, 0])))
