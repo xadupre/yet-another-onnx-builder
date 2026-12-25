@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 ## [0.3.0] - Unreleased
 
 - Bumped the release version to `0.3.0`.
+- `ExportOptions(strategy="block")` and `build_block_checkpoint` export the text
+  decoder of `Qwen3_5ForCausalLM` and `Qwen3_5ForConditionalGeneration` (Qwen3.5,
+  Qwen3.6 and Qwen3.8 dense checkpoints such as `Qwen/Qwen3.5-27B`) with the new
+  `Qwen3_5BlockBuilder`: Gated DeltaNet layers use `CausalConvWithState` and
+  `LinearAttention` from opset 27 (`v_num_heads` from opset 29), a depthwise `Conv`
+  and a `Scan` over the tokens before, full-attention layers apply the output gate (`output_gate_type`
+  `sigmoid` or `swish`). Linear-attention layers keep their convolution and recurrent
+  states in `past_key_values.<i>.key` and `past_key_values.<i>.value`. With
+  `contrib_ops=True` (default, opset >= 23) or `"both"`, the model uses the onnxruntime
+  `com.microsoft` operators `LinearAttention`, `LinearAttentionGate`,
+  `CausalConvWithState`, `GatedRMSNorm`, `GroupQueryAttention`, `RotaryEmbedding` and
+  `SkipSimplifiedLayerNormalization`. Equivalent local ONNX functions let
+  onnx-light 0.3.0 or later run the contrib model without those operators.
 - Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
 - Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
   int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`
