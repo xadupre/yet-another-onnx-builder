@@ -69,7 +69,7 @@ def _randomize(model, seed=0):
 
 
 @requires_transformers("5.24")
-@requires_onnx_light("0.2.14")
+@requires_onnx_light("0.3.0", "Needs function attribute preservation and persistent outputs")
 class TestBlockQwen3_5(ExtTestCase):
     def empty_cache(self, proto, batch):
         """Returns empty past states, the model starts from zero states."""
@@ -409,7 +409,6 @@ class TestBlockQwen3_5(ExtTestCase):
         expected = model.generate(
             prompt, attention_mask=mask, do_sample=False, max_new_tokens=5, pad_token_id=0
         )
-        # The Scan path (opset < 27) cannot generate yet, xadupre/onnx-light#6356.
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "model.pipeline")
             to_onnx(
@@ -425,15 +424,16 @@ class TestBlockQwen3_5(ExtTestCase):
                 "attention_mask": mask.numpy(),
                 **self.empty_cache(proto, 2),
             }
-            context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(29)))
-            options = runtime.GenerationOptions()
-            options.max_new_tokens = 5
-            options.eos_token_ids = []
-            pipeline_tokens = np.from_dlpack(
-                runtime.LoadedRuntimePipeline(path, context).generate(context, feeds, options)
-            )
-        np.testing.assert_array_equal(expected.numpy(), pipeline_tokens)
-        if not contrib_ops:
+            with self.subTest(runtime="LoadedRuntimePipeline"):
+                context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(29)))
+                options = runtime.GenerationOptions()
+                options.max_new_tokens = 5
+                options.eos_token_ids = []
+                pipeline_tokens = np.from_dlpack(
+                    runtime.LoadedRuntimePipeline(path, context).generate(context, feeds, options)
+                )
+                np.testing.assert_array_equal(expected.numpy(), pipeline_tokens)
+        with self.subTest(runtime="ReferenceEvaluator"):
             tokens = ReferenceEvaluator(proto).generate(feeds, max_new_tokens=5)
             np.testing.assert_array_equal(expected.numpy(), tokens)
 

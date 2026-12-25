@@ -56,7 +56,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
     linear-attention layers, with the same cache layout. The model embeds local
     functions computing them with standard operators
     (:mod:`yobx.torch.in_transformers.builders.contrib_functions`): onnxruntime runs
-    its kernels, a runtime without these operators evaluates the functions.
+    its kernels, while onnx-light 0.3.0 or later evaluates the functions.
     """
 
     supports_contrib_fusions = True

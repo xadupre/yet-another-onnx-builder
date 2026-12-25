@@ -17,8 +17,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `contrib_ops=True` (default, opset >= 23) or `"both"`, the model uses the onnxruntime
   `com.microsoft` operators `LinearAttention`, `LinearAttentionGate`,
   `CausalConvWithState`, `GatedRMSNorm`, `GroupQueryAttention`, `RotaryEmbedding` and
-  `SkipSimplifiedLayerNormalization`. Equivalent local ONNX functions keep the
-  model runnable on backends without those operators.
+  `SkipSimplifiedLayerNormalization`. Equivalent local ONNX functions let
+  onnx-light 0.3.0 or later run the contrib model without those operators.
 - Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
 - Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
   int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`
