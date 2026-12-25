@@ -310,6 +310,8 @@ def build_block_checkpoint(
                 model,
                 contrib_ops=contrib_ops,
                 weight_initializer=lambda name, tensor: loader.initializer(name, tensor, base),
+                # Derived weights such as ``1 + weight`` read the checkpoint values.
+                weight_loader=loader,
             )
             artifact = _build_block_artifact(
                 block,

@@ -114,6 +114,17 @@ def _contains_custom_domain_node(graph):
     return False
 
 
+def _has_attribute_constants(functions) -> bool:
+    """Returns whether a local function uses a Constant to read an attribute."""
+    return any(
+        attribute.ref_attr_name
+        for function in functions
+        for node in function.node
+        if node.op_type == "Constant" and node.domain in ("", "ai.onnx")
+        for attribute in node.attribute
+    )
+
+
 def _contains_registered_call(graph, shapes):
     """Returns whether a graph or a nested graph calls a registered operator."""
     for node in graph.node:
@@ -1459,6 +1470,10 @@ class OnnxLightGraphBuilder:
             ):
                 # onnx-light 0.2.0's ReduceProd kernel only accepts FLOAT.
                 folding_options.excluded_ops |= {("", "ReduceProd")}
+            if folding_options.enabled and _has_attribute_constants(model.functions):
+                # onnx-light folds a Constant referencing a function attribute into zero,
+                # see https://github.com/xadupre/onnx-light/issues/6361.
+                folding_options.excluded_ops |= {("", "Constant")}
             rewrites, native_report = optimizer.optimize(
                 self.optimization_options.max_iter,
                 report=True,

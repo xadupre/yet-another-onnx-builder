@@ -7,6 +7,7 @@ import copy
 import os
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -92,6 +93,12 @@ class TestBlockQwen3_5(ExtTestCase):
         return dict(zip(names, ReferenceEvaluator(proto).run(None, feeds)))
 
     def test_prefill_and_decode_match_pytorch(self):
+        self.check_prefill_and_decode(4, ((18, False), (24, False), (27, True), (29, True)))
+
+    def test_unit_kernel_has_no_convolution_history(self):
+        self.check_prefill_and_decode(1, ((24, False),))
+
+    def check_prefill_and_decode(self, kernel, opsets):
         import torch
         from transformers import Qwen3_5ForCausalLM
         from yobx.torch.in_transformers.builders import (
@@ -100,7 +107,8 @@ class TestBlockQwen3_5(ExtTestCase):
             get_block_builder_class,
         )
 
-        model = _randomize(Qwen3_5ForCausalLM(_make_text_config()).eval())
+        config = _make_text_config(linear_conv_kernel_dim=kernel)
+        model = _randomize(Qwen3_5ForCausalLM(config).eval())
         prompt = torch.tensor([[1, 5, 9, 3, 7, 2], [0, 0, 4, 8, 6, 3]])
         mask = prompt.ne(0).to(torch.int64)
         position_ids = (mask.cumsum(-1) - 1).clamp(min=0)
@@ -118,7 +126,7 @@ class TestBlockQwen3_5(ExtTestCase):
                 use_cache=True,
             )
         self.assertIs(get_block_builder_class(model), Qwen3_5BlockBuilder)
-        for opset, fused in ((18, False), (24, False), (27, True), (29, True)):
+        for opset, fused in opsets:
             with self.subTest(opset=opset):
                 artifact = build_block_model(model, contrib_ops=False, target_opset=opset)
                 proto = artifact.get_proto()
@@ -141,7 +149,7 @@ class TestBlockQwen3_5(ExtTestCase):
                     atol=1e-4,
                     rtol=1e-4,
                 )
-                self.assertEqual(outputs["present.0.key"].shape, (2, 96, 3, 1))
+                self.assertEqual(outputs["present.0.key"].shape, (2, 96, kernel - 1, 1))
                 self.assertEqual(outputs["present.0.value"].shape, (2, 4, 16, 8))
                 self.assertEqual(outputs["present.3.key"].shape, (2, 2, 6, 32))
                 feeds = {
@@ -170,7 +178,13 @@ class TestBlockQwen3_5(ExtTestCase):
         return dict(zip(names, session.run(None, feeds)))
 
     @requires_onnxruntime()
-    def test_contrib_ops_match_pytorch(self):
+    def test_contrib_ops_onnxruntime_match_pytorch(self):
+        self.check_contrib_ops_match_pytorch(self.run_ort, (23,))
+
+    def test_contrib_ops_local_functions_match_pytorch(self):
+        self.check_contrib_ops_match_pytorch(self.run_model, (23, 29))
+
+    def check_contrib_ops_match_pytorch(self, runtime, opsets):
         import torch
         from transformers import Qwen3_5ForCausalLM
         from yobx.torch.in_transformers.builders import build_block_model
@@ -181,22 +195,27 @@ class TestBlockQwen3_5(ExtTestCase):
         with torch.no_grad():
             expected = model(prompt, use_cache=True)
             expected_next = model(torch.tensor([[4]]), cache=expected.cache, use_cache=True)
-        for dtype, atol in ((torch.float32, 1e-4), (torch.float16, 3e-2)):
-            with self.subTest(dtype=dtype):
+        contrib = {
+            "CausalConvWithState",
+            "GatedRMSNorm",
+            "GroupQueryAttention",
+            "LinearAttention",
+            "LinearAttentionGate",
+            "RotaryEmbedding",
+            "SkipSimplifiedLayerNormalization",
+        }
+        for opset, (dtype, atol) in product(
+            opsets, ((torch.float32, 1e-4), (torch.float16, 5e-2))
+        ):
+            with self.subTest(dtype=dtype, opset=opset):
                 proto = build_block_model(
-                    copy.deepcopy(model).to(dtype), target_opset=23
+                    copy.deepcopy(model).to(dtype), target_opset=opset
                 ).get_proto()
                 self.assertEqual(
-                    {n.op_type for n in proto.graph.node if n.domain == "com.microsoft"},
-                    {
-                        "CausalConvWithState",
-                        "GatedRMSNorm",
-                        "GroupQueryAttention",
-                        "LinearAttention",
-                        "LinearAttentionGate",
-                        "RotaryEmbedding",
-                        "SkipSimplifiedLayerNormalization",
-                    },
+                    {n.op_type for n in proto.graph.node if n.domain == "com.microsoft"}, contrib
+                )
+                self.assertEqual(
+                    {f.name for f in proto.functions if f.domain == "com.microsoft"}, contrib
                 )
                 feeds = {
                     "input_ids": prompt.numpy(),
@@ -204,7 +223,7 @@ class TestBlockQwen3_5(ExtTestCase):
                     "position_ids": np.arange(6, dtype=np.int64)[None],
                     **self.empty_cache(proto, 1),
                 }
-                outputs = self.run_ort(proto, feeds)
+                outputs = runtime(proto, feeds)
                 np.testing.assert_allclose(
                     outputs["logits"].astype(np.float32),
                     expected.logits.numpy(),
@@ -221,7 +240,7 @@ class TestBlockQwen3_5(ExtTestCase):
                     },
                 }
                 np.testing.assert_allclose(
-                    self.run_ort(proto, feeds)["logits"].astype(np.float32),
+                    runtime(proto, feeds)["logits"].astype(np.float32),
                     expected_next.logits.numpy(),
                     atol=atol,
                     rtol=1e-3,
@@ -238,6 +257,7 @@ class TestBlockQwen3_5(ExtTestCase):
         self.assertNotIn("com.microsoft", {n.domain for n in standard.graph.node})
         contrib = apply_rewritings_to_model(standard, standard.rewritings[CONTRIB_REWRITING])
         self.assertIn("LinearAttention", {n.op_type for n in contrib.graph.node})
+        self.assertIn("LinearAttention", {f.name for f in contrib.functions})
         feeds = {
             "input_ids": np.array([[1, 5, 9, 3, 7, 2]], dtype=np.int64),
             "attention_mask": np.ones((1, 6), dtype=np.int64),
@@ -245,9 +265,12 @@ class TestBlockQwen3_5(ExtTestCase):
             **self.empty_cache(standard, 1),
         }
         expected = self.run_model(standard, feeds)
-        got = self.run_ort(contrib, feeds)
-        for name, value in expected.items():
-            np.testing.assert_allclose(got[name], value, atol=1e-4, rtol=1e-3, err_msg=name)
+        for runtime in (self.run_ort, self.run_model):
+            got = runtime(contrib, feeds)
+            for name, value in expected.items():
+                np.testing.assert_allclose(
+                    got[name], value, atol=1e-4, rtol=1e-3, err_msg=f"{runtime.__name__}:{name}"
+                )
 
     def test_float16_matches_pytorch(self):
         import torch
@@ -320,7 +343,12 @@ class TestBlockQwen3_5(ExtTestCase):
             Qwen3_5ForConditionalGeneration,
             Qwen3_5VisionConfig,
         )
-        from yobx.torch.in_transformers.builders import build_block_checkpoint, build_block_model
+        from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+        from yobx.torch.in_transformers.builders import (
+            CONTRIB_REWRITING,
+            build_block_checkpoint,
+            build_block_model,
+        )
 
         config = Qwen3_5Config(
             text_config=_make_text_config().to_dict(),
@@ -341,16 +369,34 @@ class TestBlockQwen3_5(ExtTestCase):
         with tempfile.TemporaryDirectory() as directory:
             checkpoint = Path(directory) / "checkpoint"
             model.save_pretrained(checkpoint)
-            path = Path(directory) / "decoder.pipeline"
-            build_block_checkpoint(checkpoint, path, contrib_ops=False)
-            for proto in (
-                build_block_model(model, contrib_ops=False).get_proto(),
-                onnx.load(path, load_external_data=True).prefill,
-            ):
-                logits = self.run_model(proto, {**feeds, **self.empty_cache(proto, 1)})["logits"]
-                np.testing.assert_allclose(logits, expected, atol=1e-4, rtol=1e-4)
+            # The com.microsoft version derives weights such as 1 + weight from the checkpoint.
+            for contrib_ops in (False, True, "both"):
+                with self.subTest(contrib_ops=contrib_ops):
+                    path = Path(directory) / f"decoder_{contrib_ops}.pipeline"
+                    build_block_checkpoint(checkpoint, path, contrib_ops=contrib_ops)
+                    protos = [onnx.load(path, load_external_data=True).prefill]
+                    if contrib_ops is False:
+                        protos.append(build_block_model(model, contrib_ops=False).get_proto())
+                    elif contrib_ops == "both":
+                        standard = protos[0]
+                        protos.append(
+                            apply_rewritings_to_model(
+                                standard, standard.rewritings[CONTRIB_REWRITING]
+                            )
+                        )
+                    for proto in protos:
+                        logits = self.run_model(proto, {**feeds, **self.empty_cache(proto, 1)})[
+                            "logits"
+                        ]
+                        np.testing.assert_allclose(logits, expected, atol=1e-4, rtol=1e-4)
 
     def test_greedy_generation(self):
+        self.check_greedy_generation(False, [[5, 4, 5, 6], [0, 0, 7, 8]])
+
+    def test_contrib_ops_greedy_generation(self):
+        self.check_greedy_generation(True, [[5, 4, 5, 6], [5, 4, 7, 8]])
+
+    def check_greedy_generation(self, contrib_ops, input_ids):
         import torch
         from onnx_light.onnx_py._onnxpykernels import runtime
         from onnx_light.onnx.reference import ReferenceEvaluator
@@ -358,7 +404,7 @@ class TestBlockQwen3_5(ExtTestCase):
         from yobx.torch import ExportOptions, to_onnx
 
         model = _randomize(Qwen3_5ForCausalLM(_make_text_config()).eval())
-        prompt = torch.tensor([[5, 4, 5, 6], [0, 0, 7, 8]])
+        prompt = torch.tensor(input_ids)
         mask = prompt.ne(0).to(torch.int64)
         expected = model.generate(
             prompt, attention_mask=mask, do_sample=False, max_new_tokens=5, pad_token_id=0
@@ -368,7 +414,7 @@ class TestBlockQwen3_5(ExtTestCase):
             path = os.path.join(folder, "model.pipeline")
             to_onnx(
                 model,
-                export_options=ExportOptions(strategy="block", block_contrib_ops=False),
+                export_options=ExportOptions(strategy="block", block_contrib_ops=contrib_ops),
                 filename=path,
                 target_opset=29,
             )
@@ -386,9 +432,10 @@ class TestBlockQwen3_5(ExtTestCase):
             pipeline_tokens = np.from_dlpack(
                 runtime.LoadedRuntimePipeline(path, context).generate(context, feeds, options)
             )
-        tokens = ReferenceEvaluator(proto).generate(feeds, max_new_tokens=5)
-        np.testing.assert_array_equal(expected.numpy(), tokens)
         np.testing.assert_array_equal(expected.numpy(), pipeline_tokens)
+        if not contrib_ops:
+            tokens = ReferenceEvaluator(proto).generate(feeds, max_new_tokens=5)
+            np.testing.assert_array_equal(expected.numpy(), tokens)
 
     def test_int4_quantization_matches_dequantized_weights(self):
         import torch

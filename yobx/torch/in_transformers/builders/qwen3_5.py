@@ -53,7 +53,10 @@ class Qwen3_5BlockBuilder(BlockBuilder):
     ``RotaryEmbedding`` and ``GroupQueryAttention`` (key/value cache without left
     padding) for the full-attention layers, ``CausalConvWithState``,
     ``LinearAttentionGate``, ``LinearAttention`` and ``GatedRMSNorm`` for the
-    linear-attention layers, with the same cache layout.
+    linear-attention layers, with the same cache layout. The model embeds local
+    functions computing them with standard operators
+    (:mod:`yobx.torch.in_transformers.builders.contrib_functions`): onnxruntime runs
+    its kernels, a runtime without these operators evaluates the functions.
     """
 
     supports_contrib_fusions = True
@@ -154,6 +157,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         g = self.builder
         shape = g.get_shape(x)
         outputs = [g.unique_name("skip_norm"), "", "", g.unique_name("skip_sum")]
+        self.contrib_function("SkipSimplifiedLayerNormalization")
         g.make_node(
             "SkipSimplifiedLayerNormalization",
             [x, residual, self._weight_plus_one(weight, name)],
@@ -367,6 +371,7 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             for states, n_heads in ((query, heads), (key, kv_heads))
         )
         lengths = self.shared("sequence_lengths", lambda: self._sequence_lengths(rotary))
+        self.contrib_function("GroupQueryAttention")
         outputs = g.make_node(
             "GroupQueryAttention",
             [query, key, value, past[0], past[1], *lengths],
@@ -421,7 +426,9 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             )
         else:
             full = cast(str, g.op.Concat(state, sequence, axis=2))
-            present = self._slice(full, -(kernel - 1), _INT64_MAX, 2)
+            # A unit kernel keeps no history: the slice is empty.
+            start = -(kernel - 1) if kernel > 1 else _INT64_MAX
+            present = self._slice(full, start, _INT64_MAX, 2)
             if self.dtype != TensorProto.FLOAT:
                 conv_weight = g.op.Cast(conv_weight, to=TensorProto.FLOAT)
             conv = g.op.Conv(
@@ -439,15 +446,11 @@ class Qwen3_5BlockBuilder(BlockBuilder):
     ) -> Tuple[str, str]:
         g = self.builder
         # The channels-last layout avoids transposing the activations, only the state.
-        state = g.op.Transpose(self._to_float(self._conv_state(past, kernel)), perm=[0, 2, 1])
+        state = g.op.Transpose(self._conv_state(past, kernel), perm=[0, 2, 1])
+        self.contrib_function("CausalConvWithState")
         outputs = g.make_node(
             "CausalConvWithState",
-            [
-                self._to_float(x),
-                self._to_float(self.initializer(f"{name}.conv1d.weight", weight)),
-                "",
-                state,
-            ],
+            [x, self.initializer(f"{name}.conv1d.weight", weight), "", state],
             outputs=2,
             domain="com.microsoft",
             activation="silu",
@@ -455,15 +458,12 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         )
         conv, present = cast(Tuple[str, str], outputs)
         shape = g.get_shape(x)
-        g.set_type(conv, TensorProto.FLOAT)
+        g.set_type(conv, self.dtype)
         g.set_shape(conv, shape)
-        g.set_type(present, TensorProto.FLOAT)
+        g.set_type(present, self.dtype)
         g.set_shape(present, (shape[0], kernel - 1, channels))
-        present = g.op.Transpose(self._from_float(present), perm=[0, 2, 1])
-        return (
-            self._from_float(conv),
-            cast(str, g.op.Unsqueeze(present, np.array([3], dtype=np.int64))),
-        )
+        present = g.op.Transpose(present, perm=[0, 2, 1])
+        return conv, cast(str, g.op.Unsqueeze(present, np.array([3], dtype=np.int64)))
 
     def _delta_rule_body(self, name: str) -> object:
         """
@@ -503,24 +503,25 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             ],
         )
 
-    def _l2norm_heads(self, states: str, n_heads: int, head_dim: int) -> str:
+    def _l2norm_heads(
+        self, states: str, n_heads: int, head_dim: int, to_float: bool = True
+    ) -> str:
         """
-        Returns the float32 ``(batch, seq, n_heads, dim)`` heads of the packed *states*
-        divided by their L2 norm.
+        Returns the ``(batch, seq, n_heads, dim)`` heads of the packed *states*
+        divided by their L2 norm, computed in float32 if *to_float* is true,
+        in the model type otherwise.
         """
         g = self.builder
+        if to_float:
+            states = self._to_float(states)
         states = cast(
-            str,
-            g.op.Reshape(
-                self._to_float(states), np.array([0, 0, n_heads, head_dim], dtype=np.int64)
-            ),
+            str, g.op.Reshape(states, np.array([0, 0, n_heads, head_dim], dtype=np.int64))
         )
         square = g.op.ReduceSum(
             g.op.Mul(states, states), np.array([-1], dtype=np.int64), keepdims=1
         )
-        return cast(
-            str, g.op.Div(states, g.op.Sqrt(g.op.Add(square, np.array(1e-6, dtype=np.float32))))
-        )
+        eps = g.op.CastLike(np.array(1e-6, dtype=np.float32), states)
+        return cast(str, g.op.Div(states, g.op.Sqrt(g.op.Add(square, eps))))
 
     def _repeat_heads(
         self, states: str, heads: int, head_dim: int, repeat: int, packed: bool = False
@@ -780,40 +781,41 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         key_heads, value_heads = attn.num_k_heads, attn.num_v_heads
         key_dim, value_dim = attn.head_k_dim, attn.head_v_dim
         batch_seq = g.get_shape(mixed)[:-1]
-        # onnxruntime implements LinearAttention and CausalConvWithState for float32 only.
-        a_log = self._to_float(self.initializer(f"{name}.A_log", attn.A_log))
+        dt_bias = self.weight_value(attn.dt_bias).detach().float()
+        decay_scale = -self.weight_value(attn.A_log).detach().float().exp()
+        self.contrib_function("LinearAttentionGate")
         outputs = g.make_node(
             "LinearAttentionGate",
             [
-                self._to_float(a),
-                self._to_float(self.initializer(f"{name}.dt_bias", attn.dt_bias)),
-                g.op.Neg(g.op.Exp(a_log)),
-                self._to_float(b),
+                a,
+                self.initializer(f"{name}.dt_bias_float", dt_bias),
+                self.initializer(f"{name}.decay_scale", decay_scale),
+                b,
             ],
             outputs=2,
             domain="com.microsoft",
         )
         decay, beta = cast(Tuple[str, str], outputs)
         for gate in (decay, beta):
-            g.set_type(gate, TensorProto.FLOAT)
+            g.set_type(gate, self.dtype)
             g.set_shape(gate, (*batch_seq, value_heads))
+        # Like transformers, the L2 normalization runs in the model type.
         packed = np.array([0, 0, key_heads * key_dim], dtype=np.int64)
-        query = g.op.Reshape(
-            self._l2norm_heads(
-                self._slice(mixed, 0, key_heads * key_dim, -1), key_heads, key_dim
-            ),
-            packed,
+        query, key = (
+            g.op.Reshape(
+                self._l2norm_heads(
+                    self._slice(mixed, start, start + key_heads * key_dim, -1),
+                    key_heads,
+                    key_dim,
+                    to_float=False,
+                ),
+                packed,
+            )
+            for start in (0, key_heads * key_dim)
         )
-        key = g.op.Reshape(
-            self._l2norm_heads(
-                self._slice(mixed, key_heads * key_dim, 2 * key_heads * key_dim, -1),
-                key_heads,
-                key_dim,
-            ),
-            packed,
-        )
-        value = self._to_float(self._slice(mixed, 2 * key_heads * key_dim, _INT64_MAX, -1))
+        value = self._slice(mixed, 2 * key_heads * key_dim, _INT64_MAX, -1)
         # Inverse GQA: value head h reads the query and key head h // (value_heads / key_heads).
+        self.contrib_function("LinearAttention")
         outputs = g.make_node(
             "LinearAttention",
             [query, key, value, state, decay, beta],
@@ -825,17 +827,13 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             kv_num_heads=value_heads,
         )
         core, present = cast(Tuple[str, str], outputs)
-        g.set_type(core, TensorProto.FLOAT)
+        g.set_type(core, self.dtype)
         g.set_shape(core, (*batch_seq, value_heads * value_dim))
         g.set_type(present, TensorProto.FLOAT)
         g.set_shape(present, (batch_seq[0], value_heads, key_dim, value_dim))
         gated = self._contrib_node(
             "GatedRMSNorm",
-            [
-                self._from_float(core),
-                self.initializer(f"{name}.norm.weight", attn.norm.weight),
-                z,
-            ],
+            [core, self.initializer(f"{name}.norm.weight", attn.norm.weight), z],
             (*batch_seq, value_heads * value_dim),
             activation="silu",
             epsilon=float(attn.norm.variance_epsilon),
