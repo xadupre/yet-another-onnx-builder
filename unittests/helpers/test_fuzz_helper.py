@@ -25,6 +25,20 @@ class TestFuzzHelper(ExtTestCase):
         results = fuzz_optimization(range(5))
         self.assertEqual(sorted(results), [0, 1, 2, 3, 4])
 
+    def test_fuzz_to_onnx(self):
+        from yobx.helpers.fuzz_helper import fuzz_to_onnx
+
+        results = fuzz_to_onnx(range(5))
+        self.assertEqual(sorted(results), [0, 1, 2, 3, 4])
+
+    def test_fuzz_to_onnx_options(self):
+        from yobx.helpers.fuzz_helper import fuzz_to_onnx
+
+        results = fuzz_to_onnx(
+            range(3), target_opset=21, dynamic_shapes=({0: "batch"}, {0: "batch"})
+        )
+        self.assertEqual(sorted(results), [0, 1, 2])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

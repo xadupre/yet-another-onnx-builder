@@ -81,3 +81,82 @@ def fuzz_optimization(
             raise AssertionError(f"seed={seed}: discrepancies {diff} > {atol}.")
         results[seed] = diff
     return results
+
+
+def fuzz_function(seed: int = 0, n_nodes: int = 8, n_inputs: int = 2):
+    """
+    Builds a random numpy function made of elementwise operators.
+
+    :param seed: seed of the random generator
+    :param n_nodes: number of random operations
+    :param n_inputs: number of inputs
+    :return: a function taking *n_inputs* arrays, it works on numpy arrays
+        and on the tracing proxies used by :func:`yobx.to_onnx`
+
+    Returns:
+        The random function.
+    """
+    if n_nodes < 1 or n_inputs < 1:
+        raise ValueError(f"n_nodes={n_nodes} and n_inputs={n_inputs} must be positive.")
+    rnd = numpy.random.RandomState(seed)
+    unary = (numpy.negative, numpy.absolute, numpy.tanh)
+    binary = (numpy.add, numpy.subtract, numpy.multiply, numpy.maximum, numpy.minimum)
+    steps = []
+    for i in range(n_nodes):
+        available = n_inputs + i
+        if rnd.randint(2) == 0:
+            steps.append((unary[rnd.randint(len(unary))], (rnd.randint(available),)))
+        else:
+            steps.append(
+                (binary[rnd.randint(len(binary))], (rnd.randint(available), rnd.randint(available)))
+            )
+
+    def fuzzed(*inputs):
+        values = list(inputs)
+        for function, indices in steps:
+            values.append(function(*[values[i] for i in indices]))
+        return values[-1]
+
+    return fuzzed
+
+
+def fuzz_to_onnx(
+    seeds: Optional[List[int]] = None,
+    atol: float = 1e-5,
+    n_nodes: int = 8,
+    n_inputs: int = 2,
+    shape=(3, 4),
+    **to_onnx_kwargs,
+) -> Dict[int, float]:
+    """
+    Checks that :func:`yobx.to_onnx` converts random numpy functions correctly.
+
+    :param seeds: seeds to try, ``range(10)`` by default
+    :param atol: absolute tolerance
+    :param n_nodes: number of random operations
+    :param n_inputs: number of inputs
+    :param shape: shape of every input
+    :param to_onnx_kwargs: options forwarded to :func:`yobx.to_onnx`
+        (``target_opset``, ``dynamic_shapes``, ``large_model``,
+        ``return_optimize_report``, ...)
+    :return: maximum absolute discrepancy for every seed
+
+    Returns:
+        The maximum absolute discrepancy for every seed.
+    """
+    from onnx_light.onnx.reference import ReferenceEvaluator
+    from ..convert import to_onnx
+
+    results: Dict[int, float] = {}
+    for seed in seeds if seeds is not None else range(10):
+        function = fuzz_function(seed, n_nodes=n_nodes, n_inputs=n_inputs)
+        rnd = numpy.random.RandomState(seed)
+        inputs = tuple(rnd.randn(*shape).astype(numpy.float32) for _ in range(n_inputs))
+        artifact = to_onnx(function, inputs, **to_onnx_kwargs)
+        feeds = {i.name: x for i, x in zip(artifact.proto.graph.input, inputs)}
+        got = ReferenceEvaluator(artifact.proto).run(None, feeds)[0]
+        diff = float(numpy.abs(numpy.asarray(function(*inputs)) - got).max())
+        if not diff <= atol:
+            raise AssertionError(f"seed={seed}: discrepancies {diff} > {atol}.")
+        results[seed] = diff
+    return results

@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - Unreleased
 
-- Added `yobx.helpers.fuzz_helper` (`fuzz_model`, `fuzz_optimization`) which builds random
+- Added `yobx.helpers.fuzz_helper` (`fuzz_model`, `fuzz_optimization`, `fuzz_to_onnx`) which builds random
   elementwise models and checks optimization preserves their outputs.
 - Bumped the release version to `0.3.0`.
 - Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
