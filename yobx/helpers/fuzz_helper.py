@@ -107,9 +107,8 @@ def fuzz_function(seed: int = 0, n_nodes: int = 8, n_inputs: int = 2):
         if rnd.randint(2) == 0:
             steps.append((unary[rnd.randint(len(unary))], (rnd.randint(available),)))
         else:
-            steps.append(
-                (binary[rnd.randint(len(binary))], (rnd.randint(available), rnd.randint(available)))
-            )
+            function = binary[rnd.randint(len(binary))]
+            steps.append((function, (rnd.randint(available), rnd.randint(available))))
 
     def fuzzed(*inputs):
         values = list(inputs)
