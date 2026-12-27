@@ -7,128 +7,105 @@ and name: onnxruntime runs its fused kernels while a runtime without the contrib
 operators, such as onnx-light, evaluates the functions. Every function covers the
 inputs and attributes the builders use, the docstrings list the limitations.
 Numerical attributes are referenced (``ref_attr_name``), so one function serves every
-call in a model.
+call in a model. The functions are built with
+:class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 """
 
-from typing import Callable, Dict, List, Optional, Sequence
+from typing import Callable, Dict, Optional, Sequence, Tuple, cast
 
 import numpy as np
-from onnx_light.onnx import AttributeProto, FunctionProto, GraphProto, NodeProto, TensorProto
+from onnx_light.onnx import AttributeProto, FunctionProto, GraphProto, TensorProto
 from onnx_light.onnx import helper
-from onnx_light.onnx.numpy_helper import from_array
+from ....builder.onnxlight import OnnxLightGraphBuilder
 
 #: Domain of the functions, the one of the operators they replace.
 CONTRIB_DOMAIN = "com.microsoft"
 
 _INT64_MAX = np.iinfo(np.int64).max
+_FLOAT = TensorProto.FLOAT
 
 
-class _Nodes:
+def _ints(*values: int) -> np.ndarray:
+    """Returns a 1D int64 constant."""
+    return np.array(values, dtype=np.int64)
+
+
+def _builder(opset: int, inputs: Sequence[Tuple[str, int, int]]) -> OnnxLightGraphBuilder:
     """
-    Collects the nodes of a function body or a subgraph.
-
-    :param scope: prefix of the intermediate names, a subgraph cannot reuse
-        a name of its parent graph
+    Returns a builder declaring the inputs ``(name, element type, rank)``.
+    The element types only drive the shape inference while the function is built:
+    the function body is not typed, the floating inputs may be float16 or float32.
     """
+    g = OnnxLightGraphBuilder(opset)
+    for name, elem_type, rank in inputs:
+        # Unknown dimensions: onnx-light does not estimate the memory of a node
+        # whose attributes are references.
+        g.make_tensor_input(name, elem_type, (None,) * rank)
+    return g
 
-    def __init__(self, scope: str = "") -> None:
-        self.nodes: List[NodeProto] = []
-        self.scope = scope
-        self._count = 0
 
-    def name(self, prefix: str) -> str:
-        """Returns a new intermediate name."""
-        self._count += 1
-        return f"{self.scope}{prefix}_{self._count}"
+def _attribute(g: OnnxLightGraphBuilder, attribute: str, kind: int) -> str:
+    """Returns a scalar constant holding the value of a function attribute."""
+    ref = AttributeProto()
+    ref.name = "value_float" if kind == AttributeProto.FLOAT else "value_int"
+    ref.ref_attr_name = attribute
+    ref.type = kind
+    output = cast(str, g.make_node("Constant", [], attributes=[ref], _infer_shapes=False))
+    g.set_type(output, _FLOAT if kind == AttributeProto.FLOAT else TensorProto.INT64)
+    g.set_shape(output, ())
+    return output
 
-    def op(self, op_type: str, inputs: Sequence[str], n_outputs: int = 1, **kwargs) -> List[str]:
-        """Appends a node and returns its outputs."""
-        outputs = [self.name(op_type.lower()) for _ in range(n_outputs)]
-        self.nodes.append(helper.make_node(op_type, list(inputs), outputs, **kwargs))
-        return outputs
 
-    def one(self, op_type: str, inputs: Sequence[str], **kwargs) -> str:
-        """Appends a single-output node and returns its output."""
-        return self.op(op_type, inputs, **kwargs)[0]
+def _dim(g: OnnxLightGraphBuilder, x: str, axis: int) -> str:
+    """Returns dimension *axis* of *x* as a 1D int64 tensor."""
+    return cast(str, g.op.Shape(x, start=axis, end=axis + 1 if axis != -1 else None))
 
-    def to(self, op_type: str, inputs: Sequence[str], output: str, **kwargs) -> str:
-        """Appends a node writing the given output."""
-        self.nodes.append(helper.make_node(op_type, list(inputs), [output], **kwargs))
-        return output
 
-    def const(self, value: np.ndarray) -> str:
-        """Returns a constant."""
-        name = self.name("cst")
-        self.nodes.append(helper.make_node("Constant", [], [name], value=from_array(value, name)))
-        return name
-
-    def attr(self, attribute: str, kind: int) -> str:
-        """Returns a scalar constant holding the value of a function attribute."""
-        name = self.name(attribute)
-        node = helper.make_node("Constant", [], [name])
-        ref = node.attribute.add()
-        ref.name = "value_float" if kind == AttributeProto.FLOAT else "value_int"
-        ref.ref_attr_name = attribute
-        ref.type = kind
-        self.nodes.append(node)
-        return name
-
-    def int1(self, *values: int) -> str:
-        """Returns a 1D int64 constant."""
-        return self.const(np.array(values, dtype=np.int64))
-
-    def to_float(self, x: str) -> str:
-        """Casts to float32."""
-        return self.one("Cast", [x], to=TensorProto.FLOAT)
-
-    def dim(self, x: str, axis: int) -> str:
-        """Returns dimension *axis* of *x* as a 1D int64 tensor."""
-        return self.one("Shape", [x], start=axis, end=axis + 1 if axis != -1 else None)
-
-    def slice_last(self, x: str, start: str, end: str) -> str:
-        """Slices the last axis between two 1D tensors."""
-        return self.one("Slice", [x, start, end, self.int1(-1)])
+def _to_float(g: OnnxLightGraphBuilder, x: str) -> str:
+    """Casts to float32."""
+    return cast(str, g.op.Cast(x, to=_FLOAT))
 
 
 def _function(
+    g: OnnxLightGraphBuilder,
     name: str,
-    inputs: Sequence[str],
     outputs: Sequence[str],
-    body: _Nodes,
-    opset: int,
     attributes: Sequence[str] = (),
     defaults: Optional[Dict[str, object]] = None,
     doc_string: Optional[str] = None,
 ) -> FunctionProto:
+    """Declares the outputs and returns the function built by *g*."""
     defaults = defaults or {}
-    return helper.make_function(
-        CONTRIB_DOMAIN,
-        name,
-        list(inputs),
-        list(outputs),
-        body.nodes,
-        [helper.make_opsetid("", opset)],
-        attributes=[a for a in attributes if a not in defaults],
-        attribute_protos=[helper.make_attribute(k, v) for k, v in defaults.items()],
-        doc_string=doc_string,
-    )
+    g.make_tensor_output(list(outputs))
+    function = g.inner_builder.to_function(CONTRIB_DOMAIN)
+    function.name = name
+    # The annotations come from the element types chosen to build the function,
+    # the function is not typed.
+    function.ClearField("value_info")
+    function.attribute.extend(a for a in attributes if a not in defaults)
+    function.attribute_proto.extend(helper.make_attribute(k, v) for k, v in defaults.items())
+    if doc_string:
+        function.doc_string = doc_string
+    return function
 
 
-def _rms(b: _Nodes, x32: str, epsilon: str) -> str:
+def _rms(g: OnnxLightGraphBuilder, x32: str, epsilon: str) -> str:
     """Returns ``x32 / sqrt(mean(x32^2, -1) + epsilon)``."""
-    mean = b.one("ReduceMean", [b.one("Mul", [x32, x32]), b.int1(-1)], keepdims=1)
-    return b.one("Div", [x32, b.one("Sqrt", [b.one("Add", [mean, epsilon])])])
+    mean = g.op.ReduceMean(g.op.Mul(x32, x32), _ints(-1), keepdims=1)
+    return cast(str, g.op.Div(x32, g.op.Sqrt(g.op.Add(mean, epsilon))))
 
 
-def _scale_or_default(b: _Nodes, head_dim: str) -> str:
+def _scale_or_default(g: OnnxLightGraphBuilder, head_dim: str) -> str:
     """Returns the attribute ``scale`` or ``1/sqrt(head_dim)`` if it is zero."""
-    scale = b.attr("scale", AttributeProto.FLOAT)
-    default = b.one(
-        "Reciprocal", [b.one("Sqrt", [b.one("Cast", [head_dim], to=TensorProto.FLOAT)])]
-    )
-    zero = b.const(np.array(0, dtype=np.float32))
-    return b.one(
-        "Where", [b.one("Equal", [scale, zero]), b.one("Squeeze", [default, b.int1(0)]), scale]
+    scale = _attribute(g, "scale", AttributeProto.FLOAT)
+    default = g.op.Reciprocal(g.op.Sqrt(g.op.Cast(head_dim, to=_FLOAT)))
+    return cast(
+        str,
+        g.op.Where(
+            g.op.Equal(scale, np.array(0, dtype=np.float32)),
+            g.op.Squeeze(default, _ints(0)),
+            scale,
+        ),
     )
 
 
@@ -138,21 +115,19 @@ def make_skip_simplified_layer_normalization(opset: int) -> FunctionProto:
     ``s = input + skip`` and ``output = s / sqrt(mean(s^2) + epsilon) * gamma``
     computed in float32. The optional ``bias`` input is not supported.
     """
-    b = _Nodes()
-    total = b.to("Add", ["input", "skip"], "input_skip_bias_sum")
-    x32 = b.to_float(total)
-    epsilon = b.attr("epsilon", AttributeProto.FLOAT)
-    mean2 = b.one("ReduceMean", [b.one("Mul", [x32, x32]), b.int1(-1)], keepdims=1)
-    inv = b.to("Reciprocal", [b.one("Sqrt", [b.one("Add", [mean2, epsilon])])], "inv_std_var")
-    b.to("ReduceMean", [x32, b.int1(-1)], "mean", keepdims=1)
-    norm = b.one("Mul", [b.one("Mul", [x32, inv]), b.to_float("gamma")])
-    b.to("CastLike", [norm, "input"], "output")
+    g = _builder(opset, [("input", _FLOAT, 3), ("skip", _FLOAT, 3), ("gamma", _FLOAT, 1)])
+    total = cast(str, g.op.Add("input", "skip", outputs=["input_skip_bias_sum"]))
+    x32 = _to_float(g, total)
+    epsilon = _attribute(g, "epsilon", AttributeProto.FLOAT)
+    mean2 = g.op.ReduceMean(g.op.Mul(x32, x32), _ints(-1), keepdims=1)
+    inv = g.op.Reciprocal(g.op.Sqrt(g.op.Add(mean2, epsilon)), outputs=["inv_std_var"])
+    g.op.ReduceMean(x32, _ints(-1), keepdims=1, outputs=["mean"])
+    norm = g.op.Mul(g.op.Mul(x32, inv), _to_float(g, "gamma"))
+    g.op.CastLike(norm, "input", outputs=["output"])
     return _function(
+        g,
         "SkipSimplifiedLayerNormalization",
-        ["input", "skip", "gamma"],
         ["output", "mean", "inv_std_var", "input_skip_bias_sum"],
-        b,
-        opset,
         defaults={"epsilon": 1e-12},
         doc_string=make_skip_simplified_layer_normalization.__doc__,
     )
@@ -165,32 +140,36 @@ def make_rotary_embedding(opset: int) -> FunctionProto:
     The rotated dimension is twice the last dimension of ``cos_cache``,
     the remaining dimensions of every head are left unchanged (partial rotary).
     """
-    b = _Nodes()
-    cos = b.one("Unsqueeze", [b.one("Gather", ["cos_cache", "position_ids"]), b.int1(2)])
-    sin = b.one("Unsqueeze", [b.one("Gather", ["sin_cache", "position_ids"]), b.int1(2)])
-    half = b.dim("cos_cache", 1)
-    rotary = b.one("Mul", [half, b.int1(2)])
-    hidden = b.dim("input", 2)
-    heads = b.one("Unsqueeze", [b.attr("num_heads", AttributeProto.INT), b.int1(0)])
-    # num_heads = 0 means the rotation covers the whole head.
-    heads = b.one(
-        "Where", [b.one("Greater", [heads, b.int1(0)]), heads, b.one("Div", [hidden, rotary])]
-    )
-    x = b.one("Reshape", ["input", b.one("Concat", [b.int1(0, 0), heads, b.int1(-1)], axis=0)])
-    zero, end = b.int1(0), b.int1(_INT64_MAX)
-    x1 = b.slice_last(x, zero, half)
-    x2 = b.slice_last(x, half, rotary)
-    rest = b.slice_last(x, rotary, end)
-    first = b.one("Sub", [b.one("Mul", [x1, cos]), b.one("Mul", [x2, sin])])
-    second = b.one("Add", [b.one("Mul", [x2, cos]), b.one("Mul", [x1, sin])])
-    rotated = b.one("Concat", [first, second, rest], axis=-1)
-    b.to("Reshape", [rotated, b.one("Shape", ["input"])], "output")
-    return _function(
-        "RotaryEmbedding",
-        ["input", "position_ids", "cos_cache", "sin_cache"],
-        ["output"],
-        b,
+    g = _builder(
         opset,
+        [
+            ("input", _FLOAT, 3),
+            ("position_ids", TensorProto.INT64, 2),
+            ("cos_cache", _FLOAT, 2),
+            ("sin_cache", _FLOAT, 2),
+        ],
+    )
+    cos = g.op.Unsqueeze(g.op.Gather("cos_cache", "position_ids"), _ints(2))
+    sin = g.op.Unsqueeze(g.op.Gather("sin_cache", "position_ids"), _ints(2))
+    half = _dim(g, "cos_cache", 1)
+    rotary = g.op.Mul(half, _ints(2))
+    hidden = _dim(g, "input", 2)
+    heads = g.op.Unsqueeze(_attribute(g, "num_heads", AttributeProto.INT), _ints(0))
+    # num_heads = 0 means the rotation covers the whole head.
+    heads = g.op.Where(g.op.Greater(heads, _ints(0)), heads, g.op.Div(hidden, rotary))
+    x = g.op.Reshape("input", g.op.Concat(_ints(0, 0), heads, _ints(-1), axis=0))
+    last = _ints(-1)
+    x1 = g.op.Slice(x, _ints(0), half, last)
+    x2 = g.op.Slice(x, half, rotary, last)
+    rest = g.op.Slice(x, rotary, _ints(_INT64_MAX), last)
+    first = g.op.Sub(g.op.Mul(x1, cos), g.op.Mul(x2, sin))
+    second = g.op.Add(g.op.Mul(x2, cos), g.op.Mul(x1, sin))
+    rotated = g.op.Concat(first, second, rest, axis=-1)
+    g.op.Reshape(rotated, g.op.Shape("input"), outputs=["output"])
+    return _function(
+        g,
+        "RotaryEmbedding",
+        ["output"],
         defaults={
             "num_heads": 0,
             "interleaved": 0,
@@ -211,56 +190,56 @@ def make_group_query_attention(opset: int) -> FunctionProto:
     right padding). The softmax is computed in float32. Rotary, softcap, local window
     and quantized caches are not supported.
     """
-    b = _Nodes()
+    g = _builder(
+        opset,
+        [
+            ("query", _FLOAT, 3),
+            ("key", _FLOAT, 3),
+            ("value", _FLOAT, 3),
+            ("past_key", _FLOAT, 4),
+            ("past_value", _FLOAT, 4),
+            ("seqlens_k", TensorProto.INT32, 1),
+            ("total_sequence_length", TensorProto.INT32, 0),
+        ],
+    )
     # The dimensions come from the cache, no integer division by an attribute.
-    head_dim = b.dim("past_key", 3)
-    kv_heads = b.dim("past_key", 1)
-    perm = [0, 2, 1, 3]
+    head_dim = _dim(g, "past_key", 3)
+    kv_heads = _dim(g, "past_key", 1)
 
     def split(x: str) -> str:
-        shape = b.one("Concat", [b.int1(0, 0, -1), head_dim], axis=0)
-        return b.one("Transpose", [b.one("Reshape", [x, shape])], perm=perm)
+        shape = g.op.Concat(_ints(0, 0, -1), head_dim, axis=0)
+        return cast(str, g.op.Transpose(g.op.Reshape(x, shape), perm=[0, 2, 1, 3]))
 
-    key = b.to("Concat", ["past_key", split("key")], "present_key", axis=2)
-    value = b.to("Concat", ["past_value", split("value")], "present_value", axis=2)
+    key = cast(str, g.op.Concat("past_key", split("key"), axis=2, outputs=["present_key"]))
+    value = cast(
+        str, g.op.Concat("past_value", split("value"), axis=2, outputs=["present_value"])
+    )
     # (batch, kv_heads, group, seq, head_size) @ (batch, kv_heads, 1, head_size, total)
-    query = b.one(
-        "Reshape",
-        ["query", b.one("Concat", [b.int1(0, 0), kv_heads, b.int1(-1), head_dim], axis=0)],
+    query = g.op.Reshape("query", g.op.Concat(_ints(0, 0), kv_heads, _ints(-1), head_dim, axis=0))
+    query = g.op.Transpose(query, perm=[0, 2, 3, 1, 4])
+    keys_t = g.op.Transpose(g.op.Unsqueeze(key, _ints(2)), perm=[0, 1, 2, 4, 3])
+    scores = g.op.Mul(
+        _to_float(g, cast(str, g.op.MatMul(query, keys_t))), _scale_or_default(g, head_dim)
     )
-    query = b.one("Transpose", [query], perm=[0, 2, 3, 1, 4])
-    keys_t = b.one("Transpose", [b.one("Unsqueeze", [key, b.int1(2)])], perm=[0, 1, 2, 4, 3])
-    scores = b.one(
-        "Mul", [b.to_float(b.one("MatMul", [query, keys_t])), _scale_or_default(b, head_dim)]
-    )
-    seq = b.one("Squeeze", [b.dim("query", 1), b.int1(0)])
-    total = b.one("Squeeze", [b.dim(key, 2), b.int1(0)])
-    one = b.const(np.array(1, dtype=np.int64))
-    zero = b.const(np.array(0, dtype=np.int64))
-    lengths = b.one("Cast", ["seqlens_k"], to=TensorProto.INT64)
-    past = b.one("Sub", [b.one("Add", [lengths, one]), seq])
-    positions = b.one(
-        "Add", [b.one("Unsqueeze", [past, b.int1(1)]), b.one("Range", [zero, seq, one])]
-    )
-    allowed = b.one(
-        "LessOrEqual",
-        [b.one("Range", [zero, total, one]), b.one("Unsqueeze", [positions, b.int1(2)])],
-    )
-    allowed = b.one("Unsqueeze", [allowed, b.int1(1, 2)])
-    lowest = b.const(np.array(np.finfo(np.float32).min, dtype=np.float32))
-    probs = b.one("Softmax", [b.one("Where", [allowed, scores, lowest])], axis=-1)
-    output = b.one(
-        "MatMul", [b.one("CastLike", [probs, "query"]), b.one("Unsqueeze", [value, b.int1(2)])]
-    )
+    seq = g.op.Squeeze(_dim(g, "query", 1), _ints(0))
+    total = g.op.Squeeze(_dim(g, key, 2), _ints(0))
+    one = np.array(1, dtype=np.int64)
+    zero = np.array(0, dtype=np.int64)
+    lengths = g.op.Cast("seqlens_k", to=TensorProto.INT64)
+    past = g.op.Sub(g.op.Add(lengths, one), seq)
+    positions = g.op.Add(g.op.Unsqueeze(past, _ints(1)), g.op.Range(zero, seq, one))
+    allowed = g.op.LessOrEqual(g.op.Range(zero, total, one), g.op.Unsqueeze(positions, _ints(2)))
+    allowed = g.op.Unsqueeze(allowed, _ints(1, 2))
+    lowest = np.array(np.finfo(np.float32).min, dtype=np.float32)
+    probs = g.op.Softmax(g.op.Where(allowed, scores, lowest), axis=-1)
+    output = g.op.MatMul(g.op.CastLike(probs, "query"), g.op.Unsqueeze(value, _ints(2)))
     # (batch, kv_heads, group, seq, head_size) -> (batch, seq, kv_heads * group * head_size)
-    output = b.one("Transpose", [output], perm=[0, 3, 1, 2, 4])
-    b.to("Reshape", [output, b.int1(0, 0, -1)], "output")
+    output = g.op.Transpose(output, perm=[0, 3, 1, 2, 4])
+    g.op.Reshape(output, _ints(0, 0, -1), outputs=["output"])
     return _function(
+        g,
         "GroupQueryAttention",
-        ["query", "key", "value", "past_key", "past_value", "seqlens_k", "total_sequence_length"],
         ["output", "present_key", "present_value"],
-        b,
-        opset,
         attributes=["num_heads", "kv_num_heads"],
         defaults={"scale": 0.0},
         doc_string=make_group_query_attention.__doc__,
@@ -273,19 +252,15 @@ def make_linear_attention_gate(opset: int) -> FunctionProto:
     ``decay = decay_scale * softplus(a + dt_bias)`` computed in float32 and
     ``beta = sigmoid(b)``.
     """
-    b = _Nodes()
-    decay = b.one(
-        "Mul", ["decay_scale", b.one("Softplus", [b.one("Add", [b.to_float("a"), "dt_bias"])])]
-    )
-    b.to("CastLike", [decay, "a"], "decay")
-    b.to("Sigmoid", ["b"], "beta")
-    return _function(
-        "LinearAttentionGate",
-        ["a", "dt_bias", "decay_scale", "b"],
-        ["decay", "beta"],
-        b,
+    g = _builder(
         opset,
-        doc_string=make_linear_attention_gate.__doc__,
+        [("a", _FLOAT, 3), ("dt_bias", _FLOAT, 1), ("decay_scale", _FLOAT, 1), ("b", _FLOAT, 3)],
+    )
+    decay = g.op.Mul("decay_scale", g.op.Softplus(g.op.Add(_to_float(g, "a"), "dt_bias")))
+    g.op.CastLike(decay, "a", outputs=["decay"])
+    g.op.Sigmoid("b", outputs=["beta"])
+    return _function(
+        g, "LinearAttentionGate", ["decay", "beta"], doc_string=make_linear_attention_gate.__doc__
     )
 
 
@@ -295,26 +270,20 @@ def make_gated_rms_norm(opset: int) -> FunctionProto:
     every chunk of ``C = len(scale)`` values of ``X`` is divided by its root mean square,
     multiplied by ``scale`` and by ``silu(gate)``, in float32.
     """
-    b = _Nodes()
-    shape = b.one("Shape", ["X"])
-    chunks = b.one(
-        "Concat", [b.one("Shape", ["X"], end=-1), b.int1(-1), b.one("Shape", ["scale"])], axis=0
+    g = _builder(opset, [("X", _FLOAT, 3), ("scale", _FLOAT, 1), ("gate", _FLOAT, 3)])
+    shape = g.op.Shape("X")
+    chunks = g.op.Concat(g.op.Shape("X", end=-1), _ints(-1), g.op.Shape("scale"), axis=0)
+    x32 = cast(str, g.op.Reshape(_to_float(g, "X"), chunks))
+    norm = g.op.Mul(
+        _rms(g, x32, _attribute(g, "epsilon", AttributeProto.FLOAT)), _to_float(g, "scale")
     )
-    x32 = b.one("Reshape", [b.to_float("X"), chunks])
-    norm = b.one(
-        "Mul", [_rms(b, x32, b.attr("epsilon", AttributeProto.FLOAT)), b.to_float("scale")]
-    )
-    gate = b.to_float("gate")
-    gated = b.one(
-        "Mul", [b.one("Reshape", [norm, shape]), b.one("Mul", [gate, b.one("Sigmoid", [gate])])]
-    )
-    b.to("CastLike", [gated, "X"], "Y")
+    gate = _to_float(g, "gate")
+    gated = g.op.Mul(g.op.Reshape(norm, shape), g.op.Mul(gate, g.op.Sigmoid(gate)))
+    g.op.CastLike(gated, "X", outputs=["Y"])
     return _function(
+        g,
         "GatedRMSNorm",
-        ["X", "scale", "gate"],
         ["Y"],
-        b,
-        opset,
         defaults={"epsilon": 1e-5, "activation": "silu"},
         doc_string=make_gated_rms_norm.__doc__,
     )
@@ -328,86 +297,79 @@ def make_causal_conv_with_state(opset: int) -> FunctionProto:
     (batch, kernel - 1, channels)``. ``present_state`` holds the last ``kernel - 1``
     values. From opset 27, it calls the standard operator.
     """
-    b = _Nodes()
-    sequence = b.one("Transpose", ["input"], perm=[0, 2, 1])
-    state = b.one("Transpose", ["past_state"], perm=[0, 2, 1])
+    g = _builder(
+        opset,
+        [
+            ("input", _FLOAT, 3),
+            ("weight", _FLOAT, 3),
+            ("bias", _FLOAT, 1),
+            ("past_state", _FLOAT, 3),
+        ],
+    )
+    sequence = g.op.Transpose("input", perm=[0, 2, 1])
+    state = g.op.Transpose("past_state", perm=[0, 2, 1])
     if opset >= 27:
-        output, present = b.op(
-            "CausalConvWithState", [sequence, "weight", "", state], n_outputs=2, activation="silu"
+        output, present = g.op.CausalConvWithState(
+            sequence, "weight", "", state, activation="silu", outputs=2
         )
     else:
-        full = b.one("Concat", [state, sequence], axis=2)
-        kernel = b.dim("weight", 2)
-        one = b.const(np.array(1, dtype=np.int64))
-        zero = b.const(np.array(0, dtype=np.int64))
-        squeeze = b.int1(0)
+        full = cast(str, g.op.Concat(state, sequence, axis=2))
+        kernel = _dim(g, "weight", 2)
+        one = np.array(1, dtype=np.int64)
+        zero = np.array(0, dtype=np.int64)
         # Output t reads the padded positions t, ..., t + kernel - 1.
-        taps = b.one(
-            "Add",
-            [
-                b.one(
-                    "Unsqueeze",
-                    [
-                        b.one(
-                            "Range", [zero, b.one("Squeeze", [b.dim("input", 1), squeeze]), one]
-                        ),
-                        b.int1(1),
-                    ],
-                ),
-                b.one("Range", [zero, b.one("Squeeze", [kernel, squeeze]), one]),
-            ],
+        taps = g.op.Add(
+            g.op.Unsqueeze(
+                g.op.Range(zero, g.op.Squeeze(_dim(g, "input", 1), _ints(0)), one), _ints(1)
+            ),
+            g.op.Range(zero, g.op.Squeeze(kernel, _ints(0)), one),
         )
-        windows = b.one("Gather", [b.to_float(full), taps], axis=2)
-        weight = b.one(
-            "Unsqueeze", [b.one("Reshape", [b.to_float("weight"), b.int1(0, -1)]), b.int1(1)]
-        )
-        conv = b.one("ReduceSum", [b.one("Mul", [windows, weight]), b.int1(-1)], keepdims=0)
-        output = b.one("CastLike", [b.one("Mul", [conv, b.one("Sigmoid", [conv])]), "input"])
-        start = b.one("Sub", [b.dim(full, 2), b.one("Sub", [kernel, b.int1(1)])])
-        present = b.one("Slice", [full, start, b.int1(_INT64_MAX), b.int1(2)])
-    b.to("Transpose", [output], "output", perm=[0, 2, 1])
-    b.to("Transpose", [present], "present_state", perm=[0, 2, 1])
+        windows = g.op.Gather(_to_float(g, full), taps, axis=2)
+        weight = g.op.Unsqueeze(g.op.Reshape(_to_float(g, "weight"), _ints(0, -1)), _ints(1))
+        conv = g.op.ReduceSum(g.op.Mul(windows, weight), _ints(-1), keepdims=0)
+        output = g.op.CastLike(g.op.Mul(conv, g.op.Sigmoid(conv)), "input")
+        start = g.op.Sub(_dim(g, full, 2), g.op.Sub(kernel, _ints(1)))
+        present = g.op.Slice(full, start, _ints(_INT64_MAX), _ints(2))
+    g.op.Transpose(output, perm=[0, 2, 1], outputs=["output"])
+    g.op.Transpose(present, perm=[0, 2, 1], outputs=["present_state"])
     return _function(
+        g,
         "CausalConvWithState",
-        ["input", "weight", "bias", "past_state"],
         ["output", "present_state"],
-        b,
-        opset,
         defaults={"activation": "silu", "channels_last": 1},
         doc_string=make_causal_conv_with_state.__doc__,
     )
 
 
-def _delta_rule_step() -> GraphProto:
+def _delta_rule_step(opset: int) -> GraphProto:
     """Returns the Scan body of the gated delta rule, see :func:`make_linear_attention`."""
-    b = _Nodes("step_")
-    decay = b.one("Unsqueeze", [b.one("Exp", ["decay_t"]), b.int1(2, 3)])
-    state = b.one("Mul", ["state", decay])
-    key = b.one("Unsqueeze", ["key_t", b.int1(3)])
-    memory = b.one("ReduceSum", [b.one("Mul", [state, key]), b.int1(2)], keepdims=0)
-    delta = b.one(
-        "Mul", [b.one("Sub", ["value_t", memory]), b.one("Unsqueeze", ["beta_t", b.int1(2)])]
-    )
-    b.to("Add", [state, b.one("Mul", [key, b.one("Unsqueeze", [delta, b.int1(2)])])], "new_state")
-    query = b.one("Unsqueeze", ["query_t", b.int1(3)])
-    b.to("ReduceSum", [b.one("Mul", ["new_state", query]), b.int1(2)], "output_t", keepdims=0)
-
-    def info(name: str, rank: int):
-        return helper.make_tensor_value_info(name, TensorProto.FLOAT, [None] * rank)
-
-    return helper.make_graph(
-        b.nodes,
-        "gated_delta_step",
+    g = _builder(
+        opset,
         [
-            info("state", 4),
-            info("query_t", 3),
-            info("key_t", 3),
-            info("value_t", 3),
-            info("decay_t", 2),
-            info("beta_t", 2),
+            ("step_state", _FLOAT, 4),
+            ("step_query", _FLOAT, 3),
+            ("step_key", _FLOAT, 3),
+            ("step_value", _FLOAT, 3),
+            ("step_decay", _FLOAT, 2),
+            ("step_beta", _FLOAT, 2),
         ],
-        [info("new_state", 4), info("output_t", 3)],
     )
+    # A subgraph cannot reuse a name of the function body.
+    with g.prefix_name_context("step"):
+        decay = g.op.Unsqueeze(g.op.Exp("step_decay"), _ints(2, 3))
+        state = g.op.Mul("step_state", decay)
+        key = g.op.Unsqueeze("step_key", _ints(3))
+        memory = g.op.ReduceSum(g.op.Mul(state, key), _ints(2), keepdims=0)
+        delta = g.op.Mul(g.op.Sub("step_value", memory), g.op.Unsqueeze("step_beta", _ints(2)))
+        new_state = g.op.Add(
+            state, g.op.Mul(key, g.op.Unsqueeze(delta, _ints(2))), outputs=["step_new_state"]
+        )
+        query = g.op.Unsqueeze("step_query", _ints(3))
+        g.op.ReduceSum(g.op.Mul(new_state, query), _ints(2), keepdims=0, outputs=["step_output"])
+    g.make_tensor_output(["step_new_state", "step_output"])
+    graph = g.inner_builder.to_graph()
+    graph.name = "gated_delta_step"
+    return graph
 
 
 def make_linear_attention(opset: int) -> FunctionProto:
@@ -418,13 +380,19 @@ def make_linear_attention(opset: int) -> FunctionProto:
     From opset 29, it calls the standard operator with ``v_num_heads``, before,
     a ``Scan`` runs the recurrence in float32.
     """
-    b = _Nodes()
+    g = _builder(
+        opset,
+        [
+            ("query", _FLOAT, 3),
+            ("key", _FLOAT, 3),
+            ("value", _FLOAT, 3),
+            ("past_state", _FLOAT, 4),
+            ("decay", _FLOAT, 3),
+            ("beta", _FLOAT, 3),
+        ],
+    )
     if opset >= 29:
-        node = helper.make_node(
-            "LinearAttention",
-            ["query", "key", "value", "past_state", "decay", "beta"],
-            ["output", "present_state"],
-        )
+        refs = []
         for name, ref, kind in (
             ("update_rule", "update_rule", AttributeProto.STRING),
             ("scale", "scale", AttributeProto.FLOAT),
@@ -432,54 +400,64 @@ def make_linear_attention(opset: int) -> FunctionProto:
             ("kv_num_heads", "q_num_heads", AttributeProto.INT),
             ("v_num_heads", "kv_num_heads", AttributeProto.INT),
         ):
-            attribute = node.attribute.add()
+            attribute = AttributeProto()
             attribute.name, attribute.ref_attr_name, attribute.type = name, ref, kind
-        b.nodes.append(node)
+            refs.append(attribute)
+        # The attribute values are only known when the function is called.
+        g.make_node(
+            "LinearAttention",
+            ["query", "key", "value", "past_state", "decay", "beta"],
+            outputs=["output", "present_state"],
+            attributes=refs,
+            _infer_shapes=False,
+        )
+        g.set_type("output", _FLOAT)
+        g.set_rank("output", 3)
+        g.set_type("present_state", _FLOAT)
+        g.set_rank("present_state", 4)
     else:
         # The dimensions come from the state, no integer division by an attribute.
-        state = b.to_float("past_state")
-        key_dim = b.dim(state, 2)
-        value_dim = b.dim(state, 3)
-        kv_heads = b.dim(state, 1)
-        value = b.one(
-            "Reshape",
-            [b.to_float("value"), b.one("Concat", [b.int1(0, 0), kv_heads, value_dim], axis=0)],
+        state = _to_float(g, "past_state")
+        key_dim = _dim(g, state, 2)
+        value_dim = _dim(g, state, 3)
+        kv_heads = _dim(g, state, 1)
+        value = g.op.Reshape(
+            _to_float(g, "value"), g.op.Concat(_ints(0, 0), kv_heads, value_dim, axis=0)
         )
-        repeated_shape = b.one("Concat", [b.one("Shape", [value], end=3), key_dim], axis=0)
+        repeated_shape = g.op.Concat(g.op.Shape(value, end=3), key_dim, axis=0)
 
         def repeat_heads(x: str) -> str:
-            split = b.one(
-                "Reshape",
-                [b.to_float(x), b.one("Concat", [b.int1(0, 0, -1, 1), key_dim], axis=0)],
+            split = cast(
+                str,
+                g.op.Reshape(_to_float(g, x), g.op.Concat(_ints(0, 0, -1, 1), key_dim, axis=0)),
             )
             # Expand broadcasts the unit axis to repeat = kv_heads / heads.
-            ones = b.one(
-                "Concat",
-                [b.int1(1, 1, 1), b.one("Div", [kv_heads, b.dim(split, 2)]), b.int1(1)],
-                axis=0,
+            ones = g.op.Concat(
+                _ints(1, 1, 1), g.op.Div(kv_heads, _dim(g, split, 2)), _ints(1), axis=0
             )
-            return b.one("Reshape", [b.one("Expand", [split, ones]), repeated_shape])
+            return cast(str, g.op.Reshape(g.op.Expand(split, ones), repeated_shape))
 
-        scale = _scale_or_default(b, key_dim)
-        query = b.one("Mul", [repeat_heads("query"), scale])
+        query = g.op.Mul(repeat_heads("query"), _scale_or_default(g, key_dim))
         key = repeat_heads("key")
-        final, output = b.op(
-            "Scan",
-            [state, query, key, value, b.to_float("decay"), b.to_float("beta")],
-            n_outputs=2,
-            body=_delta_rule_step(),
+        final, output = g.op.Scan(
+            state,
+            query,
+            key,
+            value,
+            _to_float(g, "decay"),
+            _to_float(g, "beta"),
+            body=_delta_rule_step(opset),
             num_scan_inputs=5,
             scan_input_axes=[1, 1, 1, 1, 1],
             scan_output_axes=[1],
+            outputs=2,
         )
-        b.to("CastLike", [final, "past_state"], "present_state")
-        b.to("CastLike", [b.one("Reshape", [output, b.int1(0, 0, -1)]), "query"], "output")
+        g.op.CastLike(final, "past_state", outputs=["present_state"])
+        g.op.CastLike(g.op.Reshape(output, _ints(0, 0, -1)), "query", outputs=["output"])
     return _function(
+        g,
         "LinearAttention",
-        ["query", "key", "value", "past_state", "decay", "beta"],
         ["output", "present_state"],
-        b,
-        opset,
         attributes=["q_num_heads", "kv_num_heads"],
         defaults={"update_rule": "gated_delta", "scale": 0.0, "chunk_size": 64},
         doc_string=make_linear_attention.__doc__,
