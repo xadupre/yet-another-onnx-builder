@@ -65,7 +65,7 @@ jobs:
           # Python and the other wheels are not instrumented: leak detection and
           # container-overflow checks only report false positives from them.
           ASAN_OPTIONS: detect_leaks=0:strict_init_order=1:check_initialization_order=1:detect_container_overflow=0:alloc_dealloc_mismatch=1:abort_on_error=1
-          UBSAN_OPTIONS: print_stacktrace=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: |
           # The sanitizer runtimes must be preloaded because the interpreter is
           # not instrumented, otherwise the extension fails with undefined
