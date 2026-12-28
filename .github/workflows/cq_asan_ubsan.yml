@@ -48,7 +48,7 @@ jobs:
           CXX: clang++
           CXXFLAGS: -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
           LDFLAGS: -fsanitize=address,undefined
-        run: python -m pip install -C build-dir=build -C cmake.build-type=Debug ./_onnx_light -v
+        run: python -m pip install -C build-dir=build -C cmake.build-type=Debug -C install.strip=false ./_onnx_light -v
 
       - name: Install test dependencies
         run: |
