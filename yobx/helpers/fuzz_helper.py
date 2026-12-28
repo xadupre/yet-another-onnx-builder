@@ -78,6 +78,12 @@ def fuzz_optimization(
         got = ReferenceEvaluator(optimized).run(None, feeds)
         if len(got) != len(expected):
             raise AssertionError(f"seed={seed}: unexpected number of outputs.")
+        for i, (e, g) in enumerate(zip(expected, got)):
+            if e.shape != g.shape or e.dtype != g.dtype:
+                raise AssertionError(
+                    f"seed={seed}, output={i}: expected {e.shape}/{e.dtype}, "
+                    f"got {g.shape}/{g.dtype}."
+                )
         diff = max(float(numpy.abs(e - g).max()) for e, g in zip(expected, got))
         if not diff <= atol:
             raise AssertionError(f"seed={seed}: discrepancies {diff} > {atol}.")
