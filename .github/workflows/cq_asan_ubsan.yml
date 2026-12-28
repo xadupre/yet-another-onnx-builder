@@ -2,11 +2,6 @@ name: cq - asan-ubsan
 
 on:
   workflow_dispatch:
-    inputs:
-      onnx-light-ref:
-        description: onnx-light git ref built with sanitizers.
-        default: "0.3.0"
-        required: true
   pull_request:
     paths:
       - .github/workflows/cq_asan_ubsan.yml
@@ -33,7 +28,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: xadupre/onnx-light
-          ref: ${{ inputs.onnx-light-ref || '0.3.0' }}
+          ref: "0.3.0"
           path: _onnx_light
           persist-credentials: false
 
