@@ -235,9 +235,14 @@ class VersionRecorder:
                     nodes, list(_tensor_names(result)), call.outputs, call.method.name
                 )
                 state.replace(plan, call, nodes, inits, call.method.name)
+            known = {(str(f.domain), str(f.name)) for f in model.functions}
+            for function in block_builder.rewriting_functions.values():
+                if (str(function.domain), str(function.name)) not in known:
+                    plan.added_functions.add().CopyFrom(function)
         finally:
             self.depth -= 1
             block_builder.builder, block_builder.target_version, block_builder.replaying = saved
+            block_builder.rewriting_functions = {}
         state.remove_unused(plan)
         existing = {str(o.domain) for o in model.opset_import}
         for domain, opset in scratch.opsets.items():
