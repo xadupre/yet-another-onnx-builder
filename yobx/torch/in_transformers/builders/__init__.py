@@ -19,6 +19,7 @@ from ._checkpoint import build_block_checkpoint
 from .base import CONTRIB_VERSION, BlockBuilder, RotaryContext
 from .gemma3 import Gemma3DecoderBlockBuilder, Gemma3VisionBlockBuilder
 from .llama import LlamaBlockBuilder
+from .qwen3_5 import Qwen3_5BlockBuilder
 from .whisper import WhisperDecoderBlockBuilder, WhisperEncoderBlockBuilder
 from .versions import VersionRecorder, VersionedMethod, versioned
 from .quantization import (
@@ -34,6 +35,8 @@ BLOCK_BUILDERS: Dict[str, Type[BlockBuilder]] = {
     "LlamaForCausalLM": LlamaBlockBuilder,
     "Qwen2ForCausalLM": LlamaBlockBuilder,
     "Qwen3ForCausalLM": LlamaBlockBuilder,
+    "Qwen3_5ForCausalLM": Qwen3_5BlockBuilder,
+    "Qwen3_5ForConditionalGeneration": Qwen3_5BlockBuilder,
 }
 
 BLOCK_COMPONENT_BUILDERS: Dict[str, Dict[str, Type[BlockBuilder]]] = {
@@ -246,6 +249,7 @@ __all__ = [
     "Gemma3DecoderBlockBuilder",
     "Gemma3VisionBlockBuilder",
     "LlamaBlockBuilder",
+    "Qwen3_5BlockBuilder",
     "RotaryContext",
     "VersionRecorder",
     "VersionedMethod",

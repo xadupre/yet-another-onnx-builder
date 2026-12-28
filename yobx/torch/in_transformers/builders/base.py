@@ -13,12 +13,13 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
 import numpy as np
 import torch
-from onnx_light.onnx import TensorProto
+from onnx_light.onnx import FunctionProto, TensorProto
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExtendedModelContainer
 from ...torch_helper import to_numpy, torch_dtype_to_onnx_dtype
 from ..classes.llama_attention import _apply_rope, _repeat_kv, _standard_attention
+from .contrib_functions import CONTRIB_DOMAIN, CONTRIB_FUNCTIONS
 from .quantization import (
     MATMUL_NBITS_LOCAL_DOMAIN,
     QUANTIZATION_BITS,
@@ -143,6 +144,8 @@ class BlockBuilder:
         )
         #: True while :meth:`VersionRecorder.make_rewriting` builds another version
         self.replaying = False
+        #: local functions needed by the rewriting being built, see :meth:`contrib_function`
+        self.rewriting_functions: Dict[str, FunctionProto] = {}
         self._initializers: Dict[str, str] = {}
         self._shared: Dict[Tuple[int, str], Any] = {}
         self.weight_container = weight_container
@@ -344,6 +347,7 @@ class BlockBuilder:
         g = self.builder
         shape = g.get_shape(x)
         outputs = [g.unique_name("skip_norm"), "", "", g.unique_name("skip_sum")]
+        self.contrib_function("SkipSimplifiedLayerNormalization")
         g.make_node(
             "SkipSimplifiedLayerNormalization",
             [x, residual, self.initializer(f"{name}.weight", weight)],
@@ -356,11 +360,32 @@ class BlockBuilder:
             g.set_shape(output, shape)
         return outputs[3], outputs[0]
 
+    def contrib_function(self, op_type: str):
+        """
+        Adds the local function computing ``com.microsoft.<op_type>`` with standard
+        operators, see :mod:`yobx.torch.in_transformers.builders.contrib_functions`.
+        Runtimes implementing the operator, such as onnxruntime, run their kernel,
+        the others evaluate the function. While a rewriting is built, the function
+        is stored in :attr:`rewriting_functions` and added by the rewriting.
+        """
+        g = self.builder
+        if (CONTRIB_DOMAIN, op_type) in g.functions or (
+            self.replaying and op_type in self.rewriting_functions
+        ):
+            return
+        function = CONTRIB_FUNCTIONS[op_type](g.main_opset)
+        if self.replaying:
+            self.rewriting_functions[op_type] = function
+        else:
+            # Retained: the local function stays a function after inlining.
+            g._import_local_function(function, retain=True)
+
     def _contrib_node(
         self, op_type: str, inputs: List[str], shape: Tuple, dtype: Optional[int] = None, **kwargs
     ) -> str:
         """Appends a single-output ``com.microsoft`` node and declares its type and shape."""
         g = self.builder
+        self.contrib_function(op_type)
         output = cast(str, g.make_node(op_type, inputs, domain="com.microsoft", **kwargs))
         g.set_type(output, self.dtype if dtype is None else dtype)
         g.set_shape(output, shape)
@@ -637,6 +662,7 @@ class BlockBuilder:
             for states, n_heads in ((query, heads), (key, kv_heads))
         )
         lengths = self.shared("sequence_lengths", lambda: self._sequence_lengths(rotary))
+        self.contrib_function("GroupQueryAttention")
         outputs = g.make_node(
             "GroupQueryAttention",
             [query, key, value, past[0], past[1], *lengths],

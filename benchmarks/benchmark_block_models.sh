@@ -69,12 +69,13 @@ the first three are the default list):
   Qwen/Qwen3-0.6B              Qwen3ForCausalLM
   Qwen/Qwen3-32B               Qwen3ForCausalLM (not in the default list,
                                64 layers, ~128 GB in float32)
-Other checkpoints of these three architectures should work too.
+  Qwen/Qwen3.5-27B, Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B
+                               Qwen3_5ForConditionalGeneration, text decoder
+                               only (not in the default list, 64 layers)
+Other checkpoints of these architectures should work too.
 Not supported: Gemma3ForConditionalGeneration (google/gemma-3-4b-it,
-xadupre/onnx-light#6350), WhisperForConditionalGeneration
-(openai/whisper-tiny, xadupre/onnx-light#6351), and the Qwen 27B models
-(Qwen/Qwen3.5-27B, Qwen/Qwen3.6-27B, Qwen/Qwen3.8-27B), which are
-Qwen3_5ForConditionalGeneration with linear-attention layers.
+xadupre/onnx-light#6350) and WhisperForConditionalGeneration
+(openai/whisper-tiny, xadupre/onnx-light#6351).
 HELP
 }
 
