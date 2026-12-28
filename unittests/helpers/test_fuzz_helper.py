@@ -31,6 +31,14 @@ class TestFuzzHelper(ExtTestCase):
         results = fuzz_to_onnx(range(5))
         self.assertEqual(sorted(results), [0, 1, 2, 3, 4])
 
+    def test_fuzz_scalar_and_empty(self):
+        from yobx.helpers.fuzz_helper import fuzz_optimization, fuzz_to_onnx
+
+        for fuzz in (fuzz_optimization, fuzz_to_onnx):
+            for shape in ((), (0, 4)):
+                with self.subTest(fuzz=fuzz.__name__, shape=shape):
+                    self.assertLessEqual(fuzz([0], shape=shape)[0], 1e-5 if not shape else 0)
+
     def test_fuzz_to_onnx_options(self):
         from yobx.helpers.fuzz_helper import fuzz_to_onnx
 

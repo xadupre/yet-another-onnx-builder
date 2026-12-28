@@ -8,9 +8,18 @@ UNARY_OPERATORS = ("Neg", "Abs", "Relu", "Sigmoid", "Tanh", "Identity")
 BINARY_OPERATORS = ("Add", "Sub", "Mul", "Max", "Min")
 
 
-def fuzz_model(
-    seed: int = 0, n_nodes: int = 8, n_inputs: int = 2, opset: int = 21, shape=(3, 4)
-):
+def _output_difference(
+    expected: numpy.ndarray, got: numpy.ndarray, seed: int, index: int
+) -> float:
+    if expected.shape != got.shape or expected.dtype != got.dtype:
+        raise AssertionError(
+            f"seed={seed}, output={index}: expected {expected.shape}/{expected.dtype}, "
+            f"got {got.shape}/{got.dtype}."
+        )
+    return float(numpy.abs(expected - got).max(initial=0))
+
+
+def fuzz_model(seed: int = 0, n_nodes: int = 8, n_inputs: int = 2, opset: int = 21, shape=(3, 4)):
     """
     Builds a random float32 model made of elementwise operators.
 
@@ -78,13 +87,9 @@ def fuzz_optimization(
         got = ReferenceEvaluator(optimized).run(None, feeds)
         if len(got) != len(expected):
             raise AssertionError(f"seed={seed}: unexpected number of outputs.")
-        for i, (e, g) in enumerate(zip(expected, got)):
-            if e.shape != g.shape or e.dtype != g.dtype:
-                raise AssertionError(
-                    f"seed={seed}, output={i}: expected {e.shape}/{e.dtype}, "
-                    f"got {g.shape}/{g.dtype}."
-                )
-        diff = max(float(numpy.abs(e - g).max()) for e, g in zip(expected, got))
+        diff = max(
+            _output_difference(e, g, seed, i) for i, (e, g) in enumerate(zip(expected, got))
+        )
         if not diff <= atol:
             raise AssertionError(f"seed={seed}: discrepancies {diff} > {atol}.")
         results[seed] = diff
@@ -109,7 +114,7 @@ def fuzz_function(seed: int = 0, n_nodes: int = 8, n_inputs: int = 2):
     rnd = numpy.random.RandomState(seed)
     unary = (numpy.negative, numpy.absolute, numpy.tanh)
     binary = (numpy.add, numpy.subtract, numpy.multiply, numpy.maximum, numpy.minimum)
-    steps = []
+    steps: list[tuple[numpy.ufunc, tuple[int, ...]]] = []
     for i in range(n_nodes):
         available = n_inputs + i
         if rnd.randint(2) == 0:
@@ -158,11 +163,15 @@ def fuzz_to_onnx(
     for seed in seeds if seeds is not None else range(10):
         function = fuzz_function(seed, n_nodes=n_nodes, n_inputs=n_inputs)
         rnd = numpy.random.RandomState(seed)
-        inputs = tuple(rnd.randn(*shape).astype(numpy.float32) for _ in range(n_inputs))
+        inputs = tuple(
+            numpy.asarray(rnd.randn(*shape), dtype=numpy.float32) for _ in range(n_inputs)
+        )
         artifact = to_onnx(function, inputs, **to_onnx_kwargs)
         feeds = {i.name: x for i, x in zip(artifact.proto.graph.input, inputs)}
-        got = ReferenceEvaluator(artifact.proto).run(None, feeds)[0]
-        diff = float(numpy.abs(numpy.asarray(function(*inputs)) - got).max())
+        got = ReferenceEvaluator(artifact.proto).run(None, feeds)
+        if len(got) != 1:
+            raise AssertionError(f"seed={seed}: expected one output, got {len(got)}.")
+        diff = _output_difference(numpy.asarray(function(*inputs)), got[0], seed, 0)
         if not diff <= atol:
             raise AssertionError(f"seed={seed}: discrepancies {diff} > {atol}.")
         results[seed] = diff
