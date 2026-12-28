@@ -78,11 +78,18 @@ jobs:
             unittests/builder/onnxlight \
             unittests/main/test_to_onnx_light.py \
             unittests/main/test_onnx_shim.py \
+            unittests/main/test_install_native_wheel.py \
             unittests/main/test_to_onnx.py \
             unittests/main/test_native_only.py \
             unittests/container \
             unittests/xshape \
             unittests/xoptim \
             unittests/reference \
+            unittests/torch/test_native_export.py \
+            unittests/torch/test_native_common_ops.py \
+            unittests/helpers/test_backend_test_pretty.py \
             unittests/sql/test_trace_numpy_to_onnx.py \
             unittests/sql/test_to_onnx_params.py
+          UNITTEST_GOING=1 python -m pytest --durations=10 -q \
+            unittests/xbuilder/test_graph_builder.py::TestGraphBuilder \
+            -k "as_function or inline_1_function or inline_2_functions or inline_function_with_parameters or inline_functions_subgraph"
