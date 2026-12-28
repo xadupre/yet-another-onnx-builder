@@ -46,7 +46,9 @@ def fuzz_model(
         names.append(getattr(builder.op, op_type)(*args))
     builder.make_tensor_output(names[-1], onnx.TensorProto.FLOAT, list(shape))
     model = builder.to_onnx(optimize=False).proto
-    feeds = {f"X{i}": rnd.randn(*shape).astype(numpy.float32) for i in range(n_inputs)}
+    feeds = {
+        f"X{i}": numpy.asarray(rnd.randn(*shape), dtype=numpy.float32) for i in range(n_inputs)
+    }
     return model, feeds
 
 
