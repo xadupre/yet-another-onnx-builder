@@ -10,7 +10,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Bumped the release version to `0.3.0`.
 - Added the `cq - asan-ubsan` workflow. It builds onnx-light from source with
   AddressSanitizer and UndefinedBehaviorSanitizer and runs the native-backend tests against it.
-- Requires `onnx-light>=0.2.16`; CI installs the published `0.2.16` wheel.
 - `ExportOptions(strategy="block")` and `build_block_checkpoint` export the text
   decoder of `Qwen3_5ForCausalLM` and `Qwen3_5ForConditionalGeneration` (Qwen3.5,
   Qwen3.6 and Qwen3.8 dense checkpoints such as `Qwen/Qwen3.5-27B`) with the new
@@ -27,7 +26,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Requires `onnx-light>=0.3.0`; CI installs the published `0.3.0` wheel.
 - Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
   int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`
-  (run it with `--help` for the options).
+  (run it with `--help` for the options, or with `--dry-run` to print the commands
+  without running them).
 - Breaking: decoders built with `ExportOptions(strategy="block")` and
   `export --format transformers` are saved as an onnx-light `PipelineProto`,
   the output must end with `.pipeline` or `.pipe-onnx`. The pipeline stores
