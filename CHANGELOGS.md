@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - Unreleased
 
+- Added `yobx.helpers.fuzz_helper` (`fuzz_model`, `fuzz_optimization`, `fuzz_to_onnx`) which builds random
+  elementwise models and checks optimization preserves their outputs.
 - Bumped the release version to `0.3.0`.
 - `ExportOptions(strategy="block")` and `build_block_checkpoint` export the text
   decoder of `Qwen3_5ForCausalLM` and `Qwen3_5ForConditionalGeneration` (Qwen3.5,
