@@ -1,0 +1,95 @@
+name: cq - asan-ubsan
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/cq_asan_ubsan.yml
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  sanitizer_ubuntu:
+    name: asan+ubsan (ubuntu-latest, py3.13)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v7
+        with:
+          repository: xadupre/onnx-light
+          ref: "0.3.0"
+          path: _onnx_light
+          persist-credentials: false
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install clang
+        run: sudo apt-get install -y clang
+
+      - name: Set parallel build level
+        run: echo "CMAKE_BUILD_PARALLEL_LEVEL=$(nproc)" >> "$GITHUB_ENV"
+
+      - name: Build onnx-light (Debug + ASan + UBSan)
+        env:
+          CC: clang
+          CXX: clang++
+          CXXFLAGS: -O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined
+          LDFLAGS: -fsanitize=address,undefined
+        run: python -m pip install -C build-dir=build -C cmake.build-type=Debug -C install.strip=false ./_onnx_light -v
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --only-binary=:all: \
+            numpy ml_dtypes scipy onnxruntime scikit-learn pytest pandas xlsxwriter optree
+          python -m pip install --only-binary=:all: \
+            --index-url https://download.pytorch.org/whl/cpu torch
+
+      - name: pip freeze
+        run: python -m pip freeze
+
+      - name: Run yobx tests on the instrumented onnx-light
+        env:
+          # Python and the other wheels are not instrumented: leak detection and
+          # container-overflow checks only report false positives from them.
+          ASAN_OPTIONS: detect_leaks=0:strict_init_order=1:check_initialization_order=1:detect_container_overflow=0:alloc_dealloc_mismatch=1:abort_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          # The sanitizer runtimes must be preloaded because the interpreter is
+          # not instrumented, otherwise the extension fails with undefined
+          # symbols such as __asan_init or __ubsan_vptr_type_cache.
+          ASAN_LIB=$(clang -print-file-name=libclang_rt.asan-x86_64.so)
+          UBSAN_LIB=$(clang -print-file-name=libclang_rt.ubsan_standalone-x86_64.so)
+          export LD_PRELOAD="${ASAN_LIB}:${UBSAN_LIB}"
+          python -c "import onnx_light; print(onnx_light.__file__)"
+          UNITTEST_GOING=1 python -m pytest --durations=10 -q \
+            unittests/builder/onnxlight \
+            unittests/main/test_to_onnx_light.py \
+            unittests/main/test_onnx_shim.py \
+            unittests/main/test_install_native_wheel.py \
+            unittests/main/test_to_onnx.py \
+            unittests/main/test_native_only.py \
+            unittests/container \
+            unittests/xshape \
+            unittests/xoptim \
+            unittests/reference \
+            unittests/torch/test_native_export.py \
+            unittests/torch/test_native_common_ops.py \
+            unittests/helpers/test_backend_test_pretty.py \
+            unittests/sql/test_trace_numpy_to_onnx.py \
+            unittests/sql/test_to_onnx_params.py
+          UNITTEST_GOING=1 python -m pytest --durations=10 -q \
+            unittests/xbuilder/test_graph_builder.py::TestGraphBuilder \
+            -k "as_function or inline_1_function or inline_2_functions or inline_function_with_parameters or inline_functions_subgraph"
