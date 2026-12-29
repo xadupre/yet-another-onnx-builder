@@ -1,3 +1,4 @@
+import importlib
 import logging
 import os
 import shutil
@@ -124,6 +125,13 @@ html_theme_options = {
 
 
 def linkcode_resolve(domain, info):
+    if domain == "py" and info.get("module") and info.get("fullname"):
+        # Instance attributes documented with ``#:`` do not exist on the class.
+        obj = importlib.import_module(info["module"])
+        for name in info["fullname"].split("."):
+            if not hasattr(obj, name):
+                return None
+            obj = getattr(obj, name)
     return _linkcode_resolve(domain, info)
 
 
