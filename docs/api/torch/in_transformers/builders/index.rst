@@ -11,6 +11,7 @@ yobx.torch.in_transformers.builders
     base
     contrib_functions
     gemma3
+    kronos
     llama
     quantization
     qwen3_5

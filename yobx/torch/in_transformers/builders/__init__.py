@@ -5,7 +5,8 @@ builder deriving from :class:`BlockBuilder`; it appends the model to an existing
 :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 Models made of several graphs are exported as a generation pipeline or one component at a time,
 ``"encoder"`` and ``"decoder"`` for Whisper, ``"vision"`` and ``"decoder"``
-for Gemma3.
+for Gemma3, ``"decode_s1"`` and ``"decode_s2"`` for Kronos, ``"encode"`` and ``"decode"``
+for its tokenizer.
 """
 
 from typing import Any, Dict, Optional, Type, Union
@@ -18,6 +19,12 @@ from ....container import ExportArtifact, ExtendedModelContainer, make_generatio
 from ._checkpoint import build_block_checkpoint
 from .base import CONTRIB_VERSION, BlockBuilder, RotaryContext
 from .gemma3 import Gemma3DecoderBlockBuilder, Gemma3VisionBlockBuilder
+from .kronos import (
+    KronosDecodeS1BlockBuilder,
+    KronosDecodeS2BlockBuilder,
+    KronosTokenizerDecodeBlockBuilder,
+    KronosTokenizerEncodeBlockBuilder,
+)
 from .llama import LlamaBlockBuilder
 from .qwen3_5 import Qwen3_5BlockBuilder
 from .whisper import WhisperDecoderBlockBuilder, WhisperEncoderBlockBuilder
@@ -47,6 +54,11 @@ BLOCK_COMPONENT_BUILDERS: Dict[str, Dict[str, Type[BlockBuilder]]] = {
     "WhisperForConditionalGeneration": {
         "encoder": WhisperEncoderBlockBuilder,
         "decoder": WhisperDecoderBlockBuilder,
+    },
+    "Kronos": {"decode_s1": KronosDecodeS1BlockBuilder, "decode_s2": KronosDecodeS2BlockBuilder},
+    "KronosTokenizer": {
+        "encode": KronosTokenizerEncodeBlockBuilder,
+        "decode": KronosTokenizerDecodeBlockBuilder,
     },
 }
 
@@ -138,7 +150,8 @@ def build_block_model(
         including the configuration of *model* in its metadata
     """
     encoder_component = None
-    if component is None and (components := BLOCK_COMPONENT_BUILDERS.get(type(model).__name__)):
+    components = BLOCK_COMPONENT_BUILDERS.get(type(model).__name__)
+    if component is None and components is not None and "decoder" in components:
         component = "decoder"
         encoder_component = next(name for name in components if name != component)
     cls = get_block_builder_class(model, component)
@@ -248,6 +261,10 @@ __all__ = [
     "BlockBuilder",
     "Gemma3DecoderBlockBuilder",
     "Gemma3VisionBlockBuilder",
+    "KronosDecodeS1BlockBuilder",
+    "KronosDecodeS2BlockBuilder",
+    "KronosTokenizerDecodeBlockBuilder",
+    "KronosTokenizerEncodeBlockBuilder",
     "LlamaBlockBuilder",
     "Qwen3_5BlockBuilder",
     "RotaryContext",
