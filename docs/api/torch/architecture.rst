@@ -33,7 +33,7 @@ steps and a summary of the saved model; a failure raises an error and returns
 a nonzero exit code. Run ``python -m yobx architecture --help`` for all options.
 
 vLLM and actual GPU kernels
-++++++++++++++++++++++++++
++++++++++++++++++++++++++++
 
 .. automodule:: yobx.torch.vllm_architecture
     :members: export_vllm_architecture
