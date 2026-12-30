@@ -12,8 +12,19 @@ ONNX Graph Visualization with to_mermaid
 
 The function:
 
-* assigns different CSS classes to different node kinds (inputs are green,
-  initializers are yellow, operators are light-grey, outputs are light-blue),
+* assigns different CSS classes to different node kinds:
+
+  .. mermaid::
+
+      flowchart LR
+          i(["input"]):::onnxInput --> o["operator"]:::onnxOp
+          w[("initializer")]:::onnxInitializer --> o
+          o --> r(["output"]):::onnxOutput
+          classDef onnxInput fill:#cde4ff,stroke:#3a6ea5,color:#000;
+          classDef onnxOutput fill:#ffe1b3,stroke:#a35a00,color:#000;
+          classDef onnxInitializer fill:#eeeeee,stroke:#888,color:#000;
+          classDef onnxOp fill:#d4ecd4,stroke:#3a8c3a,color:#000;
+
 * inlines small scalar constants and 1-D initializers whose length is ≤ 9
   directly onto the node label so the graph stays compact,
 * uses onnx-light's native shape inference
@@ -25,12 +36,12 @@ The output is a plain Mermaid string; it can be embedded directly in Markdown
 or saved to a ``.mmd`` file.
 """
 
+import html
 import numpy as np
 from yobx._onnx_shim import onnx
 import onnx_light.onnx.helper as oh
 import onnx_light.onnx.numpy_helper as onh
 from IPython.display import HTML
-from yobx.doc import draw_graph_mermaid
 from yobx.helpers.mermaid_helper import to_mermaid
 
 TFLOAT = onnx.TensorProto.FLOAT
@@ -76,8 +87,9 @@ print(mermaid_src)
 # Display the graph
 # ------------------
 #
-# The diagram is rendered to SVG via the ``mermaid.ink`` online service (through
-# :epkg:`mermaid-py`) and displayed by wrapping the SVG content in
-# :class:`IPython.display.HTML` so that sphinx-gallery captures and embeds it.
+# The Mermaid source is embedded in an element with the class ``mermaid``,
+# the documentation renders it in the browser with Mermaid.js.
+# :func:`yobx.doc.draw_graph_mermaid` converts it into an SVG or PNG file
+# through the ``mermaid.ink`` online service.
 
-HTML(draw_graph_mermaid(model))
+HTML(f'<pre class="mermaid">{html.escape(mermaid_src)}</pre>')
