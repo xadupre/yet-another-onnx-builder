@@ -227,10 +227,9 @@ def _make_modules():
             ]
 
         def decode(self, indices):
-            parts = []
-            for ids, count in zip(indices, (self.s1_bits, self.s2_bits)):
-                mask = 2 ** torch.arange(count, dtype=torch.long)
-                parts.append(((ids.unsqueeze(-1) & mask) != 0).float() * 2 - 1)
+            # KronosTokenizer.indices_to_bits(half=True) expands both ids on codebook_dim // 2.
+            mask = 2 ** torch.arange(self.codebook_dim // 2, dtype=torch.long)
+            parts = [((ids.unsqueeze(-1) & mask) != 0).float() * 2 - 1 for ids in indices]
             z = self.post_quant_embed(torch.cat(parts, dim=-1) * self.codebook_dim**-0.5)
             for layer in self.decoder:
                 z = layer(z)
@@ -247,12 +246,12 @@ def _make_kronos(learn_te=True):
     return Kronos(4, 4, 2, 32, 4, 64, learn_te).eval()
 
 
-def _make_tokenizer():
+def _make_tokenizer(s1_bits=4, s2_bits=4):
     import torch
 
     _, KronosTokenizer = _make_modules()
     torch.manual_seed(0)
-    return KronosTokenizer(5, 32, 4, 64, 2, 2, 4, 4).eval()
+    return KronosTokenizer(5, 32, 4, 64, 2, 2, s1_bits, s2_bits).eval()
 
 
 @requires_onnx_light("0.2.14")
@@ -272,14 +271,18 @@ class TestBlockKronos(ExtTestCase):
         sess = ReferenceEvaluator(proto)
         return dict(zip(sess.output_names, sess.run(None, feeds)))
 
-    def kronos_inputs(self):
+    def kronos_inputs(self, batch=2, sequence=7):
         import torch
 
         generator = torch.Generator().manual_seed(1)
-        s1 = torch.randint(0, 16, (2, 7), generator=generator)
-        s2 = torch.randint(0, 16, (2, 7), generator=generator)
+        s1 = torch.randint(0, 16, (batch, sequence), generator=generator)
+        s2 = torch.randint(0, 16, (batch, sequence), generator=generator)
         stamp = torch.stack(
-            [torch.randint(0, n, (2, 7), generator=generator) for n in (60, 24, 7, 32, 13)], -1
+            [
+                torch.randint(0, n, (batch, sequence), generator=generator)
+                for n in (60, 24, 7, 32, 13)
+            ],
+            -1,
         )
         return s1, s2, stamp
 
@@ -307,19 +310,68 @@ class TestBlockKronos(ExtTestCase):
     def test_decode_s1_attention_operator(self):
         self.common_decode_s1(True, target_opset=23)
 
-    def test_decode_s2(self):
+    def test_decode_s1_dynamic_shapes(self):
+        import torch
+
+        model = _make_kronos()
+        proto = self.export(model, "decode_s1")
+        for batch, sequence in ((1, 1), (1, 3), (3, 11)):
+            with self.subTest(batch=batch, sequence=sequence):
+                s1, s2, stamp = self.kronos_inputs(batch, sequence)
+                with torch.no_grad():
+                    logits, context = model.decode_s1(s1, s2, stamp)
+                got = self.run_model(
+                    proto, {"s1_ids": s1.numpy(), "s2_ids": s2.numpy(), "stamp": stamp.numpy()}
+                )
+                self.assertEqualArray(logits.numpy(), got["s1_logits"], atol=1e-4)
+                self.assertEqualArray(context.numpy(), got["context"], atol=1e-4)
+
+    def common_decode_s2(self, last_token, **options):
         import torch
 
         model = _make_kronos()
         s1, s2, stamp = self.kronos_inputs()
         with torch.no_grad():
             _, context = model.decode_s1(s1, s2, stamp)
+            if last_token:
+                s1 = s1[:, -1:]
             expected = model.decode_s2(context, s1)
         got = self.run_model(
-            self.export(model, "decode_s2"), {"context": context.numpy(), "s1_ids": s1.numpy()}
+            self.export(model, "decode_s2", **options),
+            {"context": context.numpy(), "s1_ids": s1.numpy()},
         )
         self.assertEqual(list(got), ["s2_logits"])
         self.assertEqualArray(expected.numpy(), got["s2_logits"], atol=1e-4)
+
+    def test_decode_s2(self):
+        self.common_decode_s2(False)
+
+    def test_decode_s2_last_token(self):
+        self.common_decode_s2(True)
+
+    def test_decode_s2_attention_operator(self):
+        self.common_decode_s2(True, target_opset=23)
+
+    def test_forecasting_step(self):
+        # Mirrors one step of KronosPredictor: decode_s1, choose s1 at the last position,
+        # then decode_s2 with this single token.
+        import torch
+
+        model = _make_kronos()
+        s1, s2, stamp = self.kronos_inputs(1, 5)
+        decode_s1 = self.export(model, "decode_s1")
+        decode_s2 = self.export(model, "decode_s2")
+        with torch.no_grad():
+            logits, context = model.decode_s1(s1, s2, stamp)
+            next_s1 = logits[:, -1, :].argmax(-1, keepdim=True)
+            expected = model.decode_s2(context, next_s1)[:, -1, :]
+        got = self.run_model(
+            decode_s1, {"s1_ids": s1.numpy(), "s2_ids": s2.numpy(), "stamp": stamp.numpy()}
+        )
+        got_s1 = got["s1_logits"][:, -1, :].argmax(-1)[:, None]
+        self.assertEqual(next_s1.numpy().tolist(), got_s1.tolist())
+        got_s2 = self.run_model(decode_s2, {"context": got["context"], "s1_ids": got_s1})
+        self.assertEqualArray(expected.numpy(), got_s2["s2_logits"][:, -1, :], atol=1e-4)
 
     def test_decode_s1_int8(self):
         import torch
@@ -338,23 +390,44 @@ class TestBlockKronos(ExtTestCase):
         with self.assertRaises(ValueError):
             self.export(_make_kronos(), None)
 
-    def test_tokenizer_encode_decode(self):
+    def common_tokenizer(self, s1_bits=4, s2_bits=4, shapes=((2, 7),), atol=1e-4, **options):
         import torch
 
-        model = _make_tokenizer()
-        x = torch.randn(2, 7, 5)
-        with torch.no_grad():
-            indices = model.encode(x)
-            expected = model.decode(indices)
-        encoded = self.run_model(self.export(model, "encode"), {"x": x.numpy()})
-        self.assertEqual(list(encoded), ["s1_ids", "s2_ids"])
-        for name, ids in zip(("s1_ids", "s2_ids"), indices):
-            self.assertEqual(ids.numpy().tolist(), encoded[name].tolist())
-        got = self.run_model(
-            self.export(model, "decode"),
-            {"s1_ids": indices[0].numpy(), "s2_ids": indices[1].numpy()},
-        )
-        self.assertEqualArray(expected.numpy(), got["reconstruction"], atol=1e-4)
+        model = _make_tokenizer(s1_bits, s2_bits)
+        encode = self.export(model, "encode", **options)
+        decode = self.export(model, "decode", **options)
+        torch.manual_seed(2)
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                x = torch.randn(*shape, 5)
+                with torch.no_grad():
+                    indices = model.encode(x)
+                    expected = model.decode(indices)
+                encoded = self.run_model(encode, {"x": x.numpy()})
+                self.assertEqual(list(encoded), ["s1_ids", "s2_ids"])
+                if "block_quantization" not in options:
+                    for name, ids in zip(("s1_ids", "s2_ids"), indices):
+                        self.assertEqual(ids.numpy().tolist(), encoded[name].tolist())
+                got = self.run_model(
+                    decode, {"s1_ids": indices[0].numpy(), "s2_ids": indices[1].numpy()}
+                )
+                self.assertEqual(list(got), ["reconstruction"])
+                self.assertEqualArray(expected.numpy(), got["reconstruction"], atol=atol)
+
+    def test_tokenizer_encode_decode(self):
+        self.common_tokenizer()
+
+    def test_tokenizer_dynamic_shapes(self):
+        self.common_tokenizer(shapes=((1, 1), (1, 4), (3, 9)))
+
+    def test_tokenizer_unequal_bits(self):
+        self.common_tokenizer(s1_bits=4, s2_bits=6)
+
+    def test_tokenizer_attention_operator(self):
+        self.common_tokenizer(target_opset=23)
+
+    def test_tokenizer_decode_int8(self):
+        self.common_tokenizer(atol=0.1, block_quantization="int8", block_contrib_ops=False)
 
 
 if __name__ == "__main__":

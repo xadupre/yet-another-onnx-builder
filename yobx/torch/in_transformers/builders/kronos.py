@@ -13,20 +13,27 @@ calls it:
   ``stamp`` ``(batch, sequence, 5)`` (minute, hour, weekday, day, month) and returns
   ``s1_logits`` ``(batch, sequence, 2 ** s1_bits)`` and ``context``
   ``(batch, sequence, d_model)``.
-* ``"decode_s2"`` takes ``context`` and the sampled INT64 ``s1_ids`` and returns
-  ``s2_logits`` ``(batch, sequence, 2 ** s2_bits)``.
+* ``"decode_s2"`` takes ``context`` and the INT64 ``s1_ids``
+  ``(batch, s1_sequence)`` and returns ``s2_logits`` ``(batch, sequence, 2 ** s2_bits)``.
+  ``s1_sequence`` is either ``sequence`` or 1, the forecasting loop only gives the
+  sampled token of the last position. Like the PyTorch model, the rotary embedding of
+  the cross attention uses the positions of ``s1_ids``: with a single token, every key
+  gets the position 0.
 
 ``KronosTokenizer`` is exported with its half quantization (``half=True``):
 
 * ``"encode"`` takes ``x`` ``(batch, sequence, d_in)`` and returns INT64
   ``s1_ids`` and ``s2_ids`` ``(batch, sequence)``.
 * ``"decode"`` takes ``s1_ids`` and ``s2_ids`` and returns ``reconstruction``
-  ``(batch, sequence, d_in)``.
+  ``(batch, sequence, d_in)``. Like ``KronosTokenizer.indices_to_bits``, every id is
+  expanded into ``codebook_dim // 2`` bits.
 
 Kronos has no key/value cache, every call processes the whole sequence.
 The padding mask is not supported, the PyTorch model cannot use it with its causal
 attention. Randomness (the sampling of ``s1`` of :meth:`Kronos.forward`) and the
-training losses of the quantizer are not exported.
+training losses of the quantizer are not exported. The forecasting loop of
+``KronosPredictor`` (normalization, sliding window, sampling) is not exported either,
+it calls the graphs one after another.
 """
 
 from typing import Any, Tuple, cast
@@ -199,21 +206,19 @@ class KronosDecodeS2BlockBuilder(_KronosBlockBuilder):
         g = self.builder
         model = self.model
         g.make_tensor_input("context", self.dtype, ("batch", "sequence", model.d_model))
-        g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "sequence"))
-        sibling = g.op.Gather(
-            self.initializer("embedding.emb_s1.weight", model.embedding.emb_s1.weight), "s1_ids"
+        g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "s1_sequence"))
+        sibling = cast(
+            str,
+            g.op.Gather(
+                self.initializer("embedding.emb_s1.weight", model.embedding.emb_s1.weight),
+                "s1_ids",
+            ),
         )
         layer = model.dep_layer
-        cos, sin = self.rotary_cache("context", layer.cross_attn.rotary.inv_freq)
+        # PyTorch computes the rotary cache from the query length and applies it to the keys.
+        cos, sin = self.rotary_cache(sibling, layer.cross_attn.rotary.inv_freq)
         attn = self.rotary_attention(
-            cast(str, sibling),
-            "context",
-            "context",
-            layer.cross_attn,
-            cos,
-            sin,
-            None,
-            "dep_layer",
+            sibling, "context", "context", layer.cross_attn, cos, sin, None, "dep_layer"
         )
         x = self.rms_norm(
             cast(str, g.op.Add("context", attn)),
@@ -285,11 +290,8 @@ class KronosTokenizerDecodeBlockBuilder(_KronosBlockBuilder):
         model = self.model
         g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "sequence"))
         g.make_tensor_input("s2_ids", TensorProto.INT64, ("batch", "sequence"))
-        quantized = g.op.Concat(
-            self.bits("s1_ids", int(model.s1_bits)),
-            self.bits("s2_ids", int(model.s2_bits)),
-            axis=-1,
-        )
+        half = int(model.codebook_dim) // 2
+        quantized = g.op.Concat(self.bits("s1_ids", half), self.bits("s2_ids", half), axis=-1)
         z = self.linear(cast(str, quantized), model.post_quant_embed, "post_quant_embed")
         z = self.transformer(z, model.decoder, "decoder")
         z = self.linear(z, model.head, "head")
