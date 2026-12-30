@@ -63,7 +63,25 @@ class _KronosBlockBuilder(BlockBuilder):
             ),
             np.array([0], dtype=np.int64),
         )
-        return self.rotary_embeddings(cast(str, positions), inv_freq)
+        frequency_dtype = {
+            torch.float32: TensorProto.FLOAT,
+            torch.float16: TensorProto.FLOAT16,
+            torch.bfloat16: TensorProto.BFLOAT16,
+        }[inv_freq.dtype]
+        frequencies = g.op.Mul(
+            g.op.Cast(
+                g.op.Unsqueeze(positions, np.array([-1], dtype=np.int64)),
+                to=frequency_dtype,
+            ),
+            self.initializer("rotary.inv_freq", inv_freq),
+        )
+        embedding = g.op.Concat(frequencies, frequencies, axis=-1)
+        embedding = g.op.Cast(embedding, to=TensorProto.FLOAT)
+        axes = np.array([1], dtype=np.int64)
+        return (
+            cast(str, g.op.Unsqueeze(g.op.Cast(g.op.Cos(embedding), to=self.dtype), axes)),
+            cast(str, g.op.Unsqueeze(g.op.Cast(g.op.Sin(embedding), to=self.dtype), axes)),
+        )
 
     def causal_mask_of(self, x: str) -> str:
         """Returns the additive causal mask ``(sequence, sequence)`` for *x*."""
