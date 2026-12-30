@@ -464,7 +464,7 @@ class TestBlockKronos(ExtTestCase):
             expected = model.decode_s2(context, s1, padding_mask)
             unmasked = model.decode_s2(context, s1)
         self.assertGreater(float((expected - unmasked).abs().max()), 1e-3)
-        for opset in (None, 23):
+        for opset in (18, None, 23):
             with self.subTest(target_opset=opset):
                 got = self.run_model(
                     self.export(model, "decode_s2_padded", target_opset=opset),
