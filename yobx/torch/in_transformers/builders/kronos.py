@@ -70,8 +70,7 @@ class _KronosBlockBuilder(BlockBuilder):
         }[inv_freq.dtype]
         frequencies = g.op.Mul(
             g.op.Cast(
-                g.op.Unsqueeze(positions, np.array([-1], dtype=np.int64)),
-                to=frequency_dtype,
+                g.op.Unsqueeze(positions, np.array([-1], dtype=np.int64)), to=frequency_dtype
             ),
             self.initializer("rotary.inv_freq", inv_freq),
         )
@@ -172,7 +171,7 @@ class KronosDecodeS1BlockBuilder(_KronosBlockBuilder):
     def build(self) -> None:
         """Appends the embeddings, the transformer, the final norm and the ``s1`` head."""
         g = self.builder
-        model = self.model
+        model: Any = self.model
         g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "sequence"))
         g.make_tensor_input("s2_ids", TensorProto.INT64, ("batch", "sequence"))
         g.make_tensor_input("stamp", TensorProto.INT64, ("batch", "sequence", 5))
@@ -222,7 +221,7 @@ class KronosDecodeS2BlockBuilder(_KronosBlockBuilder):
     def build(self) -> None:
         """Appends the dependency-aware layer and the ``s2`` head."""
         g = self.builder
-        model = self.model
+        model: Any = self.model
         g.make_tensor_input("context", self.dtype, ("batch", "sequence", model.d_model))
         g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "s1_sequence"))
         sibling = cast(
@@ -258,7 +257,7 @@ class KronosTokenizerEncodeBlockBuilder(_KronosBlockBuilder):
     def build(self) -> None:
         """Appends the embedding, the encoder, the projection and the binary quantization."""
         g = self.builder
-        model = self.model
+        model: Any = self.model
         g.make_tensor_input("x", self.dtype, ("batch", "sequence", model.d_in))
         z = self.linear("x", model.embed, "embed")
         z = self.transformer(z, model.encoder, "encoder")
@@ -291,7 +290,7 @@ class KronosTokenizerDecodeBlockBuilder(_KronosBlockBuilder):
     def bits(self, ids: str, count: int) -> str:
         """Converts INT64 indices into ``count`` bits scaled to ``±1 / sqrt(codebook_dim)``."""
         g = self.builder
-        model = self.model
+        model: Any = self.model
         powers = 2 ** np.arange(count, dtype=np.int64)
         bit = g.op.Mod(
             g.op.Div(g.op.Unsqueeze(ids, np.array([-1], dtype=np.int64)), powers),
@@ -305,7 +304,7 @@ class KronosTokenizerDecodeBlockBuilder(_KronosBlockBuilder):
     def build(self) -> None:
         """Appends the bit expansion, the projection, the decoder and the head."""
         g = self.builder
-        model = self.model
+        model: Any = self.model
         g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "sequence"))
         g.make_tensor_input("s2_ids", TensorProto.INT64, ("batch", "sequence"))
         half = int(model.codebook_dim) // 2
