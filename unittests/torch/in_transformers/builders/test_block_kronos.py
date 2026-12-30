@@ -326,6 +326,105 @@ class TestBlockKronos(ExtTestCase):
                 self.assertEqualArray(logits.numpy(), got["s1_logits"], atol=1e-4)
                 self.assertEqualArray(context.numpy(), got["context"], atol=1e-4)
 
+    def cached_feeds(self, s1, s2, stamp, past):
+        feeds = {"s1_ids": s1.numpy(), "s2_ids": s2.numpy(), "stamp": stamp.numpy()}
+        for i, (key, value) in enumerate(past):
+            feeds[f"past_key_{i}"] = key
+            feeds[f"past_value_{i}"] = value
+        return feeds
+
+    def empty_past(self, batch, layers=2, heads=4, head_dim=8):
+        import numpy as np
+
+        empty = np.zeros((batch, heads, 0, head_dim), dtype=np.float32)
+        return [(empty, empty) for _ in range(layers)]
+
+    def test_decode_s1_cached_multi_step(self):
+        # Prefill with 4 tokens, then decodes one token at a time with the cache.
+        import torch
+
+        model = _make_kronos()
+        cached = self.export(model, "decode_s1_cached", target_opset=18)
+        s1, s2, stamp = self.kronos_inputs(2, 9)
+        with torch.no_grad():
+            logits, context = model.decode_s1(s1, s2, stamp)
+        past = self.empty_past(2)
+        collected = []
+        for begin, end in ((0, 4), (4, 5), (5, 6), (6, 9)):
+            got = self.run_model(
+                cached,
+                self.cached_feeds(s1[:, begin:end], s2[:, begin:end], stamp[:, begin:end], past),
+            )
+            self.assertEqual(
+                list(got),
+                ["s1_logits", "context"]
+                + [f"present_{k}_{i}" for i in range(2) for k in ("key", "value")],
+            )
+            collected.append((got["s1_logits"], got["context"]))
+            past = [(got[f"present_key_{i}"], got[f"present_value_{i}"]) for i in range(2)]
+            self.assertEqual(past[0][0].shape[2], end)
+        import numpy as np
+
+        self.assertEqualArray(
+            logits.numpy(), np.concatenate([c[0] for c in collected], axis=1), atol=1e-4
+        )
+        accumulated_context = np.concatenate([c[1] for c in collected], axis=1)
+        self.assertEqualArray(context.numpy(), accumulated_context, atol=1e-4)
+        decode_s2 = self.export(model, "decode_s2")
+        with torch.no_grad():
+            expected_s2 = model.decode_s2(context, s1[:, -1:])
+        got_s2 = self.run_model(
+            decode_s2, {"context": accumulated_context, "s1_ids": s1[:, -1:].numpy()}
+        )
+        self.assertEqualArray(expected_s2.numpy(), got_s2["s2_logits"], atol=1e-4)
+
+    def test_decode_s1_cached_attention_operator(self):
+        import torch
+
+        model = _make_kronos()
+        cached = self.export(model, "decode_s1_cached", target_opset=23)
+        s1, s2, stamp = self.kronos_inputs(1, 6)
+        with torch.no_grad():
+            logits, _ = model.decode_s1(s1, s2, stamp)
+        got = self.run_model(
+            cached, self.cached_feeds(s1[:, :5], s2[:, :5], stamp[:, :5], self.empty_past(1))
+        )
+        past = [(got[f"present_key_{i}"], got[f"present_value_{i}"]) for i in range(2)]
+        got = self.run_model(cached, self.cached_feeds(s1[:, 5:], s2[:, 5:], stamp[:, 5:], past))
+        self.assertEqualArray(logits.numpy()[:, 5:], got["s1_logits"], atol=1e-4)
+
+    def test_decode_s1_cached_sliding_window(self):
+        # Once the window of max_context tokens is full, the whole window is fed again
+        # with an empty cache, like the uncached graph.
+        model = _make_kronos()
+        cached = self.export(model, "decode_s1_cached")
+        decode_s1 = self.export(model, "decode_s1")
+        s1, s2, stamp = self.kronos_inputs(1, 8)
+        window = 5
+        past = self.empty_past(1)
+        for end in range(1, 9):
+            begin = max(0, end - window)
+            if end - begin == window and end > window:
+                past = self.empty_past(1)
+                new = slice(begin, end)
+            else:
+                new = slice(end - 1, end)
+            got = self.run_model(
+                cached, self.cached_feeds(s1[:, new], s2[:, new], stamp[:, new], past)
+            )
+            past = [(got[f"present_key_{i}"], got[f"present_value_{i}"]) for i in range(2)]
+            expected = self.run_model(
+                decode_s1,
+                {
+                    "s1_ids": s1[:, begin:end].numpy(),
+                    "s2_ids": s2[:, begin:end].numpy(),
+                    "stamp": stamp[:, begin:end].numpy(),
+                },
+            )
+            self.assertEqualArray(
+                expected["s1_logits"][:, -1], got["s1_logits"][:, -1], atol=1e-4
+            )
+
     def common_decode_s2(self, last_token, **options):
         import torch
 
