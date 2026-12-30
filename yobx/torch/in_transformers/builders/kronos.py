@@ -42,8 +42,16 @@ the caller concatenates these outputs along the sequence axis and supplies the a
 context for the current window to ``"decode_s2"``. When refilling the whole window with an
 empty cache, the caller replaces the accumulated context with the returned context instead
 of appending it.
-The padding mask is not supported, the PyTorch model cannot use it with its causal
-attention. Randomness (the sampling of ``s1`` of :meth:`Kronos.forward`) and the
+``"decode_s2_padded"`` is ``"decode_s2"`` with an additional BOOL input ``padding_mask``
+``(batch, sequence)`` (the sequence of ``context``) like the ``key_padding_mask`` of
+``MultiHeadCrossAttentionWithRoPE``: it follows the convention of the boolean masks of
+``scaled_dot_product_attention``, ``True`` means the key is attended, ``False`` means it is
+ignored. It is converted into an additive mask on the keys.
+The padding mask is not supported by ``"decode_s1"``, ``"decode_s1_cached"`` and the
+tokenizer: ``MultiHeadAttentionWithRoPE`` passes ``is_causal=True`` to
+``scaled_dot_product_attention``, which PyTorch rejects together with ``attn_mask``,
+so the PyTorch model cannot use a padding mask there.
+Randomness (the sampling of ``s1`` of :meth:`Kronos.forward`) and the
 training losses of the quantizer are not exported. The forecasting loop of
 ``KronosPredictor`` (normalization, sliding window, sampling) is not exported either,
 it calls the graphs one after another.
@@ -324,6 +332,8 @@ class KronosDecodeS2BlockBuilder(_KronosBlockBuilder):
     see :mod:`yobx.torch.in_transformers.builders.kronos`.
     """
 
+    padded = False
+
     def build(self) -> None:
         """Appends the dependency-aware layer and the ``s2`` head."""
         g = self.builder
@@ -337,11 +347,22 @@ class KronosDecodeS2BlockBuilder(_KronosBlockBuilder):
                 "s1_ids",
             ),
         )
+        mask = None
+        if self.padded:
+            g.make_tensor_input("padding_mask", TensorProto.BOOL, ("batch", "sequence"))
+            additive = g.op.Where(
+                "padding_mask",
+                np.array(0, dtype=np.float32),
+                np.array(torch.finfo(self.torch_dtype).min, dtype=np.float32),
+            )
+            if self.dtype != TensorProto.FLOAT:
+                additive = g.op.Cast(additive, to=self.dtype)
+            mask = cast(str, g.op.Unsqueeze(additive, np.array([1, 2], dtype=np.int64)))
         layer = model.dep_layer
         # PyTorch computes the rotary cache from the query length and applies it to the keys.
         cos, sin = self.rotary_cache(sibling, layer.cross_attn.rotary.inv_freq)
         attn = self.rotary_attention(
-            sibling, "context", "context", layer.cross_attn, cos, sin, None, "dep_layer"
+            sibling, "context", "context", layer.cross_attn, cos, sin, mask, "dep_layer"
         )
         x = self.rms_norm(
             cast(str, g.op.Add("context", attn)),
@@ -351,6 +372,15 @@ class KronosDecodeS2BlockBuilder(_KronosBlockBuilder):
         )
         logits = self.linear(x, model.head.proj_s2, "head.proj_s2")
         self.output(logits, "s2_logits", self.dtype, ("batch", "sequence", model.head.vocab_s2))
+
+
+class KronosDecodeS2PaddedBlockBuilder(KronosDecodeS2BlockBuilder):
+    """
+    Appends ``Kronos.decode_s2`` with a padding mask to an existing builder,
+    see :mod:`yobx.torch.in_transformers.builders.kronos`.
+    """
+
+    padded = True
 
 
 class KronosTokenizerEncodeBlockBuilder(_KronosBlockBuilder):
