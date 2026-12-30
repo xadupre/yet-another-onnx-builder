@@ -5,8 +5,8 @@ builder deriving from :class:`BlockBuilder`; it appends the model to an existing
 :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
 Models made of several graphs are exported as a generation pipeline or one component at a time,
 ``"encoder"`` and ``"decoder"`` for Whisper, ``"vision"`` and ``"decoder"``
-for Gemma3, ``"decode_s1"`` and ``"decode_s2"`` for Kronos, ``"encode"`` and ``"decode"``
-for its tokenizer.
+for Gemma3, ``"decode_s1"``, ``"decode_s1_cached"`` and ``"decode_s2"`` for Kronos,
+``"encode"`` and ``"decode"`` for its tokenizer.
 """
 
 from typing import Any, Dict, Optional, Type, Union
@@ -21,6 +21,7 @@ from .base import CONTRIB_VERSION, BlockBuilder, RotaryContext
 from .gemma3 import Gemma3DecoderBlockBuilder, Gemma3VisionBlockBuilder
 from .kronos import (
     KronosDecodeS1BlockBuilder,
+    KronosDecodeS1CachedBlockBuilder,
     KronosDecodeS2BlockBuilder,
     KronosTokenizerDecodeBlockBuilder,
     KronosTokenizerEncodeBlockBuilder,
@@ -55,7 +56,11 @@ BLOCK_COMPONENT_BUILDERS: Dict[str, Dict[str, Type[BlockBuilder]]] = {
         "encoder": WhisperEncoderBlockBuilder,
         "decoder": WhisperDecoderBlockBuilder,
     },
-    "Kronos": {"decode_s1": KronosDecodeS1BlockBuilder, "decode_s2": KronosDecodeS2BlockBuilder},
+    "Kronos": {
+        "decode_s1": KronosDecodeS1BlockBuilder,
+        "decode_s1_cached": KronosDecodeS1CachedBlockBuilder,
+        "decode_s2": KronosDecodeS2BlockBuilder,
+    },
     "KronosTokenizer": {
         "encode": KronosTokenizerEncodeBlockBuilder,
         "decode": KronosTokenizerDecodeBlockBuilder,
@@ -262,6 +267,7 @@ __all__ = [
     "Gemma3DecoderBlockBuilder",
     "Gemma3VisionBlockBuilder",
     "KronosDecodeS1BlockBuilder",
+    "KronosDecodeS1CachedBlockBuilder",
     "KronosDecodeS2BlockBuilder",
     "KronosTokenizerDecodeBlockBuilder",
     "KronosTokenizerEncodeBlockBuilder",

@@ -28,7 +28,15 @@ calls it:
   ``(batch, sequence, d_in)``. Like ``KronosTokenizer.indices_to_bits``, every id is
   expanded into ``codebook_dim // 2`` bits.
 
-Kronos has no key/value cache, every call processes the whole sequence.
+Kronos has no key/value cache, ``"decode_s1"`` processes the whole sequence at every call.
+``"decode_s1_cached"`` is the same graph with a key/value cache: ``s1_ids``, ``s2_ids``
+and ``stamp`` only hold the new tokens, ``past_key_<i>`` and ``past_value_<i>``
+``(batch, n_heads, past_sequence, head_dim)`` (rotated keys and values of every layer)
+come in addition and ``present_key_<i>`` and ``present_value_<i>`` go out. The rotary
+positions start at ``past_sequence``. ``KronosPredictor`` keeps a sliding window of
+``max_context`` tokens: once it is full, every position shifts and the rotated keys are
+no longer valid, the caller then feeds the whole window with an empty cache
+(``past_sequence=0``), which is the same computation as ``"decode_s1"``.
 The padding mask is not supported, the PyTorch model cannot use it with its causal
 attention. Randomness (the sampling of ``s1`` of :meth:`Kronos.forward`) and the
 training losses of the quantizer are not exported. The forecasting loop of
@@ -36,7 +44,7 @@ training losses of the quantizer are not exported. The forecasting loop of
 it calls the graphs one after another.
 """
 
-from typing import Any, Tuple, cast
+from typing import Any, List, Optional, Tuple, cast
 
 import numpy as np
 import torch
@@ -54,14 +62,22 @@ class _KronosBlockBuilder(BlockBuilder):
         g = self.builder
         return cast(str, g.op.Gather(g.op.Shape(x), np.array(1, dtype=np.int64)))
 
-    def rotary_cache(self, x: str, inv_freq: torch.Tensor) -> Tuple[str, str]:
-        """Computes the cosine and sine of the positions ``0 .. sequence - 1`` of *x*."""
+    def rotary_cache(
+        self, x: str, inv_freq: torch.Tensor, offset: Optional[str] = None
+    ) -> Tuple[str, str]:
+        """
+        Computes the cosine and sine of the positions ``offset .. offset + sequence - 1``
+        of *x*, *offset* is the scalar length of the key/value cache (0 if missing).
+        """
         g = self.builder
+        begin = np.array(0, dtype=np.int64) if offset is None else offset
+        end = (
+            self.sequence_length(x)
+            if offset is None
+            else g.op.Add(offset, self.sequence_length(x))
+        )
         positions = g.op.Unsqueeze(
-            g.op.Range(
-                np.array(0, dtype=np.int64), self.sequence_length(x), np.array(1, dtype=np.int64)
-            ),
-            np.array([0], dtype=np.int64),
+            g.op.Range(begin, end, np.array(1, dtype=np.int64)), np.array([0], dtype=np.int64)
         )
         frequency_dtype = {
             torch.float32: TensorProto.FLOAT,
@@ -82,14 +98,23 @@ class _KronosBlockBuilder(BlockBuilder):
             cast(str, g.op.Unsqueeze(g.op.Cast(g.op.Sin(embedding), to=self.dtype), axes)),
         )
 
-    def causal_mask_of(self, x: str) -> str:
-        """Returns the additive causal mask ``(sequence, sequence)`` for *x*."""
+    def causal_mask_of(self, x: str, offset: Optional[str] = None) -> str:
+        """
+        Returns the additive causal mask ``(sequence, offset + sequence)`` for *x*,
+        *offset* is the scalar length of the key/value cache (0 if missing).
+        """
         g = self.builder
+        one = np.array(1, dtype=np.int64)
+        zero = np.array(0, dtype=np.int64)
         length = self.sequence_length(x)
-        positions = g.op.Range(np.array(0, dtype=np.int64), length, np.array(1, dtype=np.int64))
+        if offset is None:
+            queries = keys = g.op.Range(zero, length, one)
+        else:
+            total = g.op.Add(offset, length)
+            queries, keys = g.op.Range(offset, total, one), g.op.Range(zero, total, one)
         visible = g.op.LessOrEqual(
-            g.op.Unsqueeze(positions, np.array([0], dtype=np.int64)),
-            g.op.Unsqueeze(positions, np.array([1], dtype=np.int64)),
+            g.op.Unsqueeze(keys, np.array([0], dtype=np.int64)),
+            g.op.Unsqueeze(queries, np.array([1], dtype=np.int64)),
         )
         mask = g.op.Where(
             visible,
@@ -110,10 +135,14 @@ class _KronosBlockBuilder(BlockBuilder):
         sin: str,
         mask: Any,
         name: str,
+        past: Optional[Tuple[str, str]] = None,
+        present: Optional[List[Tuple[str, str]]] = None,
     ) -> str:
         """
         Appends the rotary multi-head attention of *attn* (``MultiHeadAttentionWithRoPE`` or
         ``MultiHeadCrossAttentionWithRoPE``) for the inputs of its three projections.
+        If *past* is given, the rotated keys and the values are appended to it
+        and the result is added to the list *present*.
         """
         g = self.builder
         heads, head_dim = int(attn.n_heads), int(attn.head_dim)
@@ -122,6 +151,11 @@ class _KronosBlockBuilder(BlockBuilder):
         v = self.split_heads(self.linear(value, attn.v_proj, f"{name}.v_proj"), heads, head_dim)
         q = cast(str, _apply_rope(g, q, cos, sin, head_dim, name))
         k = cast(str, _apply_rope(g, k, cos, sin, head_dim, name))
+        if past is not None:
+            k = cast(str, g.op.Concat(past[0], k, axis=2))
+            v = cast(str, g.op.Concat(past[1], v, axis=2))
+            if present is not None:
+                present.append((k, v))
         output = self.scaled_dot_product_attention(q, k, v, mask, head_dim**-0.5, name)
         output = cast(
             str,
@@ -133,12 +167,25 @@ class _KronosBlockBuilder(BlockBuilder):
         return self.linear(output, attn.out_proj, f"{name}.out_proj")
 
     def transformer_block(
-        self, x: str, block: Any, cos: str, sin: str, mask: str, name: str
+        self,
+        x: str,
+        block: Any,
+        cos: str,
+        sin: str,
+        mask: str,
+        name: str,
+        past: Optional[Tuple[str, str]] = None,
+        present: Optional[List[Tuple[str, str]]] = None,
     ) -> str:
-        """Appends a pre-norm ``TransformerBlock``: RoPE causal attention, then SwiGLU."""
+        """
+        Appends a pre-norm ``TransformerBlock``: RoPE causal attention, then SwiGLU,
+        see :meth:`rotary_attention` for *past* and *present*.
+        """
         g = self.builder
         h = self.rms_norm(x, block.norm1.weight, block.norm1.eps, f"{name}.norm1")
-        h = self.rotary_attention(h, h, h, block.self_attn, cos, sin, mask, f"{name}.self_attn")
+        h = self.rotary_attention(
+            h, h, h, block.self_attn, cos, sin, mask, f"{name}.self_attn", past, present
+        )
         x = cast(str, g.op.Add(x, h))
         h = self.rms_norm(x, block.norm2.weight, block.norm2.eps, f"{name}.norm2")
         ffn = block.ffn
@@ -167,6 +214,8 @@ class KronosDecodeS1BlockBuilder(_KronosBlockBuilder):
     Appends ``Kronos.decode_s1`` to an existing builder,
     see :mod:`yobx.torch.in_transformers.builders.kronos`.
     """
+
+    cached = False
 
     def build(self) -> None:
         """Appends the embeddings, the transformer, the final norm and the ``s1`` head."""
@@ -205,11 +254,63 @@ class KronosDecodeS1BlockBuilder(_KronosBlockBuilder):
             )
             temporal = rows if temporal is None else g.op.Add(temporal, rows)
         x = cast(str, g.op.Add(x, temporal))
-        x = self.transformer(x, model.transformer, "transformer")
+        presents: List[Tuple[str, str]] = []
+        if self.cached:
+            x = self.cached_transformer(x, model.transformer, presents)
+        else:
+            x = self.transformer(x, model.transformer, "transformer")
         x = self.rms_norm(x, model.norm.weight, model.norm.eps, "norm")
         logits = self.linear(x, model.head.proj_s1, "head.proj_s1")
         self.output(logits, "s1_logits", self.dtype, ("batch", "sequence", model.head.vocab_s1))
         self.output(x, "context", self.dtype, ("batch", "sequence", model.d_model))
+        heads = int(model.transformer[0].self_attn.n_heads) if len(model.transformer) else 0
+        head_dim = int(model.transformer[0].self_attn.head_dim) if len(model.transformer) else 0
+        for i, (key, value) in enumerate(presents):
+            for kind, tensor in (("key", key), ("value", value)):
+                self.output(
+                    tensor,
+                    f"present_{kind}_{i}",
+                    self.dtype,
+                    ("batch", heads, "total_sequence", head_dim),
+                )
+
+    def cached_transformer(self, x: str, blocks: Any, presents: List[Tuple[str, str]]) -> str:
+        """
+        Appends the ``TransformerBlock`` list *blocks* with a key/value cache: *x* holds the
+        new tokens only, ``past_key_<i>`` and ``past_value_<i>`` the rotated keys and the
+        values of the previous ones, the positions start at the cache length.
+        """
+        g = self.builder
+        if not len(blocks):
+            return x
+        attn = blocks[0].self_attn
+        pasts = []
+        for i in range(len(blocks)):
+            names = (f"past_key_{i}", f"past_value_{i}")
+            for name in names:
+                g.make_tensor_input(
+                    name,
+                    self.dtype,
+                    ("batch", int(attn.n_heads), "past_sequence", int(attn.head_dim)),
+                )
+            pasts.append(names)
+        offset = cast(str, g.op.Gather(g.op.Shape(pasts[0][0]), np.array(2, dtype=np.int64)))
+        cos, sin = self.rotary_cache(x, attn.rotary.inv_freq, offset)
+        mask = self.causal_mask_of(x, offset)
+        for i, block in enumerate(blocks):
+            x = self.transformer_block(
+                x, block, cos, sin, mask, f"transformer.{i}", pasts[i], presents
+            )
+        return x
+
+
+class KronosDecodeS1CachedBlockBuilder(KronosDecodeS1BlockBuilder):
+    """
+    Appends ``Kronos.decode_s1`` with a key/value cache to an existing builder,
+    see :mod:`yobx.torch.in_transformers.builders.kronos`.
+    """
+
+    cached = True
 
 
 class KronosDecodeS2BlockBuilder(_KronosBlockBuilder):
