@@ -344,7 +344,7 @@ class TestBlockKronos(ExtTestCase):
         import torch
 
         model = _make_kronos()
-        cached = self.export(model, "decode_s1_cached")
+        cached = self.export(model, "decode_s1_cached", target_opset=18)
         s1, s2, stamp = self.kronos_inputs(2, 9)
         with torch.no_grad():
             logits, context = model.decode_s1(s1, s2, stamp)
@@ -368,9 +368,15 @@ class TestBlockKronos(ExtTestCase):
         self.assertEqualArray(
             logits.numpy(), np.concatenate([c[0] for c in collected], axis=1), atol=1e-4
         )
-        self.assertEqualArray(
-            context.numpy(), np.concatenate([c[1] for c in collected], axis=1), atol=1e-4
+        accumulated_context = np.concatenate([c[1] for c in collected], axis=1)
+        self.assertEqualArray(context.numpy(), accumulated_context, atol=1e-4)
+        decode_s2 = self.export(model, "decode_s2")
+        with torch.no_grad():
+            expected_s2 = model.decode_s2(context, s1[:, -1:])
+        got_s2 = self.run_model(
+            decode_s2, {"context": accumulated_context, "s1_ids": s1[:, -1:].numpy()}
         )
+        self.assertEqualArray(expected_s2.numpy(), got_s2["s2_logits"], atol=1e-4)
 
     def test_decode_s1_cached_attention_operator(self):
         import torch

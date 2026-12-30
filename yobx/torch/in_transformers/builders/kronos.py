@@ -36,7 +36,12 @@ come in addition and ``present_key_<i>`` and ``present_value_<i>`` go out. The r
 positions start at ``past_sequence``. ``KronosPredictor`` keeps a sliding window of
 ``max_context`` tokens: once it is full, every position shifts and the rotated keys are
 no longer valid, the caller then feeds the whole window with an empty cache
-(``past_sequence=0``), which is the same computation as ``"decode_s1"``.
+(``past_sequence=0``), which is the same computation as ``"decode_s1"``. The cached graph
+returns ``context`` only for the new tokens. To preserve the ``"decode_s2"`` predictions,
+the caller concatenates these outputs along the sequence axis and supplies the accumulated
+context for the current window to ``"decode_s2"``. When refilling the whole window with an
+empty cache, the caller replaces the accumulated context with the returned context instead
+of appending it.
 The padding mask is not supported, the PyTorch model cannot use it with its causal
 attention. Randomness (the sampling of ``s1`` of :meth:`Kronos.forward`) and the
 training losses of the quantizer are not exported. The forecasting loop of
