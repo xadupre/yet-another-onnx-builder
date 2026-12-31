@@ -569,12 +569,37 @@ class TestBlockKronos(ExtTestCase):
             self.export(model, "decode_s1")
         self.assertIn("embedding.fusion_proj", str(cm.exception))
 
+    def test_missing_attribute_transformer_block(self):
+        model = _make_kronos()
+        del model.transformer[1].self_attn.q_proj
+        for component in ("decode_s1", "decode_s1_cached"):
+            with self.subTest(component=component):
+                with self.assertRaises(AttributeError) as cm:
+                    self.export(model, component)
+                self.assertIn("transformer[1].self_attn.q_proj.weight", str(cm.exception))
+                self.assertIn("'q_proj' is missing", str(cm.exception))
+
     def test_missing_attribute_dep_layer(self):
         model = _make_kronos()
         model.dep_layer.cross_attn = None
         with self.assertRaises(AttributeError) as cm:
             self.export(model, "decode_s2")
         self.assertIn("dep_layer.cross_attn.rotary.inv_freq", str(cm.exception))
+
+    def test_missing_attribute_cross_attention(self):
+        model = _make_kronos()
+        attention = model.dep_layer.cross_attn
+        heads = attention.n_heads
+        del attention.n_heads
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "decode_s2")
+        self.assertIn("dep_layer.cross_attn.n_heads", str(cm.exception))
+
+        attention.n_heads = heads
+        del attention.out_proj.bias
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "decode_s2_padded")
+        self.assertIn("dep_layer.cross_attn.out_proj.bias", str(cm.exception))
 
     def test_missing_attribute_tokenizer(self):
         model = _make_tokenizer()
@@ -587,6 +612,19 @@ class TestBlockKronos(ExtTestCase):
         with self.assertRaises(AttributeError) as cm:
             self.export(model, "decode")
         self.assertIn("post_quant_embed", str(cm.exception))
+
+    def test_missing_attribute_tokenizer_block(self):
+        model = _make_tokenizer()
+        del model.encoder[0].norm2.eps
+        del model.decoder[0].ffn.w3.bias
+        for component, path in (
+            ("encode", "encoder[0].norm2.eps"),
+            ("decode", "decoder[0].ffn.w3.bias"),
+        ):
+            with self.subTest(component=component):
+                with self.assertRaises(AttributeError) as cm:
+                    self.export(model, component)
+                self.assertIn(path, str(cm.exception))
 
 
 @requires_onnx_light("0.2.14")
