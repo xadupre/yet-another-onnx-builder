@@ -7,6 +7,8 @@ evaluated with onnx-light.
 import math
 import unittest
 
+import numpy as np
+
 from yobx.ext_test_case import ExtTestCase, requires_onnx_light
 
 
@@ -559,6 +561,185 @@ class TestBlockKronos(ExtTestCase):
 
     def test_tokenizer_decode_int8(self):
         self.common_tokenizer(atol=0.1, block_quantization="int8", block_contrib_ops=False)
+
+    def test_missing_attribute_kronos(self):
+        model = _make_kronos()
+        del model.embedding.fusion_proj
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "decode_s1")
+        self.assertIn("embedding.fusion_proj", str(cm.exception))
+
+    def test_missing_attribute_transformer_block(self):
+        model = _make_kronos()
+        del model.transformer[1].self_attn.q_proj
+        for component in ("decode_s1", "decode_s1_cached"):
+            with self.subTest(component=component):
+                with self.assertRaises(AttributeError) as cm:
+                    self.export(model, component)
+                self.assertIn("transformer[1].self_attn.q_proj.weight", str(cm.exception))
+                self.assertIn("'q_proj' is missing", str(cm.exception))
+
+    def test_missing_attribute_dep_layer(self):
+        model = _make_kronos()
+        model.dep_layer.cross_attn = None
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "decode_s2")
+        self.assertIn("dep_layer.cross_attn.rotary.inv_freq", str(cm.exception))
+
+    def test_missing_attribute_cross_attention(self):
+        model = _make_kronos()
+        attention = model.dep_layer.cross_attn
+        heads = attention.n_heads
+        del attention.n_heads
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "decode_s2")
+        self.assertIn("dep_layer.cross_attn.n_heads", str(cm.exception))
+
+        attention.n_heads = heads
+        del attention.out_proj.bias
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "decode_s2_padded")
+        self.assertIn("dep_layer.cross_attn.out_proj.bias", str(cm.exception))
+
+    def test_missing_attribute_tokenizer(self):
+        model = _make_tokenizer()
+        del model.quant_embed
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "encode")
+        self.assertIn("quant_embed", str(cm.exception))
+        model = _make_tokenizer()
+        del model.post_quant_embed
+        with self.assertRaises(AttributeError) as cm:
+            self.export(model, "decode")
+        self.assertIn("post_quant_embed", str(cm.exception))
+
+    def test_missing_attribute_tokenizer_block(self):
+        model = _make_tokenizer()
+        del model.encoder[0].norm2.eps
+        del model.decoder[0].ffn.w3.bias
+        for component, path in (
+            ("encode", "encoder[0].norm2.eps"),
+            ("decode", "decoder[0].ffn.w3.bias"),
+        ):
+            with self.subTest(component=component):
+                with self.assertRaises(AttributeError) as cm:
+                    self.export(model, component)
+                self.assertIn(path, str(cm.exception))
+
+
+@requires_onnx_light("0.2.14")
+class TestBlockKronosUpstream(ExtTestCase):
+    """
+    Compares the graphs with the upstream package ``model.kronos`` of
+    https://github.com/shiyu-coder/Kronos and its pretrained checkpoints.
+    Skipped if the package or the checkpoints are not available.
+    """
+
+    kronos_repo = "NeoQuasar/Kronos-small"
+    tokenizer_repo = "NeoQuasar/Kronos-Tokenizer-base"
+
+    def load(self, class_name, repo):
+        import importlib.util
+
+        if importlib.util.find_spec("model") is None:
+            raise unittest.SkipTest("upstream package 'model.kronos' is not available")
+        try:
+            module = importlib.import_module("model.kronos")
+        except ImportError as e:
+            raise unittest.SkipTest(f"upstream package 'model.kronos' cannot be imported: {e}")
+        if not hasattr(module, class_name):
+            raise unittest.SkipTest(f"model.kronos has no {class_name}")
+        try:
+            return getattr(module, class_name).from_pretrained(repo).eval()
+        except OSError as e:
+            raise unittest.SkipTest(f"checkpoint {repo!r} is not available: {e}")
+
+    def export(self, model, component, **options):
+        from yobx.torch import ExportOptions, to_onnx
+
+        return to_onnx(
+            model,
+            export_options=ExportOptions(strategy="block", block_component=component, **options),
+        ).get_proto()
+
+    def run_model(self, proto, feeds):
+        from onnx_light.onnx.reference import ReferenceEvaluator
+
+        sess = ReferenceEvaluator(proto)
+        return dict(zip(sess.output_names, sess.run(None, feeds)))
+
+    def test_kronos_graphs(self):
+        import torch
+
+        model = self.load("Kronos", self.kronos_repo)
+        generator = torch.Generator().manual_seed(1)
+        batch, sequence = 2, 9
+        s1 = torch.randint(0, 2**model.s1_bits, (batch, sequence), generator=generator)
+        s2 = torch.randint(0, 2**model.s2_bits, (batch, sequence), generator=generator)
+        stamp = torch.stack(
+            [
+                torch.randint(0, n, (batch, sequence), generator=generator)
+                for n in (60, 24, 7, 32, 13)
+            ],
+            -1,
+        )
+        with torch.no_grad():
+            logits, context = model.decode_s1(s1, s2, stamp)
+            logits_s2 = model.decode_s2(context, s1)
+        got = self.run_model(
+            self.export(model, "decode_s1"),
+            {"s1_ids": s1.numpy(), "s2_ids": s2.numpy(), "stamp": stamp.numpy()},
+        )
+        self.assertEqualArray(logits.numpy(), got["s1_logits"], atol=1e-3)
+        self.assertEqualArray(context.numpy(), got["context"], atol=1e-3)
+        got_s2 = self.run_model(
+            self.export(model, "decode_s2"), {"context": context.numpy(), "s1_ids": s1.numpy()}
+        )
+        self.assertEqualArray(logits_s2.numpy(), got_s2["s2_logits"], atol=1e-3)
+
+    def test_kronos_int8_int4(self):
+        import torch
+
+        model = self.load("Kronos", self.kronos_repo)
+        generator = torch.Generator().manual_seed(1)
+        s1 = torch.randint(0, 2**model.s1_bits, (1, 8), generator=generator)
+        s2 = torch.randint(0, 2**model.s2_bits, (1, 8), generator=generator)
+        stamp = torch.zeros((1, 8, 5), dtype=torch.int64)
+        with torch.no_grad():
+            expected, _ = model.decode_s1(s1, s2, stamp)
+        feeds = {"s1_ids": s1.numpy(), "s2_ids": s2.numpy(), "stamp": stamp.numpy()}
+        for quantization, tolerance in (("int8", 0.1), ("int4", 0.5)):
+            with self.subTest(quantization=quantization):
+                got = self.run_model(
+                    self.export(
+                        model,
+                        "decode_s1",
+                        block_quantization=quantization,
+                        block_contrib_ops=False,
+                    ),
+                    feeds,
+                )
+                error = float(np.abs(expected.numpy() - got["s1_logits"]).max())
+                scale = float(np.abs(expected.numpy()).max())
+                self.assertLess(error, tolerance * scale)
+
+    def test_tokenizer_graphs(self):
+        import torch
+
+        model = self.load("KronosTokenizer", self.tokenizer_repo)
+        torch.manual_seed(2)
+        x = torch.randn(2, 9, model.d_in)
+        with torch.no_grad():
+            indices = model.encode(x, half=True)
+            expected = model.decode(indices, half=True)
+        encoded = self.run_model(self.export(model, "encode"), {"x": x.numpy()})
+        for name, ids in zip(("s1_ids", "s2_ids"), indices):
+            self.assertEqual(ids.numpy().tolist(), encoded[name].tolist())
+        got = self.run_model(
+            self.export(model, "decode"),
+            {"s1_ids": indices[0].numpy(), "s2_ids": indices[1].numpy()},
+        )
+        self.assertEqualArray(expected.numpy(), got["reconstruction"], atol=1e-3)
 
 
 if __name__ == "__main__":

@@ -67,6 +67,100 @@ from ..classes.llama_attention import _apply_rope
 from .base import BlockBuilder
 
 
+def _get_kronos_attribute(model: Any, obj: Any, path: str, prefix: str = "") -> Any:
+    missing = object()
+    for name in path.split("."):
+        value = getattr(obj, name, missing)
+        if value is missing:
+            raise AttributeError(
+                f"{type(model).__name__} has no attribute {prefix + path!r} ({name!r} is missing "
+                f"from {type(obj).__name__}), the Kronos block export reads it by name, "
+                f"the model may not be compatible with the supported version of Kronos."
+            )
+        obj = value
+    return obj
+
+
+def check_kronos_attributes(model: Any, paths: Tuple[str, ...]) -> None:
+    """
+    Checks that *model* has every attribute of *paths*, the builders read them by name.
+
+    Args:
+        model: instance of ``Kronos`` or ``KronosTokenizer``.
+        paths: dotted attribute paths such as ``"embedding.emb_s1.weight"``.
+
+    Raises:
+        AttributeError: if an attribute is missing, the message names the model class,
+            the full path and the first missing attribute.
+    """
+    for path in paths:
+        _get_kronos_attribute(model, model, path)
+
+
+_ATTENTION_ATTRIBUTES = (
+    "n_heads",
+    "head_dim",
+    *(
+        f"{projection}.{attribute}"
+        for projection in ("q_proj", "k_proj", "v_proj", "out_proj")
+        for attribute in ("weight", "bias")
+    ),
+)
+_TRANSFORMER_BLOCK_ATTRIBUTES = (
+    "norm1.weight",
+    "norm1.eps",
+    "norm2.weight",
+    "norm2.eps",
+    *(f"self_attn.{path}" for path in _ATTENTION_ATTRIBUTES),
+    *(
+        f"ffn.{projection}.{attribute}"
+        for projection in ("w1", "w2", "w3")
+        for attribute in ("weight", "bias")
+    ),
+)
+
+
+def _check_kronos_blocks(model: Any, name: str) -> None:
+    blocks = _get_kronos_attribute(model, model, name)
+    for index, block in enumerate(blocks):
+        prefix = f"{name}[{index}]."
+        # All layers share the rotary cache built from the first layer.
+        if index == 0:
+            _get_kronos_attribute(model, block, "self_attn.rotary.inv_freq", prefix)
+        for path in _TRANSFORMER_BLOCK_ATTRIBUTES:
+            _get_kronos_attribute(model, block, path, prefix)
+
+
+_S1_ATTRIBUTES = (
+    "embedding.d_model",
+    "embedding.emb_s1.weight",
+    "embedding.emb_s2.weight",
+    "embedding.fusion_proj",
+    "time_emb.minute_embed",
+    "time_emb.hour_embed",
+    "time_emb.weekday_embed",
+    "time_emb.day_embed",
+    "time_emb.month_embed",
+    "norm.weight",
+    "norm.eps",
+    "head.proj_s1",
+    "head.vocab_s1",
+    "d_model",
+)
+_S2_ATTRIBUTES = (
+    "embedding.emb_s1.weight",
+    "dep_layer.cross_attn.rotary.inv_freq",
+    *(f"dep_layer.cross_attn.{path}" for path in _ATTENTION_ATTRIBUTES),
+    "dep_layer.norm.weight",
+    "dep_layer.norm.eps",
+    "head.proj_s2",
+    "head.vocab_s2",
+    "d_model",
+)
+_ENCODE_ATTRIBUTES = ("d_in", "embed", "quant_embed", "s1_bits", "codebook_dim")
+_DECODE_ATTRIBUTES = ("d_in", "codebook_dim", "post_quant_embed", "head")
+
+
 class _KronosBlockBuilder(BlockBuilder):
     """Shares the rotary attention and the transformer blocks of the Kronos graphs."""
 
@@ -232,6 +326,8 @@ class KronosDecodeS1BlockBuilder(_KronosBlockBuilder):
 
     def build(self) -> None:
         """Appends the embeddings, the transformer, the final norm and the ``s1`` head."""
+        check_kronos_attributes(self.model, _S1_ATTRIBUTES)
+        _check_kronos_blocks(self.model, "transformer")
         g = self.builder
         model: Any = self.model
         g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "sequence"))
@@ -336,6 +432,7 @@ class KronosDecodeS2BlockBuilder(_KronosBlockBuilder):
 
     def build(self) -> None:
         """Appends the dependency-aware layer and the ``s2`` head."""
+        check_kronos_attributes(self.model, _S2_ATTRIBUTES)
         g = self.builder
         model: Any = self.model
         g.make_tensor_input("context", self.dtype, ("batch", "sequence", model.d_model))
@@ -392,6 +489,8 @@ class KronosTokenizerEncodeBlockBuilder(_KronosBlockBuilder):
 
     def build(self) -> None:
         """Appends the embedding, the encoder, the projection and the binary quantization."""
+        check_kronos_attributes(self.model, _ENCODE_ATTRIBUTES)
+        _check_kronos_blocks(self.model, "encoder")
         g = self.builder
         model: Any = self.model
         g.make_tensor_input("x", self.dtype, ("batch", "sequence", model.d_in))
@@ -439,6 +538,8 @@ class KronosTokenizerDecodeBlockBuilder(_KronosBlockBuilder):
 
     def build(self) -> None:
         """Appends the bit expansion, the projection, the decoder and the head."""
+        check_kronos_attributes(self.model, _DECODE_ATTRIBUTES)
+        _check_kronos_blocks(self.model, "decoder")
         g = self.builder
         model: Any = self.model
         g.make_tensor_input("s1_ids", TensorProto.INT64, ("batch", "sequence"))
