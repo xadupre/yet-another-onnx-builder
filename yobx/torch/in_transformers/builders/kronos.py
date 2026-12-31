@@ -54,7 +54,7 @@ so the PyTorch model cannot use a padding mask there.
 Randomness (the sampling of ``s1`` of :meth:`Kronos.forward`) and the
 training losses of the quantizer are not exported. The forecasting loop of
 ``KronosPredictor`` (normalization, sliding window, sampling) is not exported either,
-:class:`~yobx.torch.in_transformers.builders.kronos_predictor.KronosOnnxPredictor`
+:class:`~yobx.kronos_predictor.KronosOnnxPredictor`
 calls the graphs one after another.
 """
 

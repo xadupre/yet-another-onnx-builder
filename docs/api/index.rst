@@ -6,6 +6,7 @@ API
    :caption: Core
 
    convert
+   kronos_predictor
    transformers_model
    typing
    builder/index

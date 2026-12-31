@@ -510,10 +510,7 @@ class TestBlockKronos(ExtTestCase):
         # KronosOnnxPredictor against the loop of KronosPredictor (greedy: top_k=1),
         # with a window smaller than the series to exercise the sliding window.
         import torch
-        from yobx.torch.in_transformers.builders.kronos_predictor import (
-            KronosOnnxPredictor,
-            calc_time_stamps,
-        )
+        from yobx.kronos_predictor import KronosOnnxPredictor, calc_time_stamps
 
         model, tokenizer = _make_kronos(), _make_tokenizer()
         max_context, pred_len, clip = 6, 4, 5

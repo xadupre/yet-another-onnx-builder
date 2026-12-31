@@ -5,7 +5,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - Unreleased
 
-- Added `KronosOnnxPredictor` (`yobx.torch.in_transformers.builders.kronos_predictor`), a numpy
+- Added `KronosOnnxPredictor` (`yobx.kronos_predictor`), a numpy
   reimplementation of `KronosPredictor.predict` (normalization, time features, sliding window,
   top-k/top-p sampling) running the four exported Kronos graphs.
 - Added block export of Kronos (`Kronos` components `decode_s1` and `decode_s2`, `KronosTokenizer`

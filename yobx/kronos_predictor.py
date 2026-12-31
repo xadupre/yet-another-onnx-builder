@@ -1,7 +1,7 @@
 """
 Runs the forecasting pipeline of ``KronosPredictor`` with the four graphs exported by
 the block builders of :mod:`yobx.torch.in_transformers.builders.kronos`
-(``"encode"``, ``"decode_s1"``, ``"decode_s2"`` and ``"decode"``), only with numpy.
+(``"encode"``, ``"decode_s1"``, ``"decode_s2"`` and ``"decode"``) without importing PyTorch.
 The graphs are executed by any callable taking a dictionary of named inputs
 and returning a dictionary of named outputs, :func:`make_runner` builds one from a
 ``ModelProto`` with onnx-light, or from an ``onnxruntime.InferenceSession``.
@@ -132,11 +132,12 @@ def sample_from_logits(
         An INT64 array ``(batch, 1)``.
     """
     logits = top_k_top_p_filtering(logits / temperature, top_k=top_k, top_p=top_p)
-    probs = np.exp(logits - logits.max(axis=-1, keepdims=True))
-    cumulative = np.cumsum(probs / probs.sum(axis=-1, keepdims=True), axis=-1)
+    logits = logits.astype(np.float64, copy=False)
+    weights = np.exp(logits - logits.max(axis=-1, keepdims=True))
+    cumulative = np.cumsum(weights, axis=-1)
+    cumulative /= cumulative[:, -1:]
     draw = rng.random((logits.shape[0], 1))
-    index = (draw >= cumulative).sum(axis=-1, keepdims=True)
-    return np.minimum(index, logits.shape[-1] - 1).astype(np.int64)
+    return (draw >= cumulative).sum(axis=-1, keepdims=True, dtype=np.int64)
 
 
 class KronosOnnxPredictor:
@@ -189,7 +190,7 @@ class KronosOnnxPredictor:
             x: normalized series ``(batch, sequence, d_in)``.
             x_stamp: INT64 time features of *x* ``(batch, sequence, 5)``.
             y_stamp: INT64 time features of the future ``(batch, pred_len, 5)``.
-            pred_len: number of predicted steps.
+            pred_len: number of predicted steps, between 1 and ``max_context`` inclusive.
             T: sampling temperature.
             top_k: top-k filtering, disabled if not positive.
             top_p: nucleus filtering, disabled if 1 or higher.
@@ -198,7 +199,14 @@ class KronosOnnxPredictor:
 
         Returns:
             The predictions ``(batch, pred_len, d_in)``, still normalized.
+
+        Raises:
+            ValueError: if *pred_len* is outside the supported range.
         """
+        if not 1 <= pred_len <= self.max_context:
+            raise ValueError(
+                f"pred_len must be in 1..max_context ({self.max_context}), got {pred_len}."
+            )
         rng = np.random.default_rng(seed)
         batch = x.shape[0]
         x = np.clip(x, -self.clip, self.clip).astype(np.float32)
@@ -247,10 +255,10 @@ class KronosOnnxPredictor:
         Forecasts the next steps of a series like ``KronosPredictor.predict``.
 
         Args:
-            x: series ``(sequence, d_in)``.
+            x: series ``(sequence, d_in)`` without NaN values.
             x_timestamp: timestamps of *x*, ``sequence`` values.
             y_timestamp: timestamps of the predictions, ``pred_len`` values.
-            pred_len: number of predicted steps.
+            pred_len: number of predicted steps, between 1 and ``max_context`` inclusive.
             T: sampling temperature.
             top_k: top-k filtering, disabled if not positive.
             top_p: nucleus filtering, disabled if 1 or higher.
@@ -261,6 +269,8 @@ class KronosOnnxPredictor:
             The predictions ``(pred_len, d_in)``, denormalized.
         """
         x = np.asarray(x, dtype=np.float32)
+        if np.isnan(x).any():
+            raise ValueError("x contains NaN values.")
         x_stamp = calc_time_stamps(x_timestamp)
         y_stamp = calc_time_stamps(y_timestamp)
         if x.shape[0] != x_stamp.shape[0]:
