@@ -68,7 +68,7 @@ def _make_modules():
             self.out_proj = nn.Linear(d_model, d_model)
             self.rotary = RotaryPositionalEmbedding(self.head_dim)
 
-        def forward(self, query, key, value):
+        def forward(self, query, key, value, key_padding_mask=None):
             b, n, d = query.shape
 
             def heads(x):
@@ -80,7 +80,12 @@ def _make_modules():
                 heads(self.v_proj(value)),
             )
             q, k = self.rotary(q, k)
-            out = F.scaled_dot_product_attention(q, k, v, is_causal=self.causal)
+            mask = None
+            if key_padding_mask is not None:
+                mask = key_padding_mask[:, None, None, :].expand(-1, self.n_heads, n, -1)
+            out = F.scaled_dot_product_attention(
+                q, k, v, attn_mask=mask, is_causal=self.causal and mask is None
+            )
             return self.out_proj(out.transpose(1, 2).reshape(b, n, d))
 
     class MultiHeadAttentionWithRoPE(Attention):
@@ -125,9 +130,10 @@ def _make_modules():
             self.cross_attn = MultiHeadCrossAttentionWithRoPE(d_model, n_heads)
             self.norm = RMSNorm(d_model)
 
-        def forward(self, hidden_states, sibling_embed):
+        def forward(self, hidden_states, sibling_embed, key_padding_mask=None):
             return self.norm(
-                hidden_states + self.cross_attn(sibling_embed, hidden_states, hidden_states)
+                hidden_states
+                + self.cross_attn(sibling_embed, hidden_states, hidden_states, key_padding_mask)
             )
 
     class DualHead(nn.Module):
@@ -192,8 +198,8 @@ def _make_modules():
             x = self.norm(x)
             return self.head.proj_s1(x), x
 
-        def decode_s2(self, context, s1_ids):
-            x = self.dep_layer(context, self.embedding.emb_s1(s1_ids))
+        def decode_s2(self, context, s1_ids, padding_mask=None):
+            x = self.dep_layer(context, self.embedding.emb_s1(s1_ids), padding_mask)
             return self.head.proj_s2(x)
 
     class KronosTokenizer(nn.Module):
@@ -444,6 +450,32 @@ class TestBlockKronos(ExtTestCase):
 
     def test_decode_s2(self):
         self.common_decode_s2(False)
+
+    def test_decode_s2_padded(self):
+        import torch
+
+        model = _make_kronos()
+        s1, s2, stamp = self.kronos_inputs()
+        with torch.no_grad():
+            _, context = model.decode_s1(s1, s2, stamp)
+            padding_mask = torch.ones(s1.shape, dtype=torch.bool)
+            padding_mask[0, -3:] = False
+            padding_mask[1, :2] = False
+            expected = model.decode_s2(context, s1, padding_mask)
+            unmasked = model.decode_s2(context, s1)
+        self.assertGreater(float((expected - unmasked).abs().max()), 1e-3)
+        for opset in (18, None, 23):
+            with self.subTest(target_opset=opset):
+                got = self.run_model(
+                    self.export(model, "decode_s2_padded", target_opset=opset),
+                    {
+                        "context": context.numpy(),
+                        "s1_ids": s1.numpy(),
+                        "padding_mask": padding_mask.numpy(),
+                    },
+                )
+                self.assertEqual(list(got), ["s2_logits"])
+                self.assertEqualArray(expected.numpy(), got["s2_logits"], atol=1e-4)
 
     def test_decode_s2_last_token(self):
         self.common_decode_s2(True)
