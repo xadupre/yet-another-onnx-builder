@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   `CausalConvWithState`, `GatedRMSNorm`, `GroupQueryAttention`, `RotaryEmbedding` and
   `SkipSimplifiedLayerNormalization`. Equivalent local ONNX functions let
   onnx-light 0.3.0 or later run the contrib model without those operators.
-- Requires `onnx-light>=0.3.0`; CI installs the published `0.3.0` wheel.
+- Requires `onnx-light>=0.3.1`; CI installs the published `0.3.1` wheel.
 - Added `benchmarks/benchmark_block_models.sh`, which benchmarks the float, int4 and
   int8 models of the BlockBuilder architectures with `python -m onnx_light benchmark`
   (run it with `--help` for the options, or with `--dry-run` to print the commands

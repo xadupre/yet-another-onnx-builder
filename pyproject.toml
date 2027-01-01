@@ -13,7 +13,7 @@ requires-python = ">=3.12"
 dependencies = [
     "ml_dtypes",
     "numpy>=2.5.5",
-    "onnx-light>=0.3.0",
+    "onnx-light>=0.3.1",
     "onnxruntime>=1.32.0",
     "scipy",
 ]
