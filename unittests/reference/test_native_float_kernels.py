@@ -50,7 +50,7 @@ class TestNativeFloatKernels(ExtTestCase):
                     )[0]
                     self.assertEqualArray(data, result)
             node = helper.make_node("LogSoftmax", ["X"], ["Y"], axis=2)
-            with self.assertRaises(numpy.exceptions.AxisError):
+            with self.assertRaisesRegex(ValueError, "axis is out of range"):
                 ExtendedReferenceEvaluator(node, opsets={"": opset}).run(
                     None, {"X": numpy.ones((2, 3), dtype=numpy.float32)}
                 )
@@ -75,9 +75,9 @@ class TestNativeFloatKernels(ExtTestCase):
         node = helper.make_node("Where", ["C", "X", "Y"], ["Z"])
         evaluator = ExtendedReferenceEvaluator(node)
         x = numpy.ones(2, dtype=numpy.float32)
-        with self.assertRaisesRegex(TypeError, "boolean condition"):
+        with self.assertRaisesRegex(ValueError, "BOOL cond"):
             evaluator.run(None, {"C": x, "X": x, "Y": x})
-        with self.assertRaisesRegex(TypeError, "matching data types"):
+        with self.assertRaisesRegex(ValueError, "must share the same dtype"):
             evaluator.run(
                 None, {"C": x.astype(numpy.bool_), "X": x, "Y": x.astype(numpy.float64)}
             )
