@@ -8,6 +8,7 @@ from typing import Any, Callable, List, Optional, Tuple, Union, cast
 import numpy as np
 import torch
 from onnx_light.onnx import TensorProto
+from onnx_light.onnx_core.quantization import BlockQuantizationScaleMethod
 from onnx_light.onnx.helper import make_graph, make_node, make_tensor_value_info
 from transformers.models.qwen3_5.modeling_qwen3_5 import (
     Qwen3_5Attention,
@@ -73,6 +74,8 @@ class Qwen3_5BlockBuilder(BlockBuilder):
         external_threshold: int = 1024,
         weight_loader: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
         weight_initializer: Optional[Callable[[str, torch.Tensor], TensorProto]] = None,
+        quantization_method: Union[str, BlockQuantizationScaleMethod] = "absmax",
+        quantization_rewriting: bool = False,
     ):
         super().__init__(
             builder,
@@ -84,6 +87,8 @@ class Qwen3_5BlockBuilder(BlockBuilder):
             external_threshold=external_threshold,
             weight_loader=weight_loader,
             weight_initializer=weight_initializer,
+            quantization_method=quantization_method,
+            quantization_rewriting=quantization_rewriting,
         )
         text = self.text_model
         config = text.config

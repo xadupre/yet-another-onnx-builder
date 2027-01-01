@@ -24,6 +24,7 @@ from typing import Callable, Dict, Optional, Tuple, Union, cast
 import numpy as np
 import torch
 from onnx_light.onnx import TensorProto
+from onnx_light.onnx_core.quantization import BlockQuantizationScaleMethod
 from transformers.models.gemma3.configuration_gemma3 import Gemma3TextConfig
 from transformers.models.gemma3.modeling_gemma3 import Gemma3ForConditionalGeneration, Gemma3MLP
 from transformers.models.siglip.configuration_siglip import SiglipVisionConfig
@@ -50,6 +51,8 @@ class _Gemma3BlockBuilder(BlockBuilder):
         external_threshold: int = 1024,
         weight_loader: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
         weight_initializer: Optional[Callable[[str, torch.Tensor], TensorProto]] = None,
+        quantization_method: Union[str, BlockQuantizationScaleMethod] = "absmax",
+        quantization_rewriting: bool = False,
     ):
         super().__init__(
             builder,
@@ -61,6 +64,8 @@ class _Gemma3BlockBuilder(BlockBuilder):
             external_threshold=external_threshold,
             weight_loader=weight_loader,
             weight_initializer=weight_initializer,
+            quantization_method=quantization_method,
+            quantization_rewriting=quantization_rewriting,
         )
         text = cast(Gemma3TextConfig, model.config.text_config)
         vision = cast(SiglipVisionConfig, model.config.vision_config)

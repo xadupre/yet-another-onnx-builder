@@ -18,6 +18,7 @@ from typing import Callable, List, Optional, Tuple, Union, cast
 import numpy as np
 import torch
 from onnx_light.onnx import TensorProto
+from onnx_light.onnx_core.quantization import BlockQuantizationScaleMethod
 from transformers.models.whisper.modeling_whisper import (
     WhisperAttention,
     WhisperForConditionalGeneration,
@@ -43,6 +44,8 @@ class _WhisperBlockBuilder(BlockBuilder):
         external_threshold: int = 1024,
         weight_loader: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
         weight_initializer: Optional[Callable[[str, torch.Tensor], TensorProto]] = None,
+        quantization_method: Union[str, BlockQuantizationScaleMethod] = "absmax",
+        quantization_rewriting: bool = False,
     ):
         super().__init__(
             builder,
@@ -54,6 +57,8 @@ class _WhisperBlockBuilder(BlockBuilder):
             external_threshold=external_threshold,
             weight_loader=weight_loader,
             weight_initializer=weight_initializer,
+            quantization_method=quantization_method,
+            quantization_rewriting=quantization_rewriting,
         )
         config = model.config
         if config.activation_function != "gelu":

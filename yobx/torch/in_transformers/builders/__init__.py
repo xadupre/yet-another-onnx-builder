@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional, Type, Union
 
 import torch
 from onnx_light.onnx.compose import add_prefix
+from onnx_light.onnx_core.quantization import BlockQuantizationScaleMethod
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExportArtifact, ExtendedModelContainer, make_generation_pipeline
@@ -33,9 +34,11 @@ from .qwen3_5 import Qwen3_5BlockBuilder
 from .whisper import WhisperDecoderBlockBuilder, WhisperEncoderBlockBuilder
 from .versions import VersionRecorder, VersionedMethod, versioned
 from .quantization import (
-    dequantize_matmul_nbits,
+    dequantize_weight,
+    get_quantization_method,
     make_matmul_nbits_function,
-    quantize_matmul_nbits,
+    make_quantize_weight_function,
+    quantize_weight,
 )
 
 #: Name of the rewriting turning the standard model into the ``com.microsoft`` one.
@@ -109,6 +112,8 @@ def build_block_model(
     target_opset: Union[int, Dict[str, int]] = 18,
     quantization: Optional[str] = None,
     block_size: int = 32,
+    quantization_method: Union[str, BlockQuantizationScaleMethod] = "absmax",
+    quantization_rewriting: bool = False,
     contrib_ops: Union[bool, str] = True,
     optimize: bool = True,
     inline: bool = True,
@@ -129,8 +134,16 @@ def build_block_model(
         :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder` targeting
         *target_opset* if None
     :param target_opset: opset used when *builder* is None
-    :param quantization: None, ``"int2"``, ``"int4"`` or ``"int8"``, see :class:`BlockBuilder`
+    :param quantization: None, ``"int2"``, ``"int4"``, ``"int8"``, ``"fp8"`` or ``"fp4"``,
+        see :class:`BlockBuilder`
     :param block_size: quantization block size
+    :param quantization_method: method computing the quantization scales, such as
+        ``"absmax"`` (default), ``"least_squares"``, ``"grid"`` or ``"exact"``, see
+        :class:`onnx_light.onnx_core.quantization.BlockQuantizationScaleMethod`
+    :param quantization_rewriting: keeps the float weights and stores the quantized
+        model as the rewriting named after *quantization* (``"int4"`` for example),
+        its ``initializer_calls`` compute the quantized weights from the float ones
+        and the scales; by default, the model holds the quantized weights
     :param contrib_ops: True builds the ``"com.microsoft"`` version of the methods
         decorated with :func:`~yobx.torch.in_transformers.builders.versions.versioned`
         (onnxruntime operators such as ``MatMulNBits``, ``GroupQueryAttention``,
@@ -172,6 +185,8 @@ def build_block_model(
         model,
         quantization=quantization,
         block_size=block_size,
+        quantization_method=quantization_method,
+        quantization_rewriting=quantization_rewriting,
         contrib_ops=contrib_ops,
         weight_container=ExtendedModelContainer() if large_model else None,
         external_threshold=external_threshold,
@@ -196,6 +211,8 @@ def build_block_model(
             component=encoder_component,
             quantization=quantization,
             block_size=block_size,
+            quantization_method=quantization_method,
+            quantization_rewriting=quantization_rewriting,
             contrib_ops=False,
             optimize=optimize,
             inline=inline,
@@ -229,11 +246,14 @@ def _build_block_artifact(
 ) -> ExportArtifact:
     block_builder.build()
     recorder = block_builder.version_recorder
+    keep_names = set(recorder.boundary_names()) if recorder is not None else set()
+    for linear in block_builder.quantized_linears:
+        keep_names |= {linear.x, linear.weight, linear.output}
     artifact = block_builder.builder.to_onnx(
         optimize=optimize,
         inline=inline,
         return_optimize_report=return_optimize_report,
-        keep_names=recorder.boundary_names() if recorder is not None else (),
+        keep_names=keep_names,
     )
     proto = artifact.get_proto(include_weights=False)
     container = block_builder.weight_container
@@ -248,6 +268,11 @@ def _build_block_artifact(
     if recorder is not None:
         proto.add_rewriting(
             CONTRIB_VERSION, recorder.make_rewriting(block_builder, proto, CONTRIB_VERSION)
+        )
+    if block_builder.quantization_rewriting:
+        assert block_builder.quantization is not None
+        proto.add_rewriting(
+            block_builder.quantization, block_builder.make_quantization_rewriting(proto)
         )
     if block_builder.cache_bindings:
         model = block_builder.model
@@ -284,9 +309,11 @@ __all__ = [
     "WhisperEncoderBlockBuilder",
     "build_block_checkpoint",
     "build_block_model",
-    "dequantize_matmul_nbits",
+    "dequantize_weight",
     "get_block_builder_class",
+    "get_quantization_method",
     "make_matmul_nbits_function",
-    "quantize_matmul_nbits",
+    "make_quantize_weight_function",
+    "quantize_weight",
     "versioned",
 ]

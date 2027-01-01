@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - Unreleased
 
+- Switched BlockBuilder weight quantization to onnx-light's `quantize_weight`, added `fp8` and
+  `fp4` formats, block size and scale method options (`block_quantization_block_size`,
+  `block_quantization_method`, CLI `--block-quantization-block-size`, `--block-quantization-method`)
+  and `build_block_model(..., quantization_rewriting=True)` storing the quantization as a
+  rewriting of the float model; removed `quantize_matmul_nbits` and `dequantize_matmul_nbits`.
 - Added `KronosOnnxPredictor` (`yobx.kronos_predictor`), a numpy
   reimplementation of `KronosPredictor.predict` (normalization, time features, sliding window,
   top-k/top-p sampling) running the four exported Kronos graphs.

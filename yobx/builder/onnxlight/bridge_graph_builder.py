@@ -1444,12 +1444,14 @@ class OnnxLightGraphBuilder:
             optimizer = GraphGraph(builder, self.optimization_options.pattern_names())
             folding_options = ConstantFoldingOptions()
             folding_options.enabled = self.optimization_options.constant_folding
+            # Folding would replace compact quantized initializers by float ones.
+            folding_options.excluded_ops = {("", "DequantizeLinear")}
             if folding_options.enabled and any(
                 builder.shapes.get(name).dtype == onnx.TensorProto.BFLOAT16
                 for name in builder.shapes.names()
             ):
                 # onnx-light 0.2.0's Where kernel cannot evaluate BFLOAT16.
-                folding_options.excluded_ops = {("", "Where")}
+                folding_options.excluded_ops |= {("", "Where")}
             if folding_options.enabled and any(
                 node.op_type == "ReduceProd"
                 and node.domain in ("", "ai.onnx")

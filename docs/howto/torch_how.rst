@@ -212,9 +212,15 @@ The architecture-specific builders in
 :mod:`yobx.torch.in_transformers.builders`, derived from
 :class:`~yobx.torch.in_transformers.builders.base.BlockBuilder`, append
 the model to an existing :class:`~yobx.builder.onnxlight.OnnxLightGraphBuilder`.
-To quantize the linear weights to int2, int4 or int8 (symmetric, block size 32),
-set ``block_quantization`` in the export options. The token embedding,
-activations and key/value cache keep the model's floating-point dtype:
+To quantize the linear weights to int2, int4, int8 (``MatMulNBits``), fp8 or fp4
+(``DequantizeLinear``, opset 21 or 23 or newer), set ``block_quantization`` in
+the export options. The quantization is symmetric and data-free: onnx-light's
+:func:`onnx_light.onnx_core.quantization.quantize_weight` computes one scale per
+block of ``block_quantization_block_size`` weights (32 by default) with the
+method ``block_quantization_method`` (``"absmax"`` by default, or
+``"least_squares"``, ``"alternating"``, ``"grid"``, ``"exact"``...).
+The token embedding, activations and key/value cache keep the model's
+floating-point dtype:
 
 .. code-block:: python
 
@@ -242,7 +248,14 @@ for cached generation. See :ref:`l-block-rewritings` for the two-pass
 algorithm and an end-to-end generation example.
 For direct calls to
 :func:`~yobx.torch.in_transformers.builders.build_block_model`, the corresponding
-arguments are ``quantization`` and ``contrib_ops``.
+arguments are ``quantization``, ``block_size``, ``quantization_method`` and
+``contrib_ops``. ``build_block_model(..., quantization="int4",
+quantization_rewriting=True)`` keeps the float model and stores the
+quantization as the rewriting named ``"int4"``: the scales are added
+initializers and every quantized weight is computed from the float weight
+and its scales by an initializer call, so applying the rewriting with
+:func:`onnx_light.onnx_core.optimization.apply_rewritings_to_model` gives
+the weights of the directly quantized model.
 
 Whisper (:class:`transformers.WhisperForConditionalGeneration`) is exported as
 a pipeline with encoder and decoder stages. The encoder takes

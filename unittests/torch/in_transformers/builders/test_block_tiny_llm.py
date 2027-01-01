@@ -1073,12 +1073,13 @@ class TestBlockTinyLLM(ExtTestCase):
         np.testing.assert_array_equal(expected.numpy(), pipeline_tokens)
 
     def test_quantized_linear_matches_dequantized_weights(self):
-        """Checks MatMulNBits packing against a model using the dequantized weights."""
+        """Checks quantized linears against a model using the dequantized weights."""
         import torch
         from transformers import AutoModelForCausalLM
         from yobx.torch.in_transformers.builders import (
-            dequantize_matmul_nbits,
-            quantize_matmul_nbits,
+            build_block_model,
+            dequantize_weight,
+            quantize_weight,
         )
 
         config = _make_config()
@@ -1087,20 +1088,33 @@ class TestBlockTinyLLM(ExtTestCase):
         model = AutoModelForCausalLM.from_config(config).eval()
         _init_llm_like_weights(model)
         ids = torch.tensor([[1, 3, 5, 7]])
-        for precision, bits in (("int2", 2), ("int4", 4), ("int8", 8)):
+        for precision in ("int2", "int4", "int8", "fp8", "fp4"):
             with self.subTest(precision=precision):
-                proto = self.export(model, precision, "cpu").get_proto()
+                proto = build_block_model(
+                    model,
+                    target_opset=23,
+                    quantization=precision,
+                    block_size=16,
+                    quantization_method="least_squares",
+                    contrib_ops=False,
+                ).get_proto()
                 self.assertNotIn("com.microsoft", {node.domain for node in proto.graph.node})
+                if precision.startswith("fp"):
+                    self.assertIn("DequantizeLinear", {node.op_type for node in proto.graph.node})
                 sess = self.make_session(proto)
                 reference = copy.deepcopy(model)
                 with torch.no_grad():
                     for module in reference.modules():
                         if isinstance(module, torch.nn.Linear):
                             weight = module.weight.numpy()
-                            packed, scales = quantize_matmul_nbits(weight, bits)
+                            quantized, scales = quantize_weight(
+                                weight, precision, 16, "least_squares"
+                            )
                             module.weight.copy_(
                                 torch.from_numpy(
-                                    dequantize_matmul_nbits(packed, scales, bits, weight.shape[1])
+                                    dequantize_weight(
+                                        quantized, scales, precision, weight.shape[1], 16
+                                    )
                                 )
                             )
                     expected = reference(ids).logits.numpy()
@@ -1192,14 +1206,66 @@ class TestBlockTinyLLM(ExtTestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertEqual(result.stdout.split(), ["8", "0", "0", "8"])
 
-    def test_quantize_matmul_nbits_rejects_invalid_arguments(self):
-        from yobx.torch.in_transformers.builders import quantize_matmul_nbits
+    def test_quantize_weight_rejects_invalid_arguments(self):
+        from yobx.torch.in_transformers.builders import quantize_weight
 
         weight = np.ones((2, 32), dtype=np.float32)
-        with self.assertRaisesRegex(ValueError, "2, 4 or 8 bits"):
-            quantize_matmul_nbits(weight, 3)
+        with self.assertRaisesRegex(ValueError, "quantization"):
+            quantize_weight(weight, "int3")
         with self.assertRaisesRegex(ValueError, "power of two"):
-            quantize_matmul_nbits(weight, 4, block_size=24)
+            quantize_weight(weight, "int4", block_size=24)
+        with self.assertRaisesRegex(ValueError, "method"):
+            quantize_weight(weight, "int4", method="unknown")
+
+    def test_quantization_rewriting_matches_quantized_model(self):
+        """Checks the float model rewritten into a quantized model."""
+        import torch
+        from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+        from onnx_light.onnx.numpy_helper import to_array
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = self.make_gqa_model("Qwen3ForCausalLM")
+        for precision in ("int4", "fp8"):
+            with self.subTest(precision=precision):
+                kwargs = dict(target_opset=23, quantization=precision, contrib_ops=False)
+                direct = build_block_model(model, **kwargs).get_proto()
+                proto = build_block_model(
+                    model, quantization_rewriting=True, **kwargs
+                ).get_proto()
+                self.assertNotIn("MatMul4Bits", {node.op_type for node in proto.graph.node})
+                rewriting = proto.rewritings[precision]
+                self.assertGreater(
+                    sum(len(local.added_initializers) for local in rewriting.rewrites), 0
+                )
+                self.assertGreater(
+                    sum(len(local.initializer_calls) for local in rewriting.rewrites), 0
+                )
+                rewritten = apply_rewritings_to_model(proto, rewriting)
+                expected = {
+                    init.name: to_array(init)
+                    for init in direct.graph.initializer
+                    if "_Q4G" in init.name or "_FP8G" in init.name
+                }
+                got = {
+                    init.name: to_array(init)
+                    for init in rewritten.graph.initializer
+                    if init.name in expected
+                }
+                self.assertGreater(len(expected), 0)
+                self.assertEqual(set(expected), set(got))
+                for name, value in expected.items():
+                    np.testing.assert_array_equal(value, got[name])
+                feeds = {
+                    "input_ids": np.array([[1, 3, 5, 7]], dtype=np.int64),
+                    "attention_mask": np.ones((1, 4), dtype=np.int64),
+                    "position_ids": np.arange(4, dtype=np.int64)[None],
+                    **self.empty_cache(model.config, 1, torch.float32),
+                }
+                np.testing.assert_allclose(
+                    self.make_session(direct).run(["logits"], feeds)[0],
+                    self.make_session(rewritten).run(["logits"], feeds)[0],
+                    atol=1e-5,
+                )
 
     def test_make_matmul_nbits_function_rejects_invalid_arguments(self):
         from yobx.torch.in_transformers.builders import make_matmul_nbits_function

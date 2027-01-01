@@ -315,6 +315,10 @@ class TestExportOptions(ExtTestCase):
             ExportOptions(block_quantization="int4")
         with self.assertRaisesRegex(ValueError, "requires? strategy='block'"):
             ExportOptions(strategy="strict", block_contrib_ops=False)
+        with self.assertRaisesRegex(ValueError, "requires? strategy='block'"):
+            ExportOptions(block_quantization_block_size=16)
+        with self.assertRaisesRegex(ValueError, "requires? strategy='block'"):
+            ExportOptions(block_quantization_method="least_squares")
 
     def test_dynamo_jit_exclusive(self):
         with self.assertRaises(AssertionError):
