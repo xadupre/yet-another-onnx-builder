@@ -10,10 +10,12 @@ for Gemma3, ``"decode_s1"``, ``"decode_s1_cached"``, ``"decode_s2"`` and
 ``"encode"`` and ``"decode"`` for its tokenizer.
 """
 
-from typing import Any, Dict, Optional, Type, Union
+from typing import Any, Dict, Optional, Set, Type, Union
 
 import torch
+from onnx_light.onnx import RewritingProto
 from onnx_light.onnx.compose import add_prefix
+from onnx_light.onnx_core.graph_builder import GraphBuilder
 from onnx_light.onnx_core.quantization import BlockQuantizationScaleMethod
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
@@ -199,8 +201,7 @@ def build_block_model(
     )
     if encoder_component is not None:
         assert artifact.pipeline is not None
-        encoder = build_block_model(
-            model,
+        encoder_builder = get_block_builder_class(model, encoder_component)(
             OnnxLightGraphBuilder(
                 builder.opsets,
                 ir_version=builder.ir_version,
@@ -208,31 +209,48 @@ def build_block_model(
                 convert_options=builder.convert_options,
                 verbose=builder.verbose,
             ),
-            component=encoder_component,
+            model,
             quantization=quantization,
             block_size=block_size,
             quantization_method=quantization_method,
             quantization_rewriting=quantization_rewriting,
             contrib_ops=False,
-            optimize=optimize,
-            inline=inline,
-            large_model=large_model,
+            weight_container=ExtendedModelContainer() if large_model else None,
             external_threshold=external_threshold,
         )
         # Native generation shares a context across stages. Only the public
         # feeds and encoder outputs may keep names shared with the decoder.
-        add_prefix(
-            encoder.get_proto(include_weights=False),
-            "encoder/",
-            rename_inputs=False,
-            rename_outputs=False,
-            rename_functions=False,
-            inplace=True,
+        artifact.pipeline.encoder = _build_block_artifact(
+            encoder_builder,
+            optimize=optimize,
+            inline=inline,
+            return_optimize_report=False,
+            prefix="encoder/",
         )
-        artifact.pipeline.encoder = encoder
     if filename is not None:
         artifact.save(filename)
     return artifact
+
+
+def _prefix_plan(plan: RewritingProto, prefix: str, keep: Set[str]):
+    """
+    Renames the tensors and nodes created by the uncaptured rewriting *plan*
+    like :func:`onnx_light.onnx.compose.add_prefix` renames the model it applies to.
+    """
+
+    def rename(name: str) -> str:
+        return name if not name or name in keep else f"{prefix}{name}"
+
+    for edit in plan.rewrites:
+        for init in edit.added_initializers:
+            init.name = rename(str(init.name))
+        for node in [*edit.added_nodes, *edit.initializer_calls]:
+            if node.name:
+                node.name = rename(str(node.name))
+            for field in ("input", "output"):
+                names = [rename(str(name)) for name in getattr(node, field)]
+                node.ClearField(field)
+                getattr(node, field).extend(names)
 
 
 def _build_block_artifact(
@@ -243,6 +261,7 @@ def _build_block_artifact(
     return_optimize_report: bool,
     config: Optional[Any] = None,
     generation_config: Optional[Any] = None,
+    prefix: Optional[str] = None,
 ) -> ExportArtifact:
     block_builder.build()
     recorder = block_builder.version_recorder
@@ -257,6 +276,37 @@ def _build_block_artifact(
     )
     proto = artifact.get_proto(include_weights=False)
     container = block_builder.weight_container
+    models = [proto]
+    plan = None
+    if block_builder.quantization_rewriting:
+        # The initializer calls read the float weights spilled during construction.
+        if container is not None:
+            container.model_proto = proto
+            models.append(
+                container.get_model_with_data(
+                    {linear.weight for linear in block_builder.quantized_linears}
+                )
+            )
+        plan = block_builder.make_quantization_plan(models[-1])
+    if prefix is not None:
+        # The rewriting is prefixed like the model, it must not be captured before.
+        if recorder is not None:
+            raise NotImplementedError("A prefixed model cannot hold a contrib rewriting.")
+        keep = {str(v.name) for v in [*proto.graph.input, *proto.graph.output]}
+        for model in models:
+            add_prefix(
+                model,
+                prefix,
+                rename_inputs=False,
+                rename_outputs=False,
+                rename_functions=False,
+                inplace=True,
+            )
+        if plan is not None:
+            _prefix_plan(plan, prefix, keep)
+    quantization_rewriting = (
+        None if plan is None else GraphBuilder(models[-1]).capture_rewritings(plan)
+    )
     if container is not None:
         container.model_proto = proto
         container.externalize_initializers(block_builder.external_threshold)
@@ -269,11 +319,9 @@ def _build_block_artifact(
         proto.add_rewriting(
             CONTRIB_VERSION, recorder.make_rewriting(block_builder, proto, CONTRIB_VERSION)
         )
-    if block_builder.quantization_rewriting:
+    if quantization_rewriting is not None:
         assert block_builder.quantization is not None
-        proto.add_rewriting(
-            block_builder.quantization, block_builder.make_quantization_rewriting(proto)
-        )
+        proto.add_rewriting(block_builder.quantization, quantization_rewriting)
     if block_builder.cache_bindings:
         model = block_builder.model
         artifact.pipeline = make_generation_pipeline(

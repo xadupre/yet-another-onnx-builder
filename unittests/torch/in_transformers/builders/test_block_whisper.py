@@ -276,6 +276,94 @@ class TestBlockWhisper(ExtTestCase):
             )
         np.testing.assert_array_equal(expected.numpy(), tokens)
 
+    def test_whisper_quantization_rewriting(self):
+        """Applies the quantization rewritings of both stages of a saved pipeline."""
+        from onnx_light.onnx.numpy_helper import to_array
+        from onnx_light.onnx_core.optimization import apply_rewritings_to_model
+        from yobx.container import ExportArtifact
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = _make_model()
+        direct = build_block_model(model, quantization="int4", contrib_ops=False).get_pipeline()
+        config = model.config
+        features = (
+            np.random.default_rng(1)
+            .standard_normal((1, config.num_mel_bins, 2 * config.max_source_positions))
+            .astype(np.float32)
+        )
+        for large_model in (False, True):
+            with self.subTest(large_model=large_model), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "whisper.pipeline"
+                build_block_model(
+                    model,
+                    quantization="int4",
+                    quantization_rewriting=True,
+                    contrib_ops=False,
+                    large_model=large_model,
+                    external_threshold=16,
+                    filename=path,
+                )
+                pipeline = ExportArtifact.load(path).get_pipeline()
+                for stage in ("encoder", "prefill"):
+                    expected = getattr(direct, stage)
+                    rewritten = apply_rewritings_to_model(
+                        getattr(pipeline, stage), getattr(pipeline, stage).rewritings["int4"]
+                    )
+                    weights = {
+                        str(i.name): to_array(i)
+                        for i in expected.graph.initializer
+                        if "_Q4G" in str(i.name)
+                    }
+                    got = {
+                        str(i.name): to_array(i)
+                        for i in rewritten.graph.initializer
+                        if "_Q4G" in str(i.name)
+                    }
+                    self.assertGreater(len(weights), 0)
+                    self.assertEqual(set(weights), set(got))
+                    for name, value in weights.items():
+                        np.testing.assert_array_equal(value, got[name])
+                    if stage == "encoder":
+                        self.assertTrue(all(n.startswith("encoder/") for n in weights))
+                        inputs = {"input_features": features}
+                        np.testing.assert_array_equal(
+                            self.make_session(expected).run(None, inputs)[0],
+                            self.make_session(rewritten).run(None, inputs)[0],
+                        )
+
+    def test_whisper_fp4_external_weights(self):
+        """Packs two FP4 codes per byte in the external weights."""
+        from onnx_light.onnx.numpy_helper import to_array
+        from yobx.container import ExportArtifact
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = _make_model()
+        kwargs = dict(target_opset=23, quantization="fp4", contrib_ops=False)
+        direct = build_block_model(model, **kwargs).get_pipeline()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "whisper.pipeline"
+            build_block_model(
+                model, large_model=True, external_threshold=16, filename=path, **kwargs
+            )
+            unloaded = ExportArtifact.load(path, load_large_initializers=False).get_pipeline(
+                include_weights=False
+            )
+            pipeline = ExportArtifact.load(path).get_pipeline()
+        for stage in ("encoder", "prefill"):
+            external = {
+                str(i.name)
+                for i in getattr(unloaded, stage).graph.initializer
+                if i.data_type == onnx.TensorProto.FLOAT4E2M1 and i.external_data
+            }
+            self.assertGreater(len(external), 0)
+            expected = {str(i.name): i for i in getattr(direct, stage).graph.initializer}
+            for init in getattr(pipeline, stage).graph.initializer:
+                if str(init.name) in external:
+                    np.testing.assert_array_equal(
+                        to_array(expected[str(init.name)]).astype(np.float32),
+                        to_array(init).astype(np.float32),
+                    )
+
     def test_whisper_short_audio(self):
         """The encoder accepts fewer frames than the 30 seconds transformers requires."""
         import torch

@@ -10,10 +10,10 @@ the codes by onnx-light's fixed packing step. Integer formats produce
 No calibration data is needed.
 """
 
-from typing import Dict, Tuple, Union
+from typing import Dict, List, Tuple, Union
 
 import numpy as np
-from onnx_light.onnx import FunctionProto, TensorProto, helper
+from onnx_light.onnx import FunctionProto, NodeProto, TensorProto, helper
 from onnx_light.onnx.numpy_helper import from_array, to_array
 from onnx_light.onnx_core.quantization import (
     BlockQuantizationScaleMethod,
@@ -144,16 +144,13 @@ def dequantize_weight(
             )
         ]
         feeds = {"B": quantized, "scales": scales}
-        functions = []
     else:
         opset = 18
-        function = make_matmul_nbits_function(bits, opset)
         nodes = [
-            helper.make_node(function.name, ["A", "B", "scales"], ["YT"], domain=function.domain),
-            helper.make_node("Transpose", ["YT"], ["Y"], perm=[1, 0]),
+            *_dequantize_nbits_nodes(bits),
+            helper.make_node("Slice", ["padded_weight", "axis_zero", "k", "axis_one"], ["Y"]),
         ]
-        feeds = {"A": np.eye(k, dtype=np.float32), "B": quantized, "scales": scales}
-        functions = [function]
+        feeds = {"B": quantized, "scales": scales, "k": np.array([k], dtype=np.int64)}
     model = helper.make_model(
         helper.make_graph(
             nodes,
@@ -161,11 +158,7 @@ def dequantize_weight(
             [vi(name, TensorProto.UNDEFINED, None) for name in feeds],
             [vi("Y", TensorProto.FLOAT, None)],
         ),
-        opset_imports=[
-            helper.make_opsetid("", opset),
-            helper.make_opsetid(MATMUL_NBITS_LOCAL_DOMAIN, 1),
-        ],
-        functions=functions,
+        opset_imports=[helper.make_opsetid("", opset)],
     )
     return ReferenceEvaluator(model).run(None, feeds)[0]
 
@@ -233,6 +226,43 @@ def matmul_nbits_function_name(bits: int) -> str:
     return f"MatMul{bits}Bits"
 
 
+def _dequantize_nbits_nodes(bits: int) -> List[NodeProto]:
+    """
+    Returns the nodes unpacking the codes ``B`` and multiplying them by
+    ``scales`` into ``padded_weight`` ``(N, blocks * block_size)``.
+    """
+
+    def const(name, value):
+        return helper.make_node("Constant", [], [name], value=from_array(value, name))
+
+    return [
+        # Every byte holds 8 / bits codes, the first one in the lowest bits.
+        const("shifts", np.arange(0, 8, bits, dtype=np.uint8)),
+        const("mask", np.array((1 << bits) - 1, dtype=np.uint8)),
+        const("zero_point_u8", np.array(1 << (bits - 1), dtype=np.uint8)),
+        const("axis_last", np.array([-1], dtype=np.int64)),
+        const("axis_one", np.array([1], dtype=np.int64)),
+        const("axis_zero", np.array([0], dtype=np.int64)),
+        helper.make_node("Unsqueeze", ["B", "axis_last"], ["B_expanded"]),
+        helper.make_node("BitShift", ["B_expanded", "shifts"], ["shifted"], direction="RIGHT"),
+        helper.make_node("BitwiseAnd", ["shifted", "mask"], ["codes_u8"]),
+        # (N, blocks, blob_size, 8 / bits) -> (N, blocks, block_size)
+        helper.make_node("Shape", ["B"], ["n_blocks"], end=2),
+        helper.make_node("Concat", ["n_blocks", "axis_last"], ["codes_shape"], axis=0),
+        helper.make_node("Reshape", ["codes_u8", "codes_shape"], ["codes_3d"]),
+        helper.make_node("CastLike", ["codes_3d", "scales"], ["codes"]),
+        helper.make_node("CastLike", ["zero_point_u8", "scales"], ["zero_point"]),
+        helper.make_node("Sub", ["codes", "zero_point"], ["centered"]),
+        helper.make_node("Concat", ["n_blocks", "axis_one"], ["scales_shape"], axis=0),
+        helper.make_node("Reshape", ["scales", "scales_shape"], ["scales_3d"]),
+        helper.make_node("Mul", ["centered", "scales_3d"], ["values"]),
+        # (N, blocks * block_size), the caller removes the padding
+        helper.make_node("Shape", ["B"], ["n"], end=1),
+        helper.make_node("Concat", ["n", "axis_last"], ["weight_shape"], axis=0),
+        helper.make_node("Reshape", ["values", "weight_shape"], ["padded_weight"]),
+    ]
+
+
 def make_matmul_nbits_function(bits: int, opset: int = 18) -> FunctionProto:
     """
     Returns a local function equivalent to ``com.microsoft.MatMulNBits`` for the
@@ -259,34 +289,8 @@ def make_matmul_nbits_function(bits: int, opset: int = 18) -> FunctionProto:
     if opset < 18:
         raise ValueError(f"The local MatMulNBits function requires opset >= 18, not {opset}.")
 
-    def const(name, value):
-        return helper.make_node("Constant", [], [name], value=from_array(value, name))
-
     nodes = [
-        # Every byte holds 8 / bits codes, the first one in the lowest bits.
-        const("shifts", np.arange(0, 8, bits, dtype=np.uint8)),
-        const("mask", np.array((1 << bits) - 1, dtype=np.uint8)),
-        const("zero_point_u8", np.array(1 << (bits - 1), dtype=np.uint8)),
-        const("axis_last", np.array([-1], dtype=np.int64)),
-        const("axis_one", np.array([1], dtype=np.int64)),
-        const("axis_zero", np.array([0], dtype=np.int64)),
-        helper.make_node("Unsqueeze", ["B", "axis_last"], ["B_expanded"]),
-        helper.make_node("BitShift", ["B_expanded", "shifts"], ["shifted"], direction="RIGHT"),
-        helper.make_node("BitwiseAnd", ["shifted", "mask"], ["codes_u8"]),
-        # (N, blocks, blob_size, 8 / bits) -> (N, blocks, block_size)
-        helper.make_node("Shape", ["B"], ["n_blocks"], end=2),
-        helper.make_node("Concat", ["n_blocks", "axis_last"], ["codes_shape"], axis=0),
-        helper.make_node("Reshape", ["codes_u8", "codes_shape"], ["codes_3d"]),
-        helper.make_node("CastLike", ["codes_3d", "scales"], ["codes"]),
-        helper.make_node("CastLike", ["zero_point_u8", "scales"], ["zero_point"]),
-        helper.make_node("Sub", ["codes", "zero_point"], ["centered"]),
-        helper.make_node("Concat", ["n_blocks", "axis_one"], ["scales_shape"], axis=0),
-        helper.make_node("Reshape", ["scales", "scales_shape"], ["scales_3d"]),
-        helper.make_node("Mul", ["centered", "scales_3d"], ["values"]),
-        # (N, blocks * block_size) -> (N, K) without the padding, then Y = A @ W^T
-        helper.make_node("Shape", ["B"], ["n"], end=1),
-        helper.make_node("Concat", ["n", "axis_last"], ["weight_shape"], axis=0),
-        helper.make_node("Reshape", ["values", "weight_shape"], ["padded_weight"]),
+        *_dequantize_nbits_nodes(bits),
         helper.make_node("Shape", ["A"], ["k"], start=-1),
         helper.make_node("Slice", ["padded_weight", "axis_zero", "k", "axis_one"], ["weight"]),
         helper.make_node("Transpose", ["weight"], ["weight_t"], perm=[1, 0]),

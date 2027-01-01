@@ -334,6 +334,17 @@ class BlockBuilder:
 
     def make_quantization_rewriting(self, model: ModelProto) -> RewritingProto:
         """
+        Returns the rewriting built by :meth:`make_quantization_plan`, captured on *model*.
+
+        :param model: the float model, the weights read by the initializer calls
+            must be loaded
+        :return: the hashed rewriting, see
+            :meth:`onnx_light.onnx_core.graph_builder.GraphBuilder.capture_rewritings`
+        """
+        return GraphBuilder(model).capture_rewritings(self.make_quantization_plan(model))
+
+    def make_quantization_plan(self, model: ModelProto) -> RewritingProto:
+        """
         Builds the rewriting quantizing the linear weights of *model*, the model
         built while :attr:`quantization_rewriting` is True. Every edit replaces
         a float multiplication by its quantized version (:meth:`quantized_matmul`),
@@ -344,7 +355,7 @@ class BlockBuilder:
         Applying the rewriting gives the weights of the directly quantized model.
 
         :param model: the float model
-        :return: the hashed rewriting, see
+        :return: the rewriting before
             :meth:`onnx_light.onnx_core.graph_builder.GraphBuilder.capture_rewritings`
         """
         assert self.quantization is not None and self.quantization_rewriting
@@ -432,7 +443,7 @@ class BlockBuilder:
             plan.required_opset_imports.add().CopyFrom(
                 helper.make_opsetid(domain, scratch.opsets.get(domain, 1))
             )
-        return GraphBuilder(model).capture_rewritings(plan)
+        return plan
 
     @versioned
     def matmul_nbits(self, x: str, packed: str, scales: str, k: int, n: int, bits: int) -> str:
