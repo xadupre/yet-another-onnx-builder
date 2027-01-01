@@ -158,6 +158,8 @@ def build_block_checkpoint(
     dtype: torch.dtype = torch.float32,
     target_opset: Union[int, Dict[str, int]] = 18,
     quantization: Optional[str] = None,
+    block_size: int = 32,
+    quantization_method: str = "absmax",
     contrib_ops: Union[bool, str] = True,
     external_threshold: int = 1024,
     verbose: int = 0,
@@ -183,7 +185,10 @@ def build_block_checkpoint(
     :param revision: Hub branch, tag or commit
     :param dtype: dtype of the activations, cache and floating-point weights
     :param target_opset: target ONNX opset
-    :param quantization: optional linear weight quantization
+    :param quantization: optional linear weight quantization, see
+        :func:`~yobx.torch.in_transformers.builders.build_block_model`
+    :param block_size: quantization block size
+    :param quantization_method: method computing the quantization scales
     :param contrib_ops: True, False or ``"both"``, see
         :func:`~yobx.torch.in_transformers.builders.build_block_model`
     :param external_threshold: minimum element count for external quantized initializers
@@ -337,6 +342,8 @@ def build_block_checkpoint(
                 builder,
                 model,
                 quantization=quantization,
+                block_size=block_size,
+                quantization_method=quantization_method,
                 contrib_ops=contrib_ops,
                 weight_container=container,
                 external_threshold=external_threshold,

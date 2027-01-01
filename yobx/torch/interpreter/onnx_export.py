@@ -1035,6 +1035,8 @@ def _to_onnx_via_blocks(
         mod,
         builder,
         quantization=export_options.block_quantization,
+        block_size=export_options.block_quantization_block_size,
+        quantization_method=export_options.block_quantization_method,
         contrib_ops=export_options.block_contrib_ops,
         component=export_options.block_component,
         optimize=optimize,

@@ -184,8 +184,19 @@ def get_parser_export() -> ArgumentParser:
     transformers.add_argument("--revision", help="Hub branch, tag, or commit (default: main).")
     transformers.add_argument(
         "--block-quantization",
-        choices=["int2", "int4", "int8"],
+        choices=["int2", "int4", "int8", "fp8", "fp4"],
         help="Quantizes linear weights while preserving the activation and KV-cache dtype.",
+    )
+    transformers.add_argument(
+        "--block-quantization-block-size",
+        type=int,
+        metavar="N",
+        help="Number of consecutive weights sharing a quantization scale (default: 32).",
+    )
+    transformers.add_argument(
+        "--block-quantization-method",
+        choices=["absmax", "absmax_full_range", "least_squares", "alternating", "grid", "exact"],
+        help="Data-free method computing the quantization scales (default: absmax).",
     )
     transformers.add_argument(
         "--block-contrib-ops",
@@ -231,6 +242,12 @@ def _export_transformers(options: Namespace, parser: ArgumentParser) -> None:
         dtype=getattr(torch, dtypes[0]),
         target_opset=options.opset,
         quantization=options.block_quantization,
+        block_size=(
+            32
+            if options.block_quantization_block_size is None
+            else options.block_quantization_block_size
+        ),
+        quantization_method=options.block_quantization_method or "absmax",
         contrib_ops=_CONTRIB_OPS[options.block_contrib_ops],
         verbose=options.verbose,
     )
@@ -318,7 +335,13 @@ def _export(options: Namespace, parser: ArgumentParser) -> None:
         return
     if any(
         value is not None
-        for value in (options.revision, options.block_quantization, options.block_contrib_ops)
+        for value in (
+            options.revision,
+            options.block_quantization,
+            options.block_quantization_block_size,
+            options.block_quantization_method,
+            options.block_contrib_ops,
+        )
     ):
         parser.error("checkpoint options require --format transformers")
 

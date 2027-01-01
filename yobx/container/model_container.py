@@ -6,7 +6,7 @@ import time
 import weakref
 from contextlib import ExitStack
 from dataclasses import dataclass
-from typing import Any, BinaryIO, Optional
+from typing import Any, BinaryIO, Optional, Set
 
 import numpy
 from onnx_light import onnx
@@ -17,6 +17,21 @@ from onnx_light.onnx.inliner import inline_local_functions
 from .build_stats import BuildStats
 
 STORAGE_TYPE = {onnx.TensorProto.FLOAT16: numpy.int16, onnx.TensorProto.BFLOAT16: numpy.int16}
+# Types storing two or four elements per byte.
+PACKED_TYPES = {
+    onnx.TensorProto.INT4,
+    onnx.TensorProto.UINT4,
+    onnx.TensorProto.FLOAT4E2M1,
+    onnx.TensorProto.INT2,
+    onnx.TensorProto.UINT2,
+}
+
+
+def _array_bytes(value: numpy.ndarray) -> bytes:
+    """Returns the little-endian bytes of *value*, packing the sub-byte types."""
+    if helper.np_dtype_to_tensor_dtype(value.dtype.newbyteorder("=")) in PACKED_TYPES:
+        return bytes(numpy_helper.from_array(value).raw_data)
+    return value.astype(value.dtype.newbyteorder("<"), copy=False).tobytes()
 
 
 def _get_all_tensors(model):
@@ -169,8 +184,14 @@ class ExtendedModelContainer:
         file = self._weight_file
         file.seek(0, os.SEEK_END)
         offset = file.tell()
-        value.astype(value.dtype.newbyteorder("<"), copy=False).tofile(file)
-        self.large_initializers[key] = _FileTensor(offset, value.nbytes)
+        if tensor.data_type in PACKED_TYPES:
+            data = _array_bytes(value)
+            file.write(data)
+            length = len(data)
+        else:
+            value.astype(value.dtype.newbyteorder("<"), copy=False).tofile(file)
+            length = value.nbytes
+        self.large_initializers[key] = _FileTensor(offset, length)
         return tensor
 
     def externalize_initializers(self, threshold=1024):
@@ -237,8 +258,7 @@ class ExtendedModelContainer:
             raise TypeError(f"Unsupported external initializer type {type(tensor)!r}.")
         if tensor.dtype.kind in "OUS":
             raise NotImplementedError("String and object tensors must remain inline.")
-        tensor = tensor.astype(tensor.dtype.newbyteorder("<"), copy=False)
-        result = tensor.tobytes()
+        result = _array_bytes(tensor)
         self._stats["time_export_tobytes"] += time.perf_counter() - begin
         return result
 
@@ -361,12 +381,15 @@ class ExtendedModelContainer:
             self._stats["time_export_write_model"] += time.perf_counter() - begin
         return copy
 
-    def get_model_with_data(self):
-        """Returns a native model with all external tensors embedded recursively."""
+    def get_model_with_data(self, names: Optional[Set[str]] = None):
+        """
+        Returns a native model with the external tensors embedded recursively,
+        only the tensors in *names* if specified.
+        """
         copy = onnx.ModelProto()
         copy.ParseFromString(self.model_proto.SerializeToString())
         for tensor in _get_all_tensors(copy):
-            if uses_external_data(tensor):
+            if uses_external_data(tensor) and (names is None or str(tensor.name) in names):
                 location = str(self.get_prop(tensor).value)
                 tensor.raw_data = self.get_raw_data(self.large_initializers[location])
                 tensor.ClearField("external_data")

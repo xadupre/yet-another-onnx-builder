@@ -106,7 +106,14 @@ class ExportOptions:
         yobx's own pipeline while ``ConvertingLibrary.ONNXSCRIPT`` delegates to
         :func:`torch.onnx.export` with ``dynamo=True``
     :param block_quantization: with ``strategy='block'``, quantizes linear weights
-        to ``'int2'``, ``'int4'`` or ``'int8'``; None keeps the original weights
+        to ``'int2'``, ``'int4'``, ``'int8'``, ``'fp8'`` or ``'fp4'``;
+        None keeps the original weights
+    :param block_quantization_block_size: with ``strategy='block'``, number of
+        consecutive weights sharing a quantization scale
+    :param block_quantization_method: with ``strategy='block'``, method computing
+        the quantization scales without calibration data, such as ``'absmax'``,
+        ``'least_squares'``, ``'alternating'``, ``'grid'`` or ``'exact'``, see
+        :class:`onnx_light.onnx_core.quantization.BlockQuantizationScaleMethod`
     :param block_contrib_ops: with ``strategy='block'``, True uses operators from
         domain ``com.microsoft`` (onnxruntime) such as ``MatMulNBits`` for quantized
         layers and ``GroupQueryAttention`` for Llama and Qwen decoders, False uses
@@ -166,9 +173,14 @@ class ExportOptions:
         block_quantization: Optional[str] = None,
         block_contrib_ops: Union[bool, str] = True,
         block_component: Optional[str] = None,
+        block_quantization_block_size: int = 32,
+        block_quantization_method: str = "absmax",
     ):
         if strategy != "block" and (
-            block_quantization is not None or block_contrib_ops is not True
+            block_quantization is not None
+            or block_contrib_ops is not True
+            or block_quantization_block_size != 32
+            or block_quantization_method != "absmax"
         ):
             raise ValueError("Block quantization options require strategy='block'.")
         if strategy != "block" and block_component is not None:
@@ -194,6 +206,8 @@ class ExportOptions:
         self.fake = fake
         self.converting_library = converting_library
         self.block_quantization = block_quantization
+        self.block_quantization_block_size = block_quantization_block_size
+        self.block_quantization_method = block_quantization_method
         self.block_contrib_ops = block_contrib_ops
         self.block_component = block_component
         if aten_as_function is None:

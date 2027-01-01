@@ -4,6 +4,7 @@ from typing import Callable, Optional, Union, cast
 
 import torch
 from onnx_light.onnx import TensorProto
+from onnx_light.onnx_core.quantization import BlockQuantizationScaleMethod
 from transformers.models.llama.modeling_llama import LlamaForCausalLM
 from transformers.models.qwen2.modeling_qwen2 import Qwen2ForCausalLM
 from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention, Qwen3ForCausalLM
@@ -38,6 +39,8 @@ class LlamaBlockBuilder(BlockBuilder):
         external_threshold: int = 1024,
         weight_loader: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
         weight_initializer: Optional[Callable[[str, torch.Tensor], TensorProto]] = None,
+        quantization_method: Union[str, BlockQuantizationScaleMethod] = "absmax",
+        quantization_rewriting: bool = False,
     ):
         super().__init__(
             builder,
@@ -49,6 +52,8 @@ class LlamaBlockBuilder(BlockBuilder):
             external_threshold=external_threshold,
             weight_loader=weight_loader,
             weight_initializer=weight_initializer,
+            quantization_method=quantization_method,
+            quantization_rewriting=quantization_rewriting,
         )
         if model.config.hidden_act != "silu" or model.model.rotary_emb.rope_type != "default":
             raise NotImplementedError("Block export requires SiLU and default RoPE.")

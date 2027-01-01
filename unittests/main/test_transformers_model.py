@@ -138,6 +138,10 @@ class TestTransformersModel(ExtTestCase):
                     str(output),
                     "--block-quantization",
                     "int4",
+                    "--block-quantization-block-size",
+                    "16",
+                    "--block-quantization-method",
+                    "least_squares",
                     "--block-contrib-ops",
                     "no",
                 ]
@@ -148,6 +152,25 @@ class TestTransformersModel(ExtTestCase):
             self.assertIn("logits", {out.name for out in exported.graph.output})
             self.assertNotIn("com.microsoft", {op.domain for op in exported.opset_import})
             self.assertIn("MatMul4Bits", {function.name for function in exported.functions})
+            names = [init.name for init in exported.graph.initializer]
+            self.assertTrue(any(name.endswith(".weight_Q4G16") for name in names), names)
+            with self.assertRaisesRegex(ValueError, "power of two"):
+                main(
+                    [
+                        "export",
+                        str(checkpoint),
+                        "--format",
+                        "transformers",
+                        "--strategy",
+                        "block",
+                        "-o",
+                        str(Path(folder) / "zero.pipeline"),
+                        "--block-quantization",
+                        "int4",
+                        "--block-quantization-block-size",
+                        "0",
+                    ]
+                )
 
     def test_dummy_checkpoint_rejects_nonempty_destination(self):
         with TemporaryDirectory() as folder:

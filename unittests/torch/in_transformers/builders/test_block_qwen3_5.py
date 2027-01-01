@@ -442,8 +442,8 @@ class TestBlockQwen3_5(ExtTestCase):
         from transformers import Qwen3_5ForCausalLM
         from yobx.torch.in_transformers.builders import (
             build_block_model,
-            dequantize_matmul_nbits,
-            quantize_matmul_nbits,
+            dequantize_weight,
+            quantize_weight,
         )
 
         model = _randomize(Qwen3_5ForCausalLM(_make_text_config()).eval())
@@ -455,10 +455,10 @@ class TestBlockQwen3_5(ExtTestCase):
             for module in reference.modules():
                 if isinstance(module, torch.nn.Linear):
                     weight = module.weight.numpy()
-                    packed, scales = quantize_matmul_nbits(weight, 4)
+                    packed, scales = quantize_weight(weight, "int4")
                     module.weight.copy_(
                         torch.from_numpy(
-                            dequantize_matmul_nbits(packed, scales, 4, weight.shape[1])
+                            dequantize_weight(packed, scales, "int4", weight.shape[1])
                         )
                     )
             expected = reference(prompt).logits.numpy()

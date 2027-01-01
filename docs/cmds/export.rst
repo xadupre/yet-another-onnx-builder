@@ -283,7 +283,10 @@ checkpoint with :doc:`model_id`. This does not download the original weights:
     python -m yobx export ./random-llm --format transformers -o random-llm.pipeline
 
 To quantize the linear weights while keeping float32 activations and KV cache,
-use ``--block-quantization`` with ``int2``, ``int4``, or ``int8``. Add
+use ``--block-quantization`` with ``int2``, ``int4``, ``int8``, ``fp8`` or ``fp4``.
+``--block-quantization-block-size`` (default 32) sets the number of weights
+sharing a scale and ``--block-quantization-method`` (default ``absmax``) the
+data-free method computing the scales with onnx-light. Add
 ``--block-contrib-ops no`` to emit standard ONNX operators instead of
 ``com.microsoft.MatMulNBits``. This explicit mode writes derived weights:
 packed weights cannot reference the original floating-point bytes.

@@ -13,7 +13,9 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
 
 import numpy as np
 import torch
-from onnx_light.onnx import FunctionProto, TensorProto
+from onnx_light.onnx import FunctionProto, ModelProto, RewritingProto, TensorProto, helper
+from onnx_light.onnx_core.graph_builder import GraphBuilder
+from onnx_light.onnx_core.quantization import BlockQuantizationScaleMethod
 
 from ....builder.onnxlight import OnnxLightGraphBuilder
 from ....container import ExtendedModelContainer
@@ -23,11 +25,23 @@ from .contrib_functions import CONTRIB_DOMAIN, CONTRIB_FUNCTIONS
 from .quantization import (
     MATMUL_NBITS_LOCAL_DOMAIN,
     QUANTIZATION_BITS,
+    QUANTIZATION_MIN_OPSET,
+    check_quantization,
+    get_quantization_method,
     make_matmul_nbits_function,
+    make_quantize_weight_function,
     matmul_nbits_function_name,
-    quantize_matmul_nbits,
+    quantize_weight,
+    quantized_weight_name,
 )
-from .versions import VersionRecorder, versioned
+from .versions import (
+    VersionedCall,
+    VersionRecorder,
+    _copy_node,
+    _GraphState,
+    _rename_outputs,
+    versioned,
+)
 
 #: Version using fused operators from domain ``com.microsoft`` (onnxruntime).
 CONTRIB_VERSION = "com.microsoft"
@@ -53,6 +67,26 @@ class RotaryContext:
     max_positions: int
 
 
+@dataclasses.dataclass
+class QuantizedLinear:
+    """
+    Linear projection kept in float by the standard model and quantized by the
+    rewriting :meth:`BlockBuilder.make_quantization_rewriting` builds.
+
+    :param layer: the linear layer
+    :param name: prefix of its weights
+    :param x: input tensor
+    :param weight: initializer holding the transposed float weight ``(K, N)``
+    :param output: result of the multiplication, before the bias
+    """
+
+    layer: torch.nn.Linear
+    name: str
+    x: str
+    weight: str
+    output: str
+
+
 class BlockBuilder:
     """
     Appends a decoder-only causal language model to an existing builder.
@@ -68,9 +102,12 @@ class BlockBuilder:
     :param builder: builder receiving the nodes, its main opset must be >= 18
     :param model: model in evaluation mode, its dtype gives the activation type
         (float32, float16 or bfloat16)
-    :param quantization: None (no quantization), ``"int2"``, ``"int4"`` or ``"int8"``.
+    :param quantization: None (no quantization), ``"int2"``, ``"int4"``, ``"int8"``,
+        ``"fp8"`` (FLOAT8E4M3FN, opset >= 21) or ``"fp4"`` (FLOAT4E2M1, opset >= 23).
         Linear weights are quantized symmetrically by blocks along the input
-        dimension; activations and the cache keep the model dtype.
+        dimension by onnx-light without calibration data, see
+        :func:`~yobx.torch.in_transformers.builders.quantization.quantize_weight`;
+        activations and the cache keep the model dtype.
     :param block_size: quantization block size
     :param contrib_ops: methods decorated with
         :func:`~yobx.torch.in_transformers.builders.versions.versioned` build
@@ -85,6 +122,11 @@ class BlockBuilder:
     :param external_threshold: minimum number of elements for a disk-backed weight
     :param weight_loader: optional reader for metadata-only model weights
     :param weight_initializer: optional external tensor factory for metadata-only weights
+    :param quantization_method: method computing the quantization scales, see
+        :func:`~yobx.torch.in_transformers.builders.quantization.get_quantization_method`
+    :param quantization_rewriting: if True, the model keeps the float weights and
+        :meth:`make_quantization_rewriting` builds the rewriting quantizing them,
+        by default the model directly holds the quantized weights
     """
 
     #: True if the attention and the normalizations have a ``com.microsoft`` version.
@@ -102,6 +144,8 @@ class BlockBuilder:
         external_threshold: int = 1024,
         weight_loader: Optional[Callable[[torch.Tensor], torch.Tensor]] = None,
         weight_initializer: Optional[Callable[[str, torch.Tensor], TensorProto]] = None,
+        quantization_method: Union[str, BlockQuantizationScaleMethod] = "absmax",
+        quantization_rewriting: bool = False,
     ):
         if builder.main_opset < 18:
             raise ValueError("Block export requires ONNX opset 18 or newer.")
@@ -110,19 +154,29 @@ class BlockBuilder:
         dtype = next(model.parameters()).dtype
         if dtype not in (torch.float32, torch.float16, torch.bfloat16):
             raise NotImplementedError(f"Block export does not support {dtype}.")
-        if quantization is not None and quantization not in QUANTIZATION_BITS:
-            raise ValueError(
-                f"Unexpected quantization={quantization!r}, "
-                f"expected None or one of {sorted(QUANTIZATION_BITS)}."
+        if quantization is not None:
+            check_quantization(quantization, block_size)
+            if builder.main_opset < QUANTIZATION_MIN_OPSET.get(quantization, 18):
+                raise ValueError(
+                    f"Quantization {quantization!r} requires ONNX opset "
+                    f"{QUANTIZATION_MIN_OPSET[quantization]} or newer."
+                )
+        elif quantization_rewriting:
+            raise ValueError("quantization_rewriting requires a quantization.")
+        if quantization_rewriting and weight_initializer is not None:
+            raise NotImplementedError(
+                "quantization_rewriting does not support metadata-only checkpoint weights."
             )
+        quantization_method = get_quantization_method(quantization_method)
         if not isinstance(contrib_ops, bool) and contrib_ops != "both":
             raise ValueError(f"contrib_ops must be True, False or 'both', not {contrib_ops!r}.")
-        if contrib_ops is True and (quantization is not None or self.supports_contrib_fusions):
+        matmul_nbits = quantization in QUANTIZATION_BITS and not quantization_rewriting
+        if contrib_ops is True and (matmul_nbits or self.supports_contrib_fusions):
             if builder.opsets.get("com.microsoft", 1) != 1:
                 raise ValueError("Contrib operators require opset 1 of domain 'com.microsoft'.")
             builder.set_opset("com.microsoft", 1)
-        if quantization is not None and contrib_ops is not True:
-            bits = QUANTIZATION_BITS[quantization]
+        if matmul_nbits and contrib_ops is not True:
+            bits = QUANTIZATION_BITS[cast(str, quantization)]
             key = (MATMUL_NBITS_LOCAL_DOMAIN, matmul_nbits_function_name(bits))
             if key not in builder.functions:
                 # Retained: the local function stays a function after inlining.
@@ -135,6 +189,10 @@ class BlockBuilder:
         self.dtype = torch_dtype_to_onnx_dtype(dtype)
         self.quantization = quantization
         self.block_size = block_size
+        self.quantization_method = quantization_method
+        self.quantization_rewriting = quantization_rewriting
+        #: linear layers quantized by the rewriting if :attr:`quantization_rewriting` is True
+        self.quantized_linears: List[QuantizedLinear] = []
         self.contrib_ops = contrib_ops
         #: version built by the decorated methods, None for the standard one
         self.target_version: Optional[str] = CONTRIB_VERSION if contrib_ops is True else None
@@ -217,39 +275,181 @@ class BlockBuilder:
         )
 
     def linear(self, x: str, layer: torch.nn.Linear, name: str) -> str:
-        """Appends a linear projection, quantized if :attr:`quantization` is set."""
+        """
+        Appends a linear projection, quantized if :attr:`quantization` is set
+        unless :attr:`quantization_rewriting` is True.
+        """
         g = self.builder
-        if self.quantization is None:
+        if self.quantization is None or self.quantization_rewriting:
             if self.weight_initializer is not None:
                 stored = self.initializer(f"{name}.weight", layer.weight)
-                transposed = g.op.Transpose(stored, perm=[1, 0])
+                transposed = cast(str, g.op.Transpose(stored, perm=[1, 0]))
             else:
                 transposed = self.initializer(f"{name}.weight", self.weight_value(layer.weight).T)
-            x = cast(str, g.op.MatMul(x, transposed))
+            y = cast(str, g.op.MatMul(x, transposed))
+            if self.quantization_rewriting:
+                self.quantized_linears.append(QuantizedLinear(layer, name, x, transposed, y))
+            x = y
         else:
             weight = self.weight_value(layer.weight)
-            bits = QUANTIZATION_BITS[self.quantization]
             n, k = weight.shape
-            packed, scales = quantize_matmul_nbits(
-                to_numpy(weight.float()), bits, self.block_size
+            quantized, scales = quantize_weight(
+                to_numpy(weight.float()),
+                self.quantization,
+                self.block_size,
+                self.quantization_method,
             )
-            x = self.matmul_nbits(
+            x = self.quantized_matmul(
                 x,
-                self.array_initializer(f"{name}.weight_Q{bits}G{self.block_size}", packed),
+                self.array_initializer(
+                    quantized_weight_name(name, self.quantization, self.block_size), quantized
+                ),
                 self.array_initializer(f"{name}.weight_scale", scales),
                 k,
                 n,
-                bits,
             )
         if layer.bias is not None:
             x = cast(str, g.op.Add(x, self.initializer(f"{name}.bias", layer.bias)))
         return x
 
+    def quantized_matmul(self, x: str, quantized: str, scales: str, k: int, n: int) -> str:
+        """
+        Multiplies *x* by the transposed weight quantized by
+        :func:`~yobx.torch.in_transformers.builders.quantization.quantize_weight`,
+        with :meth:`matmul_nbits` for integer formats and ``DequantizeLinear``
+        for FP8 and FP4.
+
+        :param quantized: packed codes or FP8/FP4 weight ``(N, K)``
+        :param scales: float32 scales
+        """
+        assert self.quantization is not None
+        bits = QUANTIZATION_BITS.get(self.quantization)
+        if bits is not None:
+            return self.matmul_nbits(x, quantized, scales, k, n, bits)
+        g = self.builder
+        weight = g.op.DequantizeLinear(quantized, scales, axis=1, block_size=self.block_size)
+        if self.dtype != TensorProto.FLOAT:
+            weight = g.op.Cast(weight, to=self.dtype)
+        return cast(str, g.op.MatMul(x, g.op.Transpose(weight, perm=[1, 0])))
+
+    def make_quantization_rewriting(self, model: ModelProto) -> RewritingProto:
+        """
+        Returns the rewriting built by :meth:`make_quantization_plan`, captured on *model*.
+
+        :param model: the float model, the weights read by the initializer calls
+            must be loaded
+        :return: the hashed rewriting, see
+            :meth:`onnx_light.onnx_core.graph_builder.GraphBuilder.capture_rewritings`
+        """
+        return GraphBuilder(model).capture_rewritings(self.make_quantization_plan(model))
+
+    def make_quantization_plan(self, model: ModelProto) -> RewritingProto:
+        """
+        Builds the rewriting quantizing the linear weights of *model*, the model
+        built while :attr:`quantization_rewriting` is True. Every edit replaces
+        a float multiplication by its quantized version (:meth:`quantized_matmul`),
+        stores the scales computed by onnx-light in ``added_initializers`` and
+        computes the quantized weight from the float one in ``initializer_calls``
+        with the function built by
+        :func:`~yobx.torch.in_transformers.builders.quantization.make_quantize_weight_function`.
+        Applying the rewriting gives the weights of the directly quantized model.
+
+        :param model: the float model
+        :return: the rewriting before
+            :meth:`onnx_light.onnx_core.graph_builder.GraphBuilder.capture_rewritings`
+        """
+        assert self.quantization is not None and self.quantization_rewriting
+        quantization = self.quantization
+        scratch = OnnxLightGraphBuilder(model)
+        for domain, opset in self.builder.opsets.items():
+            if not scratch.has_opset(domain):
+                scratch.set_opset(domain, opset)
+        bits = QUANTIZATION_BITS.get(quantization)
+        functions: Dict[Tuple[str, str], FunctionProto] = {}
+        if bits is not None and self.target_version == CONTRIB_VERSION:
+            if not scratch.has_opset("com.microsoft"):
+                scratch.set_opset("com.microsoft", 1)
+        elif bits is not None:
+            function = make_matmul_nbits_function(bits, scratch.main_opset)
+            functions[(str(function.domain), str(function.name))] = function
+            scratch._import_local_function(function, retain=True)
+        inner = scratch.inner_builder
+        state = _GraphState(model)
+        plan = RewritingProto()
+        recorder = self.version_recorder
+        saved = (self.builder, self.replaying)
+        self.builder, self.replaying = scratch, True
+        # The versioned methods called below belong to this rewriting only.
+        if recorder is not None:
+            recorder.depth += 1
+        try:
+            for linear in self.quantized_linears:
+                weight = self.weight_value(linear.layer.weight)
+                n, k = weight.shape
+                quantized, scales = quantize_weight(
+                    to_numpy(weight.float()),
+                    quantization,
+                    self.block_size,
+                    self.quantization_method,
+                )
+                n_nodes, n_inits = len(inner.nodes), len(inner.initializers)
+                quantized_name = scratch.make_initializer(
+                    quantized_weight_name(linear.name, quantization, self.block_size), quantized
+                )
+                scales_name = scratch.make_initializer(f"{linear.name}.weight_scale", scales)
+                y = self.quantized_matmul(linear.x, quantized_name, scales_name, k, n)
+                nodes = [_copy_node(inner.nodes[i]) for i in range(n_nodes, len(inner.nodes))]
+                _rename_outputs(nodes, [y], [linear.output], "quantized_linear")
+                added = [
+                    inner.initializers[i]
+                    for i in range(n_inits, len(inner.initializers))
+                    if inner.initializers[i].name != quantized_name
+                ]
+                state.replace(
+                    plan,
+                    VersionedCall(None, (), {}, [linear.x, linear.weight], [linear.output]),  # type: ignore[arg-type]
+                    nodes,
+                    added,
+                    "quantized_linear",
+                )
+                function = make_quantize_weight_function(
+                    quantization, self.block_size, scratch.main_opset, transposed=True
+                )
+                functions[(str(function.domain), str(function.name))] = function
+                edit = plan.rewrites[len(plan.rewrites) - 1]
+                edit.initializer_calls.append(
+                    helper.make_node(
+                        function.name,
+                        [linear.weight, scales_name],
+                        [quantized_name],
+                        domain=function.domain,
+                    )
+                )
+                edit.computed_initializer_positions.append(len(state.initializers))
+                state.initializers.append(quantized_name)
+        finally:
+            if recorder is not None:
+                recorder.depth -= 1
+            self.builder, self.replaying = saved
+        state.remove_unused(plan)
+        known = {(str(f.domain), str(f.name)) for f in model.functions}
+        for key, function in functions.items():
+            if key not in known:
+                plan.added_functions.add().CopyFrom(function)
+        existing = {str(o.domain) for o in model.opset_import}
+        domains = {str(n.domain) for e in plan.rewrites for n in e.added_nodes}
+        domains |= {str(n.domain) for e in plan.rewrites for n in e.initializer_calls}
+        for domain in sorted(domains - existing):
+            plan.required_opset_imports.add().CopyFrom(
+                helper.make_opsetid(domain, scratch.opsets.get(domain, 1))
+            )
+        return plan
+
     @versioned
     def matmul_nbits(self, x: str, packed: str, scales: str, k: int, n: int, bits: int) -> str:
         """
         Multiplies *x* by a weight quantized by
-        :func:`~yobx.torch.in_transformers.builders.quantization.quantize_matmul_nbits`,
+        :func:`~yobx.torch.in_transformers.builders.quantization.quantize_weight`,
         the standard version calls the local function built by
         :func:`~yobx.torch.in_transformers.builders.quantization.make_matmul_nbits_function`.
 
