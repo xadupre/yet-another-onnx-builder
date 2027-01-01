@@ -188,11 +188,17 @@ def make_quantize_weight_function(
 
     :param quantization: a key of :data:`QUANTIZATION_TYPES`
     :param block_size: block size
-    :param opset: version of the main ONNX domain
+    :param opset: version of the main ONNX domain, at least 18 for the integer
+        quantizations and :data:`QUANTIZATION_MIN_OPSET` for the float ones
     :param transposed: the first input is ``W.T``, shape ``(K, N)``
     :return: the function in domain :data:`QUANTIZE_WEIGHT_DOMAIN`
     """
     check_quantization(quantization, block_size)
+    min_opset = QUANTIZATION_MIN_OPSET.get(quantization, 18)
+    if opset < min_opset:
+        raise ValueError(
+            f"Quantization {quantization!r} requires opset >= {min_opset}, not {opset}."
+        )
     quantizer = make_block_quantizer_model(
         QUANTIZATION_TYPES[quantization],
         block_size,

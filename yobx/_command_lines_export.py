@@ -242,7 +242,11 @@ def _export_transformers(options: Namespace, parser: ArgumentParser) -> None:
         dtype=getattr(torch, dtypes[0]),
         target_opset=options.opset,
         quantization=options.block_quantization,
-        block_size=options.block_quantization_block_size or 32,
+        block_size=(
+            32
+            if options.block_quantization_block_size is None
+            else options.block_quantization_block_size
+        ),
         quantization_method=options.block_quantization_method or "absmax",
         contrib_ops=_CONTRIB_OPS[options.block_contrib_ops],
         verbose=options.verbose,

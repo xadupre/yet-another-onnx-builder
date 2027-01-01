@@ -1217,6 +1217,18 @@ class TestBlockTinyLLM(ExtTestCase):
         with self.assertRaisesRegex(ValueError, "method"):
             quantize_weight(weight, "int4", method="unknown")
 
+    def test_quantize_weight_function_rejects_low_opset(self):
+        from yobx.torch.in_transformers.builders.quantization import make_quantize_weight_function
+
+        for quantization, opset, expected in (("int4", 17, 18), ("fp8", 20, 21), ("fp4", 21, 23)):
+            with (
+                self.subTest(quantization=quantization),
+                self.assertRaisesRegex(ValueError, f"opset >= {expected}"),
+            ):
+                make_quantize_weight_function(quantization, 32, opset)
+        function = make_quantize_weight_function("fp4", 32, 23)
+        self.assertEqual(function.opset_import[0].version, 23)
+
     def test_quantization_rewriting_matches_quantized_model(self):
         """Checks the float model rewritten into a quantized model."""
         import torch
