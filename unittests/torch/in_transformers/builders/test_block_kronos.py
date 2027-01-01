@@ -506,6 +506,48 @@ class TestBlockKronos(ExtTestCase):
         got_s2 = self.run_model(decode_s2, {"context": got["context"], "s1_ids": got_s1})
         self.assertEqualArray(expected.numpy(), got_s2["s2_logits"][:, -1, :], atol=1e-4)
 
+    def test_predictor_greedy(self):
+        # KronosOnnxPredictor against the loop of KronosPredictor (greedy: top_k=1),
+        # with a window smaller than the series to exercise the sliding window.
+        import torch
+        from yobx.kronos_predictor import KronosOnnxPredictor, calc_time_stamps
+
+        model, tokenizer = _make_kronos(), _make_tokenizer()
+        max_context, pred_len, clip = 6, 4, 5
+        generator = np.random.default_rng(3)
+        x = generator.normal(size=(8, 5)).astype(np.float32) * 3 + 10
+        xt = np.datetime64("2024-03-05T13:00") + np.arange(8) * np.timedelta64(5, "m")
+        yt = xt[-1] + (np.arange(pred_len) + 1) * np.timedelta64(5, "m")
+
+        mean, std = x.mean(axis=0), x.std(axis=0)
+        normalized = np.clip((x - mean) / (std + 1e-5), -clip, clip)
+        stamps = np.concatenate([calc_time_stamps(xt), calc_time_stamps(yt)])
+        stamp = torch.from_numpy(stamps)[None]
+        with torch.no_grad():
+            pre, post = tokenizer.encode(torch.from_numpy(normalized)[None])
+            for i in range(pred_len):
+                current = 8 + i
+                start = max(0, current - max_context)
+                logits, context = model.decode_s1(
+                    pre[:, start:], post[:, start:], stamp[:, start:current]
+                )
+                next_s1 = logits[:, -1, :].argmax(-1, keepdim=True)
+                next_s2 = model.decode_s2(context, next_s1)[:, -1, :].argmax(-1, keepdim=True)
+                pre, post = torch.cat([pre, next_s1], 1), torch.cat([post, next_s2], 1)
+            z = tokenizer.decode([pre[:, -max_context:], post[:, -max_context:]])
+        expected = z[0, -pred_len:].numpy() * (std + 1e-5) + mean
+
+        predictor = KronosOnnxPredictor(
+            self.export(tokenizer, "encode"),
+            self.export(tokenizer, "decode"),
+            self.export(model, "decode_s1"),
+            self.export(model, "decode_s2"),
+            max_context=max_context,
+            clip=clip,
+        )
+        got = predictor.predict(x, xt, yt, pred_len, top_k=1, sample_count=2, seed=0)
+        self.assertEqualArray(expected, got, atol=1e-3)
+
     def test_decode_s1_int8(self):
         import torch
 
