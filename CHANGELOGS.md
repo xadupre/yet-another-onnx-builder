@@ -5,9 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - 2027-01-01
 
-- The distributions ship the licenses of the adapted third-party code
-  (`LICENSES-ONNX.txt` for the ONNX reference implementation, `LICENSES-KRONOS.txt`
-  for `yobx.kronos_predictor`) and declare `MIT AND BSD-3-Clause AND Apache-2.0`.
+- The distributions ship `LICENSES-KRONOS.txt` for `yobx.kronos_predictor` and declare
+  `MIT AND BSD-3-Clause`. Removed the unused `GatherElements` and `ScatterElements` reference
+  kernels adapted from the ONNX reference implementation.
 - Added `SECURITY.md` describing how to report a vulnerability.
 - Switched BlockBuilder weight quantization to onnx-light's `quantize_weight`, added `fp8` and
   `fp4` formats, block size and scale method options (`block_quantization_block_size`,
