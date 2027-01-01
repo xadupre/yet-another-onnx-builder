@@ -141,7 +141,7 @@ class TestNativeSqlKernels(ExtTestCase):
                     None, {"X": data, "axes": numpy.array([1], dtype=numpy.int64)}
                 )[0]
                 self.assertTrue(numpy.isnan(result[0]))
-                with self.assertRaises(numpy.exceptions.AxisError):
+                with self.assertRaises(ValueError):
                     evaluator.run(None, {"X": data, "axes": numpy.array([2], dtype=numpy.int64)})
 
 
