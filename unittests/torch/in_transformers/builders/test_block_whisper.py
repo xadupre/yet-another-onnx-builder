@@ -203,27 +203,49 @@ class TestBlockWhisper(ExtTestCase):
             model.proj_out.weight.mul_(2)
         self.common_forward(model, None, atol=1e-4, rtol=1e-3)
 
-    def test_whisper_onnx_light_generate(self):
+    def transformers_generate(self, model, features, prompt, max_new_tokens, eos_token_ids=None):
         import torch
-        from onnx_light.onnx_py._onnxpykernels import runtime
         from transformers import GenerationConfig
         from transformers.generation import GenerationMixin
+
+        with torch.no_grad():
+            return GenerationMixin.generate(
+                model,
+                encoder_outputs=model.model.encoder(torch.from_numpy(features)),
+                decoder_input_ids=torch.from_numpy(prompt),
+                generation_config=GenerationConfig(
+                    decoder_start_token_id=1,
+                    bos_token_id=1,
+                    pad_token_id=0,
+                    eos_token_id=eos_token_ids,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                ),
+            ).numpy()
+
+    def whisper_feeds(self, model, batch=2):
+        config = model.config
+        features = (
+            np.random.default_rng(1)
+            .standard_normal((batch, config.num_mel_bins, 2 * config.max_source_positions))
+            .astype(np.float32)
+        )
+        prompt = np.array([[1, 3, 4], [1, 5, 6]][:batch], dtype=np.int64)
+        return {
+            "input_ids": prompt,
+            "input_features": features,
+            **self.empty_cache(model, batch, np.float32),
+        }
+
+    def test_whisper_onnx_light_generate(self):
+        """Generates a batch with the native pipeline runtime and the reference evaluator."""
+        from onnx_light.onnx_py._onnxpykernels import runtime
         from yobx.container import ExportArtifact
         from yobx.torch.in_transformers.builders import build_block_model
 
         model = _make_model()
         config = model.config
-        features = (
-            np.random.default_rng(1)
-            .standard_normal((1, config.num_mel_bins, 2 * config.max_source_positions))
-            .astype(np.float32)
-        )
-        prompt = np.array([[1, 3, 4]], dtype=np.int64)
-        feeds = {
-            "input_ids": prompt,
-            "input_features": features,
-            **self.empty_cache(model, 1, np.float32),
-        }
+        feeds = self.whisper_feeds(model)
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "whisper.pipeline"
             build_block_model(
@@ -236,6 +258,7 @@ class TestBlockWhisper(ExtTestCase):
                 self.assertTrue(any(t.external_data for t in stage.graph.initializer))
             pipeline = ExportArtifact.load(path).get_pipeline()
             self.assertTrue(pipeline.HasField("encoder"))
+            self.assertEqual(list(pipeline.eos_token_ids), [config.eos_token_id])
             self.assertEqual(
                 len(pipeline.prefill.graph.persistent_bindings), 2 * config.decoder_layers
             )
@@ -260,21 +283,38 @@ class TestBlockWhisper(ExtTestCase):
             with self.assertRaisesRegex(ValueError, "encoder"):
                 artifact.save(invalid)
             self.assertFalse(invalid.exists())
-        with torch.no_grad():
-            expected = GenerationMixin.generate(
-                model,
-                encoder_outputs=model.model.encoder(torch.from_numpy(features)),
-                decoder_input_ids=torch.from_numpy(prompt),
-                generation_config=GenerationConfig(
-                    decoder_start_token_id=1,
-                    bos_token_id=1,
-                    pad_token_id=0,
-                    eos_token_id=None,
-                    max_new_tokens=6,
-                    do_sample=False,
-                ),
-            )
-        np.testing.assert_array_equal(expected.numpy(), tokens)
+        python_tokens = self.make_session(pipeline.prefill).generate(
+            feeds, max_new_tokens=6, encoder=self.make_session(pipeline.encoder)
+        )
+        expected = self.transformers_generate(
+            model, feeds["input_features"], feeds["input_ids"], 6
+        )
+        self.assertEqual(expected.shape, (2, 9))
+        np.testing.assert_array_equal(expected, tokens)
+        np.testing.assert_array_equal(expected, python_tokens)
+
+    def test_whisper_onnx_light_generate_stops_at_eos(self):
+        """Stops when every row emitted an end-of-sequence token and pads finished rows."""
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = _make_model()
+        feeds = self.whisper_feeds(model)
+        pipeline = build_block_model(model, contrib_ops=False).get_pipeline()
+        encoder = self.make_session(pipeline.encoder)
+        sess = self.make_session(pipeline.prefill)
+        free = sess.generate(feeds, max_new_tokens=6, encoder=encoder)
+        # The first row ends at its first token, the second one later.
+        eos = [int(free[0, 3]), int(free[1, -1])]
+        self.assertNotIn(eos[1], free[1, 3:6].tolist())
+        tokens = sess.generate(
+            feeds, max_new_tokens=6, encoder=encoder, eos_token_ids=eos, pad_token_id=0
+        )
+        expected = self.transformers_generate(
+            model, feeds["input_features"], feeds["input_ids"], 6, eos
+        )
+        self.assertGreater(expected.shape[1], 5)
+        self.assertEqual(expected[0, 4:].tolist(), [0] * (expected.shape[1] - 4))
+        np.testing.assert_array_equal(expected, tokens)
 
     def test_whisper_short_audio(self):
         """The encoder accepts fewer frames than the 30 seconds transformers requires."""

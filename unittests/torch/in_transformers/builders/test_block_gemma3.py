@@ -9,7 +9,6 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from onnx_light import onnx
 
 from yobx.ext_test_case import ExtTestCase, requires_onnx_light, requires_transformers
 
@@ -271,37 +270,12 @@ class TestBlockGemma3(ExtTestCase):
         first_image = int(np.argmax(input_ids[0] == IMAGE_TOKEN))
         self.assertGreater(np.abs(causal[0, first_image] - logits[0, first_image]).max(), 1e-4)
 
-    def test_gemma3_onnx_light_generate(self):
+    def transformers_generate(self, model, prompt, pixels, max_new_tokens, eos_token_ids=None):
         import torch
         from transformers import GenerationConfig
-        from yobx.torch import ExportOptions, to_onnx
 
-        model = _make_model()
-        size = model.config.vision_config.image_size
-        pixels = np.random.default_rng(2).standard_normal((1, 3, size, size)).astype(np.float32)
-        layers = model.config.text_config.num_hidden_layers
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "gemma3.pipeline"
-            to_onnx(
-                model,
-                filename=path,
-                export_options=ExportOptions(strategy="block", block_contrib_ops=False),
-            )
-            pipeline = onnx.load(path)
-        self.assertTrue(pipeline.HasField("encoder"))
-        self.assertEqual(len(pipeline.prefill.graph.persistent_bindings), 2 * layers)
-        prompt = _prompt()[:1]
-        tokens = self.make_session(pipeline.prefill).generate(
-            {
-                "input_ids": prompt,
-                "pixel_values": pixels,
-                **self.empty_cache(model, 1, np.float32),
-            },
-            encoder=self.make_session(pipeline.encoder),
-            max_new_tokens=6,
-        )
         with torch.no_grad():
-            expected = model.generate(
+            return model.generate(
                 input_ids=torch.from_numpy(prompt),
                 pixel_values=torch.from_numpy(pixels),
                 token_type_ids=torch.from_numpy((prompt == IMAGE_TOKEN).astype(np.int64)),
@@ -309,12 +283,93 @@ class TestBlockGemma3(ExtTestCase):
                 generation_config=GenerationConfig(
                     bos_token_id=2,
                     pad_token_id=0,
-                    eos_token_id=None,
-                    max_new_tokens=6,
+                    eos_token_id=eos_token_ids,
+                    max_new_tokens=max_new_tokens,
                     do_sample=False,
                 ),
+            ).numpy()
+
+    def gemma3_feeds(self, model):
+        size = model.config.vision_config.image_size
+        pixels = np.random.default_rng(2).standard_normal((2, 3, size, size)).astype(np.float32)
+        return {
+            "input_ids": _prompt(),
+            "pixel_values": pixels,
+            **self.empty_cache(model, 2, np.float32),
+        }
+
+    def test_gemma3_onnx_light_generate(self):
+        """Generates a batch with the native pipeline runtime and the reference evaluator."""
+        from onnx_light.onnx_py._onnxpykernels import runtime
+        from yobx.container import ExportArtifact
+        from yobx.torch import ExportOptions, to_onnx
+
+        model = _make_model()
+        layers = model.config.text_config.num_hidden_layers
+        feeds = self.gemma3_feeds(model)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "gemma3.pipeline"
+            to_onnx(
+                model,
+                filename=path,
+                large_model=True,
+                external_threshold=16,
+                export_options=ExportOptions(strategy="block", block_contrib_ops=False),
             )
-        np.testing.assert_array_equal(expected.numpy(), tokens)
+            unloaded = ExportArtifact.load(path, load_large_initializers=False).get_pipeline(
+                include_weights=False
+            )
+            for stage in (unloaded.encoder, unloaded.prefill):
+                self.assertTrue(any(t.external_data for t in stage.graph.initializer))
+            pipeline = ExportArtifact.load(path).get_pipeline()
+            opset = {o.domain: o.version for o in pipeline.prefill.opset_import}[""]
+            context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(opset)))
+            options = runtime.GenerationOptions()
+            options.max_new_tokens = 6
+            options.eos_token_ids = []
+            tokens = np.from_dlpack(
+                runtime.LoadedRuntimePipeline(str(path), context).generate(
+                    context, feeds, options
+                )
+            )
+        self.assertTrue(pipeline.HasField("encoder"))
+        self.assertEqual(list(pipeline.eos_token_ids), [model.config.text_config.eos_token_id])
+        self.assertEqual(len(pipeline.prefill.graph.persistent_bindings), 2 * layers)
+        python_tokens = self.make_session(pipeline.prefill).generate(
+            feeds, encoder=self.make_session(pipeline.encoder), max_new_tokens=6
+        )
+        # Six new tokens go beyond the sliding window.
+        expected = self.transformers_generate(model, feeds["input_ids"], feeds["pixel_values"], 6)
+        self.assertEqual(expected.shape, (2, 17))
+        np.testing.assert_array_equal(expected, tokens)
+        np.testing.assert_array_equal(expected, python_tokens)
+
+    def test_gemma3_onnx_light_generate_stops_at_eos(self):
+        """Stops when every row emitted an end-of-sequence token and pads finished rows."""
+        from yobx.torch.in_transformers.builders import build_block_model
+
+        model = _make_model()
+        feeds = self.gemma3_feeds(model)
+        pipeline = build_block_model(model, contrib_ops=False).get_pipeline()
+        encoder = self.make_session(pipeline.encoder)
+        sess = self.make_session(pipeline.prefill)
+        free = sess.generate(feeds, max_new_tokens=6, encoder=encoder)
+        length = feeds["input_ids"].shape[1]
+        # The first row ends at its first token, the second one emits it later.
+        eos = [int(free[0, length])]
+        self.assertNotIn(eos[0], free[1, length : length + 2].tolist())
+        self.assertIn(eos[0], free[1, length + 2 :].tolist())
+        tokens = sess.generate(
+            feeds, max_new_tokens=6, encoder=encoder, eos_token_ids=eos, pad_token_id=0
+        )
+        expected = self.transformers_generate(
+            model, feeds["input_ids"], feeds["pixel_values"], 6, eos
+        )
+        self.assertGreater(expected.shape[1], length + 2)
+        self.assertEqual(
+            expected[0, length + 1 :].tolist(), [0] * (expected.shape[1] - length - 1)
+        )
+        np.testing.assert_array_equal(expected, tokens)
 
     def test_gemma3_rejects_unknown_component(self):
         from yobx.torch.in_transformers.builders import build_block_model
