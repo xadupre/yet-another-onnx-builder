@@ -16,6 +16,9 @@ and returning a dictionary of named outputs, :func:`make_runner` builds one from
   filtering of the upstream implementation,
 * the last ``max_context`` tokens are decoded, the ``sample_count`` samples are averaged and
   the output is denormalized.
+
+The algorithm follows the MIT-licensed upstream implementation
+(https://github.com/shiyu-coder/Kronos), see ``LICENSES-KRONOS.txt``.
 """
 
 from typing import Any, Callable, Dict, Optional
