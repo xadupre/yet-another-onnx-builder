@@ -12,7 +12,6 @@ random model and compares it with PyTorch using onnx-light's
 ``ReferenceEvaluator``.
 """
 
-import numpy as np
 import torch
 from onnx_light.onnx.reference import ReferenceEvaluator
 from transformers import WhisperConfig, WhisperForConditionalGeneration
@@ -34,6 +33,10 @@ config = WhisperConfig(
     num_mel_bins=8,
     max_source_positions=16,
     max_target_positions=24,
+    pad_token_id=0,
+    bos_token_id=1,
+    eos_token_id=2,
+    decoder_start_token_id=3,
     suppress_tokens=None,
     begin_suppress_tokens=None,
 )
@@ -43,6 +46,12 @@ model = WhisperForConditionalGeneration(config).eval()
 # %%
 # Export the encoder
 # ------------------
+#
+# The command line has no option to select a component, it exports the whole
+# model, encoder and decoder stages, into a pipeline, after
+# ``torch.save(model, "tiny-whisper.pt")``::
+#
+#     python -m yobx export tiny-whisper.pt --strategy block -o tiny-whisper.pipeline
 
 artifact = to_onnx(
     model,
@@ -58,14 +67,14 @@ print("outputs:", [o.name for o in proto.graph.output])
 # Comparison with PyTorch
 # -----------------------
 
-features = (
-    np.random.default_rng(0)
-    .standard_normal((1, config.num_mel_bins, 2 * config.max_source_positions))
-    .astype(np.float32)
+features = torch.randn(
+    (1, config.num_mel_bins, 2 * config.max_source_positions),
+    generator=torch.Generator().manual_seed(0),
 )
 sess = ReferenceEvaluator(proto)
-results = dict(zip(sess.output_names, sess.run(None, {"input_features": features})))
+results = dict(zip(sess.output_names, sess.run(None, {"input_features": features.numpy()})))
+got = torch.from_numpy(results["encoder_hidden_states"])
 with torch.no_grad():
-    expected = model.model.encoder(torch.from_numpy(features)).last_hidden_state.numpy()
-print("max abs diff:", float(np.abs(results["encoder_hidden_states"] - expected).max()))
-assert np.allclose(results["encoder_hidden_states"], expected, atol=1e-4)
+    expected = model.model.encoder(features).last_hidden_state
+print("max abs diff:", (got - expected).abs().max().item())
+torch.testing.assert_close(got, expected, atol=1e-4, rtol=1e-4)

@@ -14,7 +14,6 @@ See :ref:`l-block-builder-coverage` for the supported architectures.
 
 from collections import Counter
 
-import numpy as np
 import torch
 from onnx_light.onnx.reference import ReferenceEvaluator
 from transformers import LlamaConfig, LlamaForCausalLM
@@ -43,6 +42,11 @@ model = LlamaForCausalLM(config).eval()
 # ------
 #
 # ``block_contrib_ops=False`` keeps standard ONNX operators only.
+# The same export from the command line, after
+# ``model.save_pretrained("tiny-llama")``::
+#
+#     python -m yobx export tiny-llama --format transformers \
+#         --block-contrib-ops no -o tiny-llama/model.pipeline
 
 artifact = to_onnx(model, export_options=ExportOptions(strategy="block", block_contrib_ops=False))
 proto = artifact.get_proto()
@@ -63,19 +67,20 @@ for op_type, count in sorted(counts.items()):
 #
 # The cache starts empty, one ``past_key_values.<i>.key/value`` input per layer.
 
-input_ids = np.array([[1, 5, 9, 12, 3]], dtype=np.int64)
+input_ids = torch.tensor([[1, 5, 9, 12, 3]])
 heads = config.num_key_value_heads
 head_dim = config.hidden_size // config.num_attention_heads
 feeds = {
     "input_ids": input_ids,
-    "attention_mask": np.ones_like(input_ids),
-    "position_ids": np.arange(input_ids.shape[1], dtype=np.int64)[None, :],
+    "attention_mask": torch.ones_like(input_ids),
+    "position_ids": torch.arange(input_ids.shape[1])[None, :],
 }
 for i in range(config.num_hidden_layers):
     for kind in ("key", "value"):
-        feeds[f"past_key_values.{i}.{kind}"] = np.zeros((1, heads, 0, head_dim), np.float32)
+        feeds[f"past_key_values.{i}.{kind}"] = torch.zeros((1, heads, 0, head_dim))
 sess = ReferenceEvaluator(proto)
-logits = sess.run(None, feeds)[0]
-expected = model(torch.from_numpy(input_ids)).logits.detach().numpy()
-print("max abs diff:", float(np.abs(logits - expected).max()))
-assert np.allclose(logits, expected, atol=1e-4)
+logits = torch.from_numpy(sess.run(None, {k: v.numpy() for k, v in feeds.items()})[0])
+with torch.no_grad():
+    expected = model(input_ids).logits
+print("max abs diff:", (logits - expected).abs().max().item())
+torch.testing.assert_close(logits, expected, atol=1e-4, rtol=1e-4)

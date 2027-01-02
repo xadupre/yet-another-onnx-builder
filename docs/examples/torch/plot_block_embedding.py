@@ -35,6 +35,14 @@ assert model.lm_head.weight is model.model.embed_tokens.weight
 # %%
 # Float and int4 exports
 # ----------------------
+#
+# The same exports from the command line, after
+# ``model.save_pretrained("tiny-llama")``::
+#
+#     python -m yobx export tiny-llama --format transformers \
+#         --block-contrib-ops no -o tiny-llama/model.pipeline
+#     python -m yobx export tiny-llama --format transformers \
+#         --block-contrib-ops no --block-quantization int4 -o tiny-llama-int4.pipeline
 
 for quantization in (None, "int4"):
     proto = to_onnx(
