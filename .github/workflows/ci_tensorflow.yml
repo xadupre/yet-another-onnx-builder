@@ -39,13 +39,9 @@ jobs:
 
       - uses: ./.github/actions/install-onnx-light
 
-      - name: Write pip constraints
-        # scikit-survival and sktime do not support the pinned scikit-learn yet.
-        run: python .github/scripts/ci_constraints.py latest --survival -o constraints.txt
-
       - name: Install dependencies
         run: |
-          pip install -c constraints.txt -e . \
+          pip install -c .github/requirements/ci-requirements.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             black matplotlib openpyxl pandas \
             pytest py-cpuinfo pytest-coverage pytest-subtests \
@@ -64,7 +60,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
 
   tensorflow_tests:
-    name: tensorflow (ubuntu-latest, py${{ matrix.python-version }}, ${{ matrix.versions }})
+    name: tensorflow (ubuntu-latest, py${{ matrix.python-version }}, tensorflow-${{ matrix.tensorflow-version }})
     needs: tensorflow_targeted_tests
     # Run when targeted tests succeeded or were skipped (not a PR / out-of-scope PR).
     # Do NOT run when targeted tests failed.
@@ -79,9 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # oldest: minimum versions in pyproject.toml, latest: Dependabot pins,
-        # see .github/scripts/ci_constraints.py.
-        versions: ["oldest", "latest"]
+        tensorflow-version: ["2.21.0", "2.22.1"]
         python-version: ["3.13"]
     steps:
       - uses: actions/checkout@v7
@@ -92,13 +86,9 @@ jobs:
 
       - uses: ./.github/actions/install-onnx-light
 
-      - name: Write pip constraints (${{ matrix.versions }})
-        # sktime does not support the pinned scikit-learn yet.
-        run: python .github/scripts/ci_constraints.py ${{ matrix.versions }} --survival -o constraints.txt
-
       - name: Install dependencies
         run: |
-          pip install -c constraints.txt -e . \
+          pip install -c .github/requirements/ci-requirements.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             black matplotlib openpyxl pandas \
             pytest py-cpuinfo pytest-coverage pytest-subtests \
@@ -120,7 +110,6 @@ jobs:
               --ignore=unittests/torch
 
       - name: Upload coverage to Codecov
-        if: matrix.versions == 'latest'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -129,4 +118,4 @@ jobs:
       - uses: ./.github/actions/upload-test-report
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
         with:
-          suffix: -py${{ matrix.python-version }}-${{ matrix.versions }}
+          suffix: -py${{ matrix.python-version }}-tensorflow-${{ matrix.tensorflow-version }}

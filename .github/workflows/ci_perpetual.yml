@@ -14,16 +14,14 @@ concurrency:
 
 jobs:
   perpetual_tests:
-    name: perpetual (ubuntu-latest, py3.12, ${{ matrix.versions }})
+    name: perpetual (ubuntu-latest, py3.12, perpetual-${{ matrix.perpetual-version }})
     runs-on: ubuntu-latest
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        # oldest: minimum versions in pyproject.toml, latest: Dependabot pins,
-        # see .github/scripts/ci_constraints.py.
-        versions: ["oldest", "latest"]
+        perpetual-version: ["2.5.0", "2.7.1"]
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.12
@@ -33,16 +31,16 @@ jobs:
 
       - uses: ./.github/actions/install-onnx-light
 
-      - name: Write pip constraints (${{ matrix.versions }})
-        run: python .github/scripts/ci_constraints.py ${{ matrix.versions }} -o constraints.txt
-
       - name: Install dependencies
         run: |
-          pip install -c constraints.txt -e . \
+          pip install -c .github/requirements/ci-requirements.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             black matplotlib openpyxl pandas \
             pytest py-cpuinfo pytest-coverage pytest-subtests \
             ruff xlsxwriter scikit-learn perpetual pyyaml
+
+      - name: Install perpetual ${{ matrix.perpetual-version }}
+        run: pip install perpetual==${{ matrix.perpetual-version }}
 
       - name: pip freeze
         run: pip freeze
@@ -54,7 +52,6 @@ jobs:
           python -m coverage xml
 
       - name: Upload coverage to Codecov
-        if: matrix.versions == 'latest'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}

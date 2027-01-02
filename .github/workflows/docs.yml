@@ -27,13 +27,9 @@ jobs:
         run: sudo apt-get install -y pandoc
       - uses: ./.github/actions/install-onnx-light
 
-      - name: Write pip constraints
-        # scikit-survival and sktime do not support the pinned scikit-learn yet.
-        run: python .github/scripts/ci_constraints.py latest --survival -o constraints.txt
-
       - name: Install dependencies
         run: |
-          pip install -c constraints.txt . \
+          pip install -c .github/requirements/ci-requirements.txt . \
             numpy ml_dtypes scipy onnxruntime \
             scikit-learn category-encoders black ipython \
             matplotlib mermaid-py myst-parser onnx-ir \
