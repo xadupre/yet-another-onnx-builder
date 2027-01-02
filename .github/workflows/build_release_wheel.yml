@@ -39,7 +39,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install build
-        run: python -m pip install build==1.6.1
+        run: python -m pip install -c .github/requirements/ci.txt build
       - name: Build package
         run: python -m build
       - name: Upload artifacts

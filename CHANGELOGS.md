@@ -5,8 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - 2027-01-01
 
-- Lowered the `scikit-learn` floor of the optional extras back to 1.9.1 so that they can be
-  installed together with `scikit-survival` 0.28, which requires `scikit-learn<1.10`.
+- Dependabot now updates only the CI pins gathered in `.github/requirements/ci.txt`, and the
+  workflows install with `pip install -c .github/requirements/ci.txt`. The minimum versions of
+  the optional extras are back to the oldest tested releases (`scikit-learn>=1.8.0`,
+  `scikit-survival>=0.27.0`, `torch>=2.15.0`, ...). The scikit-learn CI tests 1.8.0 and the
+  latest release.
 - The distributions ship `LICENSES-KRONOS.txt` for `yobx.kronos_predictor` and declare
   `MIT AND BSD-3-Clause`. Removed the unused `GatherElements` and `ScatterElements` reference
   kernels adapted from the ONNX reference implementation.
