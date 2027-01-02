@@ -58,22 +58,64 @@ Run in a fresh output directory. This example runs the standard graph.
 
 The same export in Python calls
 :func:`~yobx.torch.in_transformers.builders.build_block_checkpoint`;
-``target_opset=28`` matches the command-line default:
+``target_opset=28`` matches the command-line default. To keep the example
+fast and offline, it exports a randomly initialized two-layer Qwen3
+checkpoint instead of downloading ``Qwen/Qwen3-0.6B``, then generates a
+few tokens from token ids:
 
-.. code-block:: python
+.. runpython::
+    :showcode:
 
+    import tempfile
+    from pathlib import Path
+    import numpy as np
     import torch
+    from onnx_light import onnx
+    from onnx_light.onnx_py._onnxpykernels import runtime
+    from transformers import Qwen3Config, Qwen3ForCausalLM
     from yobx.torch.in_transformers.builders import build_block_checkpoint
 
-    build_block_checkpoint(
-        "Qwen/Qwen3-0.6B",
-        "decoder.pipeline",
-        dtype=torch.float32,
-        target_opset=28,
-        contrib_ops="both",
+    # A tiny random Qwen3 with two layers, nothing is downloaded.
+    config = Qwen3Config(
+        vocab_size=64,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
     )
+    torch.manual_seed(0)
+    model = Qwen3ForCausalLM(config).eval()
 
-Load by path to resolve external weights and feed an empty KV cache:
+    with tempfile.TemporaryDirectory() as directory:
+        checkpoint = Path(directory) / "checkpoint"
+        model.save_pretrained(checkpoint)
+        path = Path(directory) / "decoder.pipeline"
+        build_block_checkpoint(
+            checkpoint, path, dtype=torch.float32, target_opset=28, contrib_ops="both"
+        )
+
+        proto = onnx.load(str(path), load_external_data=False)
+        print("rewritings:", list(proto.prefill.rewritings))
+        opset = next(imp.version for imp in proto.prefill.opset_import if imp.domain == "")
+        context = runtime.RuntimeContext(runtime.KernelContext(runtime.default_opset(opset)))
+        pipeline = runtime.LoadedRuntimePipeline(str(path), context)
+
+        input_ids = np.array([[1, 2, 3, 4]], dtype=np.int64)
+        feeds = {"input_ids": input_ids, "attention_mask": np.ones_like(input_ids)}
+        cache_shape = (1, config.num_key_value_heads, 0, config.head_dim)
+        for layer in range(config.num_hidden_layers):
+            for kind in ("key", "value"):
+                feeds[f"past_key_values.{layer}.{kind}"] = np.empty(cache_shape, dtype=np.float32)
+
+        options = runtime.GenerationOptions()
+        options.max_new_tokens = 4
+        tokens = np.from_dlpack(pipeline.generate(context, feeds, options))
+        print("new tokens:", tokens[0, input_ids.shape[1] :].tolist())
+
+With the real checkpoint exported by the command line above, load it by path
+and use its tokenizer:
 
 .. code-block:: python
 
