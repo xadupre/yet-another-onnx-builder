@@ -45,7 +45,7 @@ class TestOptionalDependencies(unittest.TestCase):
         """Requires a supported pandas release in development and documentation extras."""
         for extra in ("dev", "docs"):
             with self.subTest(extra=extra):
-                self.assert_minimum_version(self.extras[extra], "pandas", "3.1.1")
+                self.assert_minimum_version(self.extras[extra], "pandas", "3.1.2")
 
     def test_polars_version(self):
         """Requires a supported polars release in its optional extra."""
@@ -60,11 +60,11 @@ class TestOptionalDependencies(unittest.TestCase):
 
     def test_torch_version(self):
         """Requires a supported PyTorch release."""
-        self.assert_minimum_version(self.extras["torch"], "torch", "2.15.0")
+        self.assert_minimum_version(self.extras["torch"], "torch", "2.16.0")
 
     def test_transformers_version(self):
         """Requires a supported Transformers release."""
-        self.assert_minimum_version(self.extras["transformers"], "transformers", "5.24.1")
+        self.assert_minimum_version(self.extras["transformers"], "transformers", "5.27.1")
 
     def test_core_versions(self):
         """Requires supported versions of core dependencies."""
@@ -76,7 +76,7 @@ class TestOptionalDependencies(unittest.TestCase):
         """Requires supported JAX versions in both extras."""
         for extra, required_extras in (("jax", ("cpu",)), ("tensorflow", ())):
             with self.subTest(extra=extra):
-                self.assert_minimum_version(self.extras[extra], "jax", "0.12.1", required_extras)
+                self.assert_minimum_version(self.extras[extra], "jax", "0.12.2", required_extras)
 
     def test_scikit_learn_versions(self):
         """Requires a supported scikit-learn release in every relevant extra."""
@@ -86,14 +86,17 @@ class TestOptionalDependencies(unittest.TestCase):
             "lightgbm",
             "perpetual",
             "sklearn",
-            "sksurv",
             "sktime",
             "statsmodels",
             "transformers",
             "xgboost",
         ):
             with self.subTest(extra=extra):
-                self.assert_minimum_version(self.extras[extra], "scikit-learn", "1.9.1")
+                self.assert_minimum_version(self.extras[extra], "scikit-learn", "1.10.0")
+
+    def test_sksurv_scikit_learn_version(self):
+        """Keeps scikit-survival on its supported scikit-learn versions."""
+        self.assert_minimum_version(self.extras["sksurv"], "scikit-learn", "1.9.1")
 
     def test_minimum_version_check(self):
         """Checks version ordering, requirement names, and rejected constraints."""

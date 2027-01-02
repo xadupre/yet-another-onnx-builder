@@ -117,11 +117,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e ".[category_encoders,dev,imblearn,lightgbm,perpetual,sklearn,statsmodels,xgboost]" \
+          pip install -e . \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
             scikit-learn==1.9.1 category-encoders==2.11.2 black==26.10.1 matplotlib==3.11.2 \
             openpyxl==3.1.5 pandas==3.1.2 pytest==9.2.0 py-cpuinfo==9.0.0 \
-            pytest-coverage==0.0 pytest-subtests==0.15.0 ruff==0.17.6 xlsxwriter==3.3.5 \
+            pytest-coverage==0.0 pytest-subtests==0.15.0 ruff==0.17.6 xlsxwriter==3.3.5 pyyaml \
             imbalanced-learn==0.14.2 lightgbm==4.7.0 perpetual==2.5.0 \
             statsmodels==0.15.0 xgboost==3.4.1
 
@@ -204,11 +204,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e ".[category_encoders,dev,imblearn,lightgbm,perpetual,sklearn,statsmodels,xgboost]" \
+          pip install -e . \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
             scikit-learn==1.9.1 category-encoders==2.11.2 black==26.10.1 matplotlib==3.11.2 \
             openpyxl==3.1.5 pandas==3.1.2 pytest==9.2.0 py-cpuinfo==9.0.0 \
-            pytest-coverage==0.0 pytest-subtests==0.15.0 ruff==0.17.6 xlsxwriter==3.3.5 \
+            pytest-coverage==0.0 pytest-subtests==0.15.0 ruff==0.17.6 xlsxwriter==3.3.5 pyyaml \
             imbalanced-learn==0.14.2 lightgbm==4.7.0 perpetual==2.5.0 \
             statsmodels==0.15.0 xgboost==3.4.1
 
@@ -268,7 +268,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          python -m pip install ".[sklearn]" scikit-learn==1.9.1 onnxruntime==1.32.0 \
+          python -m pip install . scikit-learn==1.9.1 onnxruntime==1.32.0 \
             onnx==1.23.2 onnxscript==0.7.2 spox==0.19.1
 
       - name: Run optional bridge tests
@@ -294,11 +294,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e ".[dev,sklearn]" \
+          pip install -e . \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
             black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
             pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
-            ruff==0.17.6 xlsxwriter==3.3.5 scikit-learn==1.9.1
+            ruff==0.17.6 xlsxwriter==3.3.5 scikit-learn==1.9.1 pyyaml
           pip install skl2onnx==1.20.0
 
       - name: Run sklearn converter parity tests
@@ -323,11 +323,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -e ".[dev,sklearn]" \
+          pip install -e . \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
             black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
             pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
-            ruff==0.17.6 xlsxwriter==3.3.5 scikit-learn==1.9.1
+            ruff==0.17.6 xlsxwriter==3.3.5 scikit-learn==1.9.1 pyyaml
           pip install git+https://github.com/onnx/sklearn-onnx.git@main
           pip install git+https://github.com/onnx/onnxmltools.git@main
           pip install xgboost==3.4.1
