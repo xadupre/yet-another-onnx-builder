@@ -150,12 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - sklearn-version: "1.8.0"
-            survival: scikit-survival==0.27.0 sktime==1.3.0
-          # scikit-survival and sktime do not support scikit-learn 1.10 yet.
-          - sklearn-version: "1.10.0"
-            survival: ""
+        sklearn-version: ["1.8.0", "1.10.0"]
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.12
@@ -175,7 +170,12 @@ jobs:
             imbalanced-learn lightgbm perpetual statsmodels xgboost
 
       - name: Install scikit-learn ${{ matrix.sklearn-version }}
-        run: pip install scikit-learn==${{ matrix.sklearn-version }} ${{ matrix.survival }}
+        run: pip install scikit-learn==${{ matrix.sklearn-version }}
+
+      # scikit-survival is tested by ci_sksurv.yml.
+      - name: Install sktime (requires scikit-learn<1.10)
+        if: matrix.sklearn-version == '1.8.0'
+        run: pip install sktime==1.3.0
 
       - name: pip freeze
         run: pip freeze

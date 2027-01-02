@@ -28,10 +28,10 @@ The table below summarizes the mapping:
      - ``yobx/builder/onnxlight/``, ``yobx/container/``, ``yobx/helpers/``, ``yobx/reference/``
      - ``unittests/`` (excluding library sub-directories)
      - ``core_tests.yml``
-   * - scikit-learn (and xgboost, lightgbm, perpetual)
+   * - scikit-learn (and xgboost, lightgbm, perpetual, scikit-survival)
      - ``yobx/sklearn/``
      - ``unittests/sklearn/``
-     - ``ci_sklearn.yml``, ``ci_perpetual.yml``
+     - ``ci_sklearn.yml``, ``ci_perpetual.yml``, ``ci_sksurv.yml``
    * - PyTorch / Transformers
      - ``yobx/torch/``
      - ``unittests/torch/``
@@ -67,9 +67,10 @@ checks that run on every push:
    * - ``pyrefly.yml``
      - Experimental type-analysis with ``pyrefly``.
 
-Direct Python dependencies are pinned in the ``pip install`` commands of
-each workflow. The scikit-learn compatibility jobs then reinstall their three
-compatibility packages at the versions given by their matrix.
+The workflows install their Python dependencies with the pins of
+``.github/requirements/ci-requirements.txt`` (``pip install -c``), Dependabot
+keeps these pins up to date. The main job of each converter library has a
+``strategy`` matrix with two versions of the library, installed after the pins.
 
 Core / Builder
 ==============

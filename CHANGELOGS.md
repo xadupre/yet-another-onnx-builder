@@ -10,7 +10,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   optional extras are back to the oldest supported releases (`scikit-learn>=1.8.0`,
   `scikit-survival>=0.27.0`, `torch>=2.15.0`, `ai-edge-litert>=2.4.1`, ...). The main CI job
   of every converter library tests two versions with a `strategy` matrix: scikit-learn 1.8.0
-  and 1.10.0, perpetual, tensorflow, ai-edge-litert, torch and transformers.
+  and 1.10.0, scikit-survival (new `ci_sksurv.yml`), perpetual, tensorflow, ai-edge-litert,
+  torch and transformers.
 - The distributions ship `LICENSES-KRONOS.txt` for `yobx.kronos_predictor` and declare
   `MIT AND BSD-3-Clause`. Removed the unused `GatherElements` and `ScatterElements` reference
   kernels adapted from the ONNX reference implementation.
