@@ -61,7 +61,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
 
   tests:
-    name: torch-py (${{ matrix.os }}, py${{ matrix.python-version }})
+    name: torch-py (${{ matrix.os }}, py${{ matrix.python-version }}, ${{ matrix.versions }})
     needs: torch_targeted_tests
     # Run when targeted tests succeeded or were skipped (no unique subfolder / not a PR).
     # Do NOT run when targeted tests failed – that already signals a broken subfolder.
@@ -78,11 +78,18 @@ jobs:
       matrix:
         os: ["ubuntu-latest", "macos-latest", "windows-latest"]
         python-version: ["3.12", "3.13"]
+        # oldest: minimum versions in pyproject.toml, latest: Dependabot pins,
+        # see .github/scripts/ci_constraints.py.
+        versions: ["latest"]
         exclude:
           - os: "macos-latest"
             python-version: "3.12"
           - os: "windows-latest"
             python-version: "3.12"
+        include:
+          - os: "ubuntu-latest"
+            python-version: "3.12"
+            versions: "oldest"
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python ${{ matrix.python-version }}
@@ -90,20 +97,23 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      - name: Write pip constraints (${{ matrix.versions }})
+        run: python .github/scripts/ci_constraints.py ${{ matrix.versions }} -o constraints.txt
+
       - name: Install CPU pytorch (Linux/Windows)
         if: matrix.os != 'macos-latest'
-        run: pip install -c .github/requirements/ci-requirements.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+        run: pip install -c constraints.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
 
       - name: Install pytorch (macOS)
         if: matrix.os == 'macos-latest'
-        run: pip install -c .github/requirements/ci-requirements.txt torch torchvision torchaudio
+        run: pip install -c constraints.txt torch torchvision torchaudio
 
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
         shell: bash
         run: |
-          pip install -c .github/requirements/ci-requirements.txt -e . \
+          pip install -c constraints.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             black matplotlib openpyxl pandas \
             pytest py-cpuinfo pytest-coverage pytest-subtests \
@@ -119,7 +129,7 @@ jobs:
           pytest -v --durations=10 ${{ (matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13') && '--cov=yobx --cov-report=xml' || '' }} --ignore=unittests/parity --ignore=unittests/sklearn --ignore=unittests/sql --ignore=unittests/tensorflow --ignore=unittests/torch/coverage
 
       - name: Upload coverage to Codecov
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        if: matrix.versions == 'latest' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -129,4 +139,4 @@ jobs:
       - uses: ./.github/actions/upload-test-report
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
         with:
-          suffix: -${{ matrix.os }}-py${{ matrix.python-version }}
+          suffix: -${{ matrix.os }}-py${{ matrix.python-version }}-${{ matrix.versions }}

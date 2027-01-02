@@ -62,7 +62,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
 
   torch_tests_5:
-    name: transformers-releases (ubuntu-latest, py3.13)
+    name: transformers-releases (ubuntu-latest, py3.13, ${{ matrix.versions }})
     needs: torch_targeted_tests
     # Run when targeted tests succeeded or were skipped (no unique subfolder / not a PR).
     # Do NOT run when targeted tests failed – that already signals a broken subfolder.
@@ -74,6 +74,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # oldest: minimum versions in pyproject.toml, latest: Dependabot pins,
+        # see .github/scripts/ci_constraints.py.
+        versions: ["oldest", "latest"]
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.13
@@ -81,14 +87,17 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Write pip constraints (${{ matrix.versions }})
+        run: python .github/scripts/ci_constraints.py ${{ matrix.versions }} -o constraints.txt
+
       - name: Install CPU pytorch
-        run: pip install -c .github/requirements/ci-requirements.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+        run: pip install -c constraints.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
 
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
         run: |
-          pip install -c .github/requirements/ci-requirements.txt -e . \
+          pip install -c constraints.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             black matplotlib openpyxl pandas \
             pytest py-cpuinfo pytest-coverage pytest-subtests \
@@ -104,3 +113,5 @@ jobs:
 
       - uses: ./.github/actions/upload-test-report
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+        with:
+          suffix: -${{ matrix.versions }}

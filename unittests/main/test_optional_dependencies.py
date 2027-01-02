@@ -58,6 +58,10 @@ class TestOptionalDependencies(unittest.TestCase):
             self.assertNotIn("tensorflow", {Requirement(dep).name for dep in dependencies})
         self.assertNotIn("sktime", {Requirement(dep).name for dep in self.dependencies})
 
+    def test_litert_version(self):
+        """Requires the oldest ai-edge-litert release tested by the CI."""
+        self.assert_minimum_version(self.extras["litert"], "ai-edge-litert", "2.4.1")
+
     def test_torch_version(self):
         """Requires a supported PyTorch release."""
         self.assert_minimum_version(self.extras["torch"], "torch", "2.15.0")

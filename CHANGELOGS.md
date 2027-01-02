@@ -5,11 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - 2027-01-01
 
-- Dependabot no longer bumps Python dependencies, it only opens security updates. The minimum
-  versions of the optional extras are back to the oldest supported releases
-  (`scikit-learn>=1.8.0`, `scikit-survival>=0.27.0`, `torch>=2.15.0`, ...). The CI of every
+- Dependabot no longer bumps the minimum versions in `pyproject.toml`, it updates the pins
+  of `.github/requirements/ci-requirements.txt` used by the CI. The minimum versions of the
+  optional extras are back to the oldest supported releases (`scikit-learn>=1.8.0`,
+  `scikit-survival>=0.27.0`, `torch>=2.15.0`, `ai-edge-litert>=2.4.1`, ...). The CI of every
   converter library (scikit-learn and its ecosystem, perpetual, tensorflow/jax, litert, polars,
-  torch, transformers) runs with the oldest supported release and the latest published one.
+  torch, transformers) runs with these minimum versions and with the Dependabot pins,
+  scikit-learn is also tested with the latest published releases.
 - The distributions ship `LICENSES-KRONOS.txt` for `yobx.kronos_predictor` and declare
   `MIT AND BSD-3-Clause`. Removed the unused `GatherElements` and `ScatterElements` reference
   kernels adapted from the ONNX reference implementation.

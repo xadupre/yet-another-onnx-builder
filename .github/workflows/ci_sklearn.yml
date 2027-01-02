@@ -135,7 +135,7 @@ jobs:
             python -m unittest discover -s ${{ steps.testdir.outputs.testdir }}
 
   sklearn_tests:
-    name: sklearn (ubuntu-latest, py3.12)
+    name: sklearn (ubuntu-latest, py3.12, ${{ matrix.versions }})
     needs: sklearn_targeted_tests
     # Run when targeted tests succeeded or were skipped (no unique subfolder / not a PR).
     # Do NOT run when targeted tests failed – that already signals a broken subfolder.
@@ -147,6 +147,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # oldest: minimum versions in pyproject.toml, latest: Dependabot pins,
+        # newest: latest published releases, see .github/scripts/ci_constraints.py.
+        versions: ["oldest", "latest", "newest"]
+        include:
+          - survival: scikit-survival sktime
+          # The latest scikit-survival and sktime releases may not support
+          # the latest scikit-learn release.
+          - versions: newest
+            survival: ""
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.12
@@ -156,15 +168,18 @@ jobs:
 
       - uses: ./.github/actions/install-onnx-light
 
+      - name: Write pip constraints (${{ matrix.versions }})
+        run: python .github/scripts/ci_constraints.py ${{ matrix.versions }} -o constraints.txt
+
       - name: Install dependencies
         run: |
-          pip install -c .github/requirements/ci-requirements.txt -e . \
+          pip install -c constraints.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             scikit-learn category-encoders black matplotlib \
             openpyxl pandas pytest py-cpuinfo \
             pytest-coverage pytest-subtests ruff xlsxwriter pyyaml \
-            imbalanced-learn lightgbm perpetual \
-            scikit-survival sktime statsmodels xgboost
+            imbalanced-learn lightgbm perpetual statsmodels xgboost \
+            ${{ matrix.survival }}
 
       - name: Show scikit-learn version
         run: python -c 'import sklearn; print(sklearn.__version__)'
@@ -178,6 +193,7 @@ jobs:
           python -m coverage xml
 
       - name: Upload coverage to Codecov
+        if: matrix.versions == 'latest'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
