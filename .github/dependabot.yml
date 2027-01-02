@@ -1,8 +1,9 @@
 version: 2
 updates:
+  # Updates only the versions installed by the CI. The minimum versions in
+  # pyproject.toml are the oldest supported releases and are edited by hand.
   - package-ecosystem: pip
-    directory: /
-    versioning-strategy: increase
+    directory: /.github/requirements
     schedule:
       interval: monthly
     cooldown:

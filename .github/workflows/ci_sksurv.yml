@@ -1,0 +1,64 @@
+name: ci-11-sksurv
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  schedule:
+    - cron: "0 4 * * *"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sksurv_tests:
+    name: sksurv (ubuntu-latest, py3.12, scikit-survival-${{ matrix.sksurv-version }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every scikit-survival release supports only one scikit-learn release.
+        include:
+          - sksurv-version: "0.27.0"
+            sklearn-version: "1.8.0"
+          - sksurv-version: "0.28.0"
+            sklearn-version: "1.9.1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - uses: ./.github/actions/install-onnx-light
+
+      - name: Install dependencies
+        run: |
+          pip install -c .github/requirements/ci-requirements.txt -e . \
+            numpy ml_dtypes scipy onnxruntime \
+            black matplotlib openpyxl pandas \
+            pytest py-cpuinfo pytest-coverage pytest-subtests \
+            ruff xlsxwriter scikit-learn scikit-survival pyyaml
+
+      - name: Install scikit-survival ${{ matrix.sksurv-version }}
+        run: pip install scikit-survival==${{ matrix.sksurv-version }} scikit-learn==${{ matrix.sklearn-version }}
+
+      - name: pip freeze
+        run: pip freeze
+
+      - name: Run scikit-survival tests
+        run: |
+          PYTHONWARNINGS="ignore::FutureWarning,ignore::RuntimeWarning" \
+            python -m coverage run --source=yobx -m unittest discover -s unittests/sklearn/_sksurv
+          python -m coverage xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: coverage.xml
+          flags: sksurv

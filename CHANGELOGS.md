@@ -5,8 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - 2027-01-01
 
-- Lowered the `scikit-learn` floor of the optional extras back to 1.9.1 so that they can be
-  installed together with `scikit-survival` 0.28, which requires `scikit-learn<1.10`.
+- Dependabot no longer bumps the minimum versions in `pyproject.toml`, it updates the pins
+  of `.github/requirements/ci-requirements.txt` used by the CI. The minimum versions of the
+  optional extras are back to the oldest supported releases (`scikit-learn>=1.8.0`,
+  `scikit-survival>=0.27.0`, `torch>=2.15.0`, `ai-edge-litert>=2.4.1`, ...). The main CI job
+  of every converter library tests two versions with a `strategy` matrix: scikit-learn 1.8.0
+  and 1.10.0, scikit-survival (new `ci_sksurv.yml`), perpetual, tensorflow, ai-edge-litert,
+  torch and transformers.
 - The distributions ship `LICENSES-KRONOS.txt` for `yobx.kronos_predictor` and declare
   `MIT AND BSD-3-Clause`. Removed the unused `GatherElements` and `ScatterElements` reference
   kernels adapted from the ONNX reference implementation.

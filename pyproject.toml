@@ -24,27 +24,27 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "black==26.12.0",
+    "black==26.10.1",
     "matplotlib",
     "openpyxl",
-    "pandas>=3.1.2",
+    "pandas>=3.1.1",
     "pytest>=9.2.0",
     "py-cpuinfo",
     "pytest-coverage",
     "pytest-subtests",
     "pyyaml",
-    "ruff==0.17.8",
+    "ruff==0.17.6",
     "xlsxwriter",
 ]
 docs = [
-    "black==26.12.0",
+    "black==26.10.1",
     "ipython",
     "matplotlib",
     "mermaid-py",
     "myst-parser",
     "onnx-ir",
     "openpyxl",
-    "pandas>=3.1.2",
+    "pandas>=3.1.1",
     "pydata-sphinx-theme",
     "sphinx>=9.1.1",
     "sphinxcontrib-mermaid",
@@ -59,30 +59,30 @@ docs = [
 
 # packages
 
-category_encoders = ["scikit-learn>=1.9.1", "category-encoders>=2.13.0"]
-imblearn = ["scikit-learn>=1.9.1", "imbalanced-learn>=0.14.2"]
-jax = ["jax[cpu]>=0.12.2"]
-lightgbm = ["scikit-learn>=1.9.1", "lightgbm>=4.7.0"]
-litert = ["ai-edge-litert"]
-perpetual = ["scikit-learn>=1.9.1", "perpetual>=2.7.1"]
+category_encoders = ["scikit-learn>=1.8.0", "category-encoders>=2.11.2"]
+imblearn = ["scikit-learn>=1.8.0", "imbalanced-learn>=0.14.2"]
+jax = ["jax[cpu]>=0.12.1"]
+lightgbm = ["scikit-learn>=1.8.0", "lightgbm>=4.7.0"]
+litert = ["ai-edge-litert>=2.4.1"]
+perpetual = ["scikit-learn>=1.8.0", "perpetual>=2.5.0"]
 polars = ["polars>=2.2.0"]
-sklearn = ["scikit-learn>=1.9.1"]
-sksurv = ["scikit-learn>=1.9.1", "scikit-survival>=0.28.0"]
-sktime = ["scikit-learn>=1.9.1", "sktime>=1.3.0"]
-statsmodels = ["scikit-learn>=1.9.1", "statsmodels"]
-tensorflow = ["jax>=0.12.2", "tensorflow>=2.22.1"]
+sklearn = ["scikit-learn>=1.8.0"]
+sksurv = ["scikit-learn>=1.8.0", "scikit-survival>=0.27.0"]
+sktime = ["scikit-learn>=1.8.0", "sktime>=1.3.0"]
+statsmodels = ["scikit-learn>=1.8.0", "statsmodels"]
+tensorflow = ["jax>=0.12.1", "tensorflow>=2.21"]
 torch = [
     "accelerate",
     "optree",
     "sentencepiece",
-    "torch>=2.16.0",
+    "torch>=2.15.0",
 ]
 transformers = [    
     "huggingface_hub",
-    "scikit-learn>=1.9.1",  # one function requires it to compute ROC curve
-    "transformers>=5.27.1",
+    "scikit-learn>=1.8.0",  # one function requires it to compute ROC curve
+    "transformers>=5.24.1",
 ]
-xgboost = ["scikit-learn>=1.9.1", "xgboost>=3.5.0"]
+xgboost = ["scikit-learn>=1.8.0", "xgboost>=3.4.1"]
 op-db = ["expecttest"]
 
 [tool.setuptools.packages.find]
