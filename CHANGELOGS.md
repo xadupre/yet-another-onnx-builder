@@ -26,7 +26,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   components `encode` and `decode`).
 - Added `yobx.helpers.fuzz_helper` (`fuzz_model`, `fuzz_optimization`, `fuzz_to_onnx`) which builds random
   elementwise models and checks optimization preserves their outputs.
-- Bumped the release version to `0.3.0`.
 - Added the `cq - asan-ubsan` workflow. It builds onnx-light from source with
   AddressSanitizer and UndefinedBehaviorSanitizer and runs the native-backend tests against it.
 - `ExportOptions(strategy="block")` and `build_block_checkpoint` export the text
@@ -167,7 +166,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Documentation & CI
 
-- Bumped the release version to `0.2.15`.
 - Requires `onnx-light>=0.2.15`; CI installs the published `0.2.15` wheel.
 - Adds a CI job running `unittests/parity/with_skl2onnx` against skl2onnx and onnxmltools `main`,
   and ports the skl2onnx unit tests added since September 2026.
@@ -219,7 +217,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ### Documentation & CI
 
-- Bumped the release version to `0.2.0`.
 - Builds a universal Python wheel and source distribution on tag pushes or
   manual runs, and creates or updates the corresponding GitHub Release assets.
 - Drops legacy PyTorch, Transformers, TensorFlow, and JAX release coverage
