@@ -92,7 +92,15 @@ class TestOptionalDependencies(unittest.TestCase):
             "xgboost",
         ):
             with self.subTest(extra=extra):
-                self.assert_minimum_version(self.extras[extra], "scikit-learn", "1.10.0")
+                self.assert_minimum_version(self.extras[extra], "scikit-learn", "1.9.1")
+                # scikit-survival 0.28 requires scikit-learn<1.10 and the extras
+                # must be installable together.
+                requirement = next(
+                    Requirement(dep)
+                    for dep in self.extras[extra]
+                    if canonicalize_name(Requirement(dep).name) == "scikit-learn"
+                )
+                self.assertIn("1.9.1", requirement.specifier, str(requirement))
 
     def test_sksurv_scikit_learn_version(self):
         """Keeps scikit-survival on its supported scikit-learn versions."""
