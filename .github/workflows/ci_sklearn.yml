@@ -98,9 +98,13 @@ jobs:
 
       - uses: ./.github/actions/install-onnx-light
 
+      - name: Write pip constraints
+        # scikit-survival and sktime do not support the pinned scikit-learn yet.
+        run: python .github/scripts/ci_constraints.py latest --survival -o constraints.txt
+
       - name: Install dependencies
         run: |
-          pip install -c .github/requirements/ci-requirements.txt -e . \
+          pip install -c constraints.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             scikit-learn category-encoders black matplotlib \
             openpyxl pandas pytest py-cpuinfo \
@@ -135,7 +139,7 @@ jobs:
             python -m unittest discover -s ${{ steps.testdir.outputs.testdir }}
 
   sklearn_tests:
-    name: sklearn (ubuntu-latest, py3.12, ${{ matrix.versions }})
+    name: sklearn (ubuntu-latest, py3.12, ${{ matrix.versions }}${{ matrix.survival && ', survival' || '' }})
     needs: sklearn_targeted_tests
     # Run when targeted tests succeeded or were skipped (no unique subfolder / not a PR).
     # Do NOT run when targeted tests failed – that already signals a broken subfolder.
@@ -151,14 +155,18 @@ jobs:
       fail-fast: false
       matrix:
         # oldest: minimum versions in pyproject.toml, latest: Dependabot pins,
-        # newest: latest published releases, see .github/scripts/ci_constraints.py.
-        versions: ["oldest", "latest", "newest"]
+        # see .github/scripts/ci_constraints.py. scikit-survival and sktime do not
+        # support the pinned scikit-learn yet, --survival caps it for them.
         include:
-          - survival: scikit-survival sktime
-          # The latest scikit-survival and sktime releases may not support
-          # the latest scikit-learn release.
-          - versions: newest
+          - versions: oldest
+            survival: scikit-survival sktime
+            cap: --survival
+          - versions: latest
             survival: ""
+            cap: ""
+          - versions: latest
+            survival: scikit-survival sktime
+            cap: --survival
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.12
@@ -169,7 +177,7 @@ jobs:
       - uses: ./.github/actions/install-onnx-light
 
       - name: Write pip constraints (${{ matrix.versions }})
-        run: python .github/scripts/ci_constraints.py ${{ matrix.versions }} -o constraints.txt
+        run: python .github/scripts/ci_constraints.py ${{ matrix.versions }} ${{ matrix.cap }} -o constraints.txt
 
       - name: Install dependencies
         run: |
@@ -193,7 +201,7 @@ jobs:
           python -m coverage xml
 
       - name: Upload coverage to Codecov
-        if: matrix.versions == 'latest'
+        if: matrix.versions == 'latest' && matrix.survival == ''
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}

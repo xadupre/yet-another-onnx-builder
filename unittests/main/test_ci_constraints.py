@@ -43,17 +43,24 @@ class TestCiConstraints(unittest.TestCase):
                 self.assertGreaterEqual(Version(self.pins[name]), Version(floor))
 
     def test_modes(self):
-        """Pins the minimum versions (oldest) or removes the converter pins (newest)."""
+        """Pins the minimum versions (oldest) or keeps the Dependabot pins (latest)."""
         latest = self.script.make_constraints("latest")
         oldest = self.script.make_constraints("oldest")
-        newest = self.script.make_constraints("newest")
         self.assertEqual(latest, self.script.PINS.read_text().rstrip("\n") + "\n")
         self.assertIn("scikit-learn==1.8.0\n", oldest)
         self.assertIn(f"numpy=={self.pins['numpy']}\n", oldest)
-        self.assertNotIn("scikit-learn==", newest)
-        self.assertIn(f"numpy=={self.pins['numpy']}\n", newest)
         with self.assertRaises(ValueError):
             self.script.make_constraints("unknown")
+
+    def test_survival(self):
+        """Caps scikit-learn for scikit-survival and sktime, keeps lower versions."""
+        cap = self.script.SURVIVAL_CAPS["scikit-learn"]
+        latest = self.script.make_constraints("latest", survival=True)
+        oldest = self.script.make_constraints("oldest", survival=True)
+        expected = min(self.pins["scikit-learn"], cap, key=Version)
+        self.assertIn(f"scikit-learn=={expected}\n", latest)
+        self.assertIn("scikit-learn==1.8.0\n", oldest)
+        self.assertGreater(self.script.version_key("1.10.0"), self.script.version_key("1.9.1"))
 
 
 if __name__ == "__main__":

@@ -26,9 +26,13 @@ jobs:
 
       - uses: ./.github/actions/install-onnx-light
 
+      - name: Write pip constraints
+        # scikit-survival and sktime do not support the pinned scikit-learn yet.
+        run: python .github/scripts/ci_constraints.py latest --survival -o constraints.txt
+
       - name: Install dependencies
         run: |
-          pip install -c .github/requirements/ci-requirements.txt -e . \
+          pip install -c constraints.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             scikit-learn category-encoders black matplotlib \
             openpyxl pandas pytest py-cpuinfo \

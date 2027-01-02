@@ -21,13 +21,17 @@ jobs:
         uses: actions/setup-python@v7
         with:
           python-version: "3.12"
+      - name: Write pip constraints
+        # scikit-survival and sktime do not support the pinned scikit-learn yet.
+        run: python .github/scripts/ci_constraints.py latest --survival -o constraints.txt
+
       - name: Install CPU pytorch
-        run: pip install -c .github/requirements/ci-requirements.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
+        run: pip install -c constraints.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
         run: |
-          pip install -c .github/requirements/ci-requirements.txt -e . \
+          pip install -c constraints.txt -e . \
             numpy ml_dtypes scipy onnxruntime \
             scikit-learn category-encoders imbalanced-learn lightgbm \
             perpetual polars scikit-survival sktime statsmodels \
