@@ -36,19 +36,19 @@ jobs:
           python-version: "3.12"
 
       - name: Install CPU pytorch
-        run: pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
+        run: pip install -c .github/requirements/ci-requirements.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
 
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
         run: |
-          pip install -e . \
-            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
-            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
-            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
-            ruff==0.17.6 xlsxwriter==3.3.5 accelerate==1.16.0 optree==0.20.0 \
-            sentencepiece==0.2.3 torch==2.15.0 huggingface-hub==2.5.0 scikit-learn==1.9.1 \
-            transformers==5.24.1 pyyaml
+          pip install -c .github/requirements/ci-requirements.txt -e . \
+            numpy ml_dtypes scipy onnxruntime \
+            black matplotlib openpyxl pandas \
+            pytest py-cpuinfo pytest-coverage pytest-subtests \
+            ruff xlsxwriter accelerate optree \
+            sentencepiece torch huggingface-hub scikit-learn \
+            transformers pyyaml
 
       - name: pip freeze
         run: pip freeze
@@ -61,7 +61,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
 
   tests:
-    name: torch-py (${{ matrix.os }}, py${{ matrix.python-version }}, ${{ matrix.deps }})
+    name: torch-py (${{ matrix.os }}, py${{ matrix.python-version }})
     needs: torch_targeted_tests
     # Run when targeted tests succeeded or were skipped (no unique subfolder / not a PR).
     # Do NOT run when targeted tests failed – that already signals a broken subfolder.
@@ -83,12 +83,6 @@ jobs:
             python-version: "3.12"
           - os: "windows-latest"
             python-version: "3.12"
-        # Oldest supported converter libraries everywhere, latest releases on one job.
-        deps: ["oldest"]
-        include:
-          - os: "ubuntu-latest"
-            python-version: "3.13"
-            deps: "latest"
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python ${{ matrix.python-version }}
@@ -98,31 +92,24 @@ jobs:
 
       - name: Install CPU pytorch (Linux/Windows)
         if: matrix.os != 'macos-latest'
-        run: pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1 --index-url https://download.pytorch.org/whl/cpu
+        run: pip install -c .github/requirements/ci-requirements.txt torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cpu
 
       - name: Install pytorch (macOS)
         if: matrix.os == 'macos-latest'
-        run: pip install torch==2.15.0 torchvision==0.29.2 torchaudio==2.11.1
+        run: pip install -c .github/requirements/ci-requirements.txt torch torchvision torchaudio
 
       - uses: ./.github/actions/install-onnx-light
 
       - name: Install dependencies
         shell: bash
         run: |
-          pip install -e . \
-            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
-            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
-            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
-            ruff==0.17.6 xlsxwriter==3.3.5 accelerate==1.16.0 optree==0.20.0 \
-            sentencepiece==0.2.3 torch==2.15.0 huggingface-hub==2.5.0 scikit-learn==1.9.1 \
-            transformers==5.24.1 pyyaml
-
-      - name: Install the latest converter libraries
-        if: matrix.deps == 'latest'
-        run: |
-          python -m pip install --upgrade torch torchvision torchaudio \
-            --index-url https://download.pytorch.org/whl/cpu
-          python -m pip install --upgrade transformers
+          pip install -c .github/requirements/ci-requirements.txt -e . \
+            numpy ml_dtypes scipy onnxruntime \
+            black matplotlib openpyxl pandas \
+            pytest py-cpuinfo pytest-coverage pytest-subtests \
+            ruff xlsxwriter accelerate optree \
+            sentencepiece torch huggingface-hub scikit-learn \
+            transformers pyyaml
 
       - name: pip freeze
         run: pip freeze
@@ -132,7 +119,7 @@ jobs:
           pytest -v --durations=10 ${{ (matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13') && '--cov=yobx --cov-report=xml' || '' }} --ignore=unittests/parity --ignore=unittests/sklearn --ignore=unittests/sql --ignore=unittests/tensorflow --ignore=unittests/torch/coverage
 
       - name: Upload coverage to Codecov
-        if: matrix.deps == 'oldest' && matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.13'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -142,4 +129,4 @@ jobs:
       - uses: ./.github/actions/upload-test-report
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
         with:
-          suffix: -${{ matrix.os }}-py${{ matrix.python-version }}-${{ matrix.deps }}
+          suffix: -${{ matrix.os }}-py${{ matrix.python-version }}
