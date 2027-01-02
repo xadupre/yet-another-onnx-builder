@@ -3,8 +3,15 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.3.0] - Unreleased
+## [0.3.0] - 2027-01-01
 
+- The distributions ship `LICENSES-KRONOS.txt` for `yobx.kronos_predictor` and declare
+  `MIT AND BSD-3-Clause`. Removed the unused `GatherElements` and `ScatterElements` reference
+  kernels adapted from the ONNX reference implementation.
+- `ExtendedReferenceEvaluator` no longer overrides `Compress`, `Where`, `LogSoftmax`,
+  `SoftmaxCrossEntropyLoss`, `ReduceMax` and `ReduceMin`: the native onnx-light kernels are used.
+  Removed the unused `Gather` reference kernel.
+- Added `SECURITY.md` describing how to report a vulnerability.
 - Switched BlockBuilder weight quantization to onnx-light's `quantize_weight`, added `fp8` and
   `fp4` formats, block size and scale method options (`block_quantization_block_size`,
   `block_quantization_method`, CLI `--block-quantization-block-size`, `--block-quantization-method`)

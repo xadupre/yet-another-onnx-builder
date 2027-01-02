@@ -7,8 +7,12 @@ name = "yet-another-onnx-builder"
 version = "0.3.0"
 description = "Converts models to ONNX format and other things"
 readme = "README.md"
-license = "MIT"
-license-files = ["LICENSE", "LICENSES-PYTORCH.txt"]
+license = "MIT AND BSD-3-Clause"
+license-files = [
+    "LICENSE",
+    "LICENSES-KRONOS.txt",
+    "LICENSES-PYTORCH.txt",
+]
 requires-python = ">=3.12"
 dependencies = [
     "ml_dtypes",
