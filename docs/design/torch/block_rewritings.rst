@@ -56,6 +56,23 @@ Run in a fresh output directory. This example runs the standard graph.
 
     python -m yobx export Qwen/Qwen3-0.6B --format transformers --dtype float32 --block-contrib-ops both -o decoder.pipeline
 
+The same export in Python calls
+:func:`~yobx.torch.in_transformers.builders.build_block_checkpoint`;
+``target_opset=28`` matches the command-line default:
+
+.. code-block:: python
+
+    import torch
+    from yobx.torch.in_transformers.builders import build_block_checkpoint
+
+    build_block_checkpoint(
+        "Qwen/Qwen3-0.6B",
+        "decoder.pipeline",
+        dtype=torch.float32,
+        target_opset=28,
+        contrib_ops="both",
+    )
+
 Load by path to resolve external weights and feed an empty KV cache:
 
 .. code-block:: python
