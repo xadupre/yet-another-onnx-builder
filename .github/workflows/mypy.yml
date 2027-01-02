@@ -27,7 +27,7 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install --no-deps -e ".[category_encoders,imblearn,lightgbm,polars,sklearn,sksurv,statsmodels,tensorflow,torch,transformers,xgboost]" \
+          pip install -e . \
             numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
             scikit-learn==1.9.1 category-encoders==2.11.2 imbalanced-learn==0.14.2 lightgbm==4.7.0 \
             polars==2.2.0 scikit-survival==0.28.0 statsmodels==0.15.0 jax==0.12.1 \
