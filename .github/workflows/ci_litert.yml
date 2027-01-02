@@ -41,11 +41,11 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -c .github/requirements/ci.txt -e . \
-            numpy ml_dtypes scipy onnxruntime \
-            black matplotlib openpyxl pandas \
-            pytest py-cpuinfo pytest-coverage pytest-subtests \
-            ruff xlsxwriter ai-edge-litert pyyaml
+          pip install -e . \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 ai-edge-litert==2.4.1 pyyaml
 
       - name: pip freeze
         run: pip freeze
@@ -57,7 +57,7 @@ jobs:
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
 
   litert_tests:
-    name: litert (ubuntu-latest, py3.12)
+    name: litert (ubuntu-latest, py3.12, ${{ matrix.deps }})
     needs: litert_targeted_tests
     # Run when targeted tests succeeded or were skipped (not a PR / out-of-scope PR).
     # Do NOT run when targeted tests failed.
@@ -69,6 +69,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Oldest supported converter libraries and latest releases.
+        deps: ["oldest", "latest"]
     steps:
       - uses: actions/checkout@v7
       - name: Set up Python 3.12
@@ -80,11 +85,15 @@ jobs:
 
       - name: Install dependencies
         run: |
-          pip install -c .github/requirements/ci.txt -e . \
-            numpy ml_dtypes scipy onnxruntime \
-            black matplotlib openpyxl pandas \
-            pytest py-cpuinfo pytest-coverage pytest-subtests \
-            ruff xlsxwriter ai-edge-litert pyyaml
+          pip install -e . \
+            numpy==2.5.5 ml_dtypes==0.7.0 scipy==1.18.1 onnxruntime==1.32.0 \
+            black==26.10.1 matplotlib==3.11.2 openpyxl==3.1.5 pandas==3.1.2 \
+            pytest==9.2.0 py-cpuinfo==9.0.0 pytest-coverage==0.0 pytest-subtests==0.15.0 \
+            ruff==0.17.6 xlsxwriter==3.3.5 ai-edge-litert==2.4.1 pyyaml
+
+      - name: Install the latest converter libraries
+        if: matrix.deps == 'latest'
+        run: python -m pip install --upgrade ai-edge-litert
 
       - name: pip freeze
         run: pip freeze
@@ -94,6 +103,7 @@ jobs:
           pytest --cov=yobx --cov-report=xml --durations=10 unittests/litert
 
       - name: Upload coverage to Codecov
+        if: matrix.deps == 'oldest'
         uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
@@ -102,3 +112,5 @@ jobs:
 
       - uses: ./.github/actions/upload-test-report
         if: ${{ !cancelled() && hashFiles('precision_report.csv') != '' }}
+        with:
+          suffix: -${{ matrix.deps }}

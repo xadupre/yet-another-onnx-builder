@@ -1,9 +1,11 @@
 version: 2
 updates:
-  # Updates only the versions installed by the CI. The minimum versions in
-  # pyproject.toml are the oldest supported releases and are edited by hand.
+  # Python versions stay pinned: no version updates, only security updates
+  # (enabled in the repository settings, they ignore this limit).
   - package-ecosystem: pip
-    directory: /.github/requirements
+    directory: /
+    versioning-strategy: increase
+    open-pull-requests-limit: 0
     schedule:
       interval: monthly
     cooldown:
