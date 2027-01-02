@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [0.3.0] - 2027-01-01
 
+- Lowered the `scikit-learn` floor of the optional extras back to 1.9.1 so that they can be
+  installed together with `scikit-survival` 0.28, which requires `scikit-learn<1.10`.
 - The distributions ship `LICENSES-KRONOS.txt` for `yobx.kronos_predictor` and declare
   `MIT AND BSD-3-Clause`. Removed the unused `GatherElements` and `ScatterElements` reference
   kernels adapted from the ONNX reference implementation.
