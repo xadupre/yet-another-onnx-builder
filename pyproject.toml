@@ -59,17 +59,17 @@ docs = [
 
 # packages
 
-category_encoders = ["scikit-learn>=1.10.0", "category-encoders>=2.13.0"]
-imblearn = ["scikit-learn>=1.10.0", "imbalanced-learn>=0.14.2"]
+category_encoders = ["scikit-learn>=1.9.1", "category-encoders>=2.13.0"]
+imblearn = ["scikit-learn>=1.9.1", "imbalanced-learn>=0.14.2"]
 jax = ["jax[cpu]>=0.12.2"]
-lightgbm = ["scikit-learn>=1.10.0", "lightgbm>=4.7.0"]
+lightgbm = ["scikit-learn>=1.9.1", "lightgbm>=4.7.0"]
 litert = ["ai-edge-litert"]
-perpetual = ["scikit-learn>=1.10.0", "perpetual>=2.7.1"]
+perpetual = ["scikit-learn>=1.9.1", "perpetual>=2.7.1"]
 polars = ["polars>=2.2.0"]
-sklearn = ["scikit-learn>=1.10.0"]
+sklearn = ["scikit-learn>=1.9.1"]
 sksurv = ["scikit-learn>=1.9.1", "scikit-survival>=0.28.0"]
-sktime = ["scikit-learn>=1.10.0", "sktime>=1.3.0"]
-statsmodels = ["scikit-learn>=1.10.0", "statsmodels"]
+sktime = ["scikit-learn>=1.9.1", "sktime>=1.3.0"]
+statsmodels = ["scikit-learn>=1.9.1", "statsmodels"]
 tensorflow = ["jax>=0.12.2", "tensorflow>=2.22.1"]
 torch = [
     "accelerate",
@@ -79,10 +79,10 @@ torch = [
 ]
 transformers = [    
     "huggingface_hub",
-    "scikit-learn>=1.10.0",  # one function requires it to compute ROC curve
+    "scikit-learn>=1.9.1",  # one function requires it to compute ROC curve
     "transformers>=5.27.1",
 ]
-xgboost = ["scikit-learn>=1.10.0", "xgboost>=3.5.0"]
+xgboost = ["scikit-learn>=1.9.1", "xgboost>=3.5.0"]
 op-db = ["expecttest"]
 
 [tool.setuptools.packages.find]
