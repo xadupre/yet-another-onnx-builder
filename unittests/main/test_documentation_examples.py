@@ -277,6 +277,9 @@ class TestDocumentationExamples(ExtTestCase):
                 and not has_torch()
                 and name
                 in {
+                    "plot_block_audio.py",
+                    "plot_block_embedding.py",
+                    "plot_block_llm.py",
                     "plot_evaluator_comparison.py",
                     "plot_flattening.py",
                     "plot_input_observer.py",
@@ -291,7 +294,13 @@ class TestDocumentationExamples(ExtTestCase):
             if (
                 not reason
                 and not has_transformers()
-                and name in {"plot_input_observer_tiny_llm.py"}
+                and name
+                in {
+                    "plot_block_audio.py",
+                    "plot_block_embedding.py",
+                    "plot_block_llm.py",
+                    "plot_input_observer_tiny_llm.py",
+                }
             ):
                 reason = "transformers not installed"
 
